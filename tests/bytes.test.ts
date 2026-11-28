@@ -298,5 +298,19 @@ describe('flush geometry', () => {
       maxCellHeight: BYTE_CELL_MAX_HEIGHT,
     });
     assert.equal(threeRow.flushRows.length, 3);
+
+    // On a desktop-width stacked container (672px), 16-byte flush memory uses the full available
+    // width on a single row instead of wrapping prematurely or leaving wide side margins.
+    const desktopStacked = geometry(prepare(wideTrace), STUB_PALETTE, true, 672, {
+      flush: true,
+      minByteWidth: 46,
+      maxScale: 0.62,
+      minBytePx: 26,
+      cellHeight: BYTE_CELL_HEIGHT,
+      maxCellHeight: BYTE_CELL_MAX_HEIGHT,
+    });
+    assert.equal(desktopStacked.flushRows.length, 1);
+    assert.ok(desktopStacked.width * 0.62 >= 650, `uses full width: ${desktopStacked.width * 0.62}`);
+    assert.equal(desktopStacked.leaves[0].h, BYTE_CELL_HEIGHT);
   });
 });

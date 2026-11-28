@@ -4,6 +4,7 @@
 
 .course-visualization {
   container-type: inline-size;
+  max-width: 100%;
   margin: 1rem 0;
 }
 .course-visualization > script { display: none; }
@@ -57,6 +58,8 @@
   --cv-accent-text: #161a36;
 
   display: block;
+  box-sizing: border-box;
+  max-width: 100%;
   margin: 0;
   overflow: hidden;
   border: 1px solid var(--cv-border);
@@ -288,11 +291,18 @@
 }
 .course-visualization .cv-error { margin: 0; color: inherit; font-style: italic; }
 
+/* Keep transport with Little-endian/Big-endian switch on one row at Starlight desktop widths. */
+@container (max-width: 48rem) {
+  .course-visualization .cv-transport:has(.cv-endian) .cv-button:not(.cv-primary) .cv-label { display: none; }
+  .course-visualization .cv-transport:has(.cv-endian) .cv-button:not(.cv-primary) { padding: 0.3rem 0.5rem; }
+}
+
 /* Phones: icon-only secondary buttons, so the transport fits on one row. */
 @container (max-width: 30rem) {
   .course-visualization .cv-button:not(.cv-primary) .cv-label { display: none; }
   .course-visualization .cv-button { padding: 0.3rem 0.5rem; }
   .course-visualization .cv-primary { min-width: 5.4rem; }
+  .course-visualization .cv-endian-seg { padding: 0.18rem 0.45rem; font-size: 0.8rem; }
   .course-visualization .cv-controls { padding: 0.55rem 0.6rem 0.6rem; }
 }
 

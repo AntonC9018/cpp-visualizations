@@ -1,6 +1,7 @@
 // Interactive step-by-step execution player view.
 import type { ExecutionTrace } from '../core/trace_format.ts';
 import {
+  CODE_SIZE,
   FIELD_COLOURS,
   type IconName,
   KEYWORDS,
@@ -14,11 +15,74 @@ import {
   strings,
   themeName,
 } from './constants.ts';
-import { type Geometry, type TypeTarget, geometry } from './geometry.ts';
+import {
+  type Geometry,
+  type GeometryOptions,
+  type LayoutConfig,
+  type LayoutMode,
+  NARROW_STACK_BELOW,
+  type TypeTarget,
+  geometry,
+} from './geometry.ts';
 import { type PreparedModel, prepare, stepFocus, stepWalkSeconds } from './model.ts';
 import { type SceneContext, describe, lineTargets, placeLineTargets } from './scene.ts';
 import { esc } from './svg.ts';
 import { type TraceView, viewOf } from './views.ts';
+
+const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
+const DEFAULT_MIN_CODE_PX = 12;
+const FALLBACK_CONTROLS_HEIGHT = 78;
+
+function parsePositiveNumber(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function parseBool(raw: string | undefined): boolean | undefined {
+  if (raw === undefined) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === 'true' || v === '1' || v === '') return true;
+  if (v === 'false' || v === '0') return false;
+  return undefined;
+}
+
+/** Read per-player `data-cv-*` layout attributes from the host element. */
+export function readHostLayoutConfig(host: HTMLElement): LayoutConfig {
+  const ds = host.dataset;
+  const cfg: LayoutConfig = {};
+  const layout = ds.cvLayout?.trim().toLowerCase();
+  if (layout === 'auto' || layout === 'side-by-side' || layout === 'stacked') {
+    cfg.layout = layout as LayoutMode;
+  }
+  const rawMaxH = ds.cvMaxHeight?.trim().toLowerCase();
+  if (rawMaxH === 'none' || rawMaxH === '0' || rawMaxH === 'off') {
+    cfg.maxHeight = null;
+  } else {
+    const n = parsePositiveNumber(rawMaxH);
+    if (n !== undefined) cfg.maxHeight = n;
+  }
+  const frac = parsePositiveNumber(ds.cvMaxHeightFraction);
+  if (frac !== undefined && frac <= 1) cfg.maxViewportHeightFraction = frac;
+  const maxScale = parsePositiveNumber(ds.cvMaxScale);
+  if (maxScale !== undefined) cfg.maxScale = maxScale;
+  const minBytePx = parsePositiveNumber(ds.cvMinBytePx);
+  if (minBytePx !== undefined) cfg.minBytePx = minBytePx;
+  const minCodePx = parsePositiveNumber(ds.cvMinCodePx);
+  if (minCodePx !== undefined) cfg.minCodePx = minCodePx;
+  const targetCodePx = parsePositiveNumber(ds.cvTargetCodePx);
+  if (targetCodePx !== undefined) cfg.targetCodePx = targetCodePx;
+  const expand = parseBool(ds.cvExpandCells);
+  if (expand !== undefined) cfg.expandStackedCells = expand;
+  const wrapAbove = parsePositiveNumber(ds.cvWrapFlushAbove);
+  if (wrapAbove !== undefined) cfg.wrapFlushAbove = Math.floor(wrapAbove);
+  return cfg;
+}
+
+function globalLayoutConfig(): LayoutConfig {
+  if (typeof window === 'undefined') return {};
+  return (window as { CourseVisualizationConfig?: LayoutConfig }).CourseVisualizationConfig ?? {};
+}
 
 export class Player {
   host: HTMLElement;
@@ -41,6 +105,7 @@ export class Player {
   last: number;
   stale: boolean;
   root!: HTMLDivElement;
+  controls!: HTMLDivElement;
   svg!: SVGSVGElement;
   scene!: SVGGElement;
   lines!: Element[];
@@ -50,18 +115,24 @@ export class Player {
   status!: HTMLDivElement;
   typeBox!: HTMLDivElement;
   stacked: boolean | null;
+  layoutConfig: LayoutConfig;
   private layoutWidth: number | undefined;
+  private layoutStageHeight: number | null | undefined;
+  private effectiveMaxScale: number;
   private syncSpeedMenu: (() => void) | null = null;
   observer: ResizeObserver | null = null;
+  private onWindowResize: (() => void) | null = null;
   P!: Palette;
   g!: Geometry;
   shownType: TypeTarget | null;
 
-  constructor(host: HTMLElement, trace: ExecutionTrace) {
+  constructor(host: HTMLElement, trace: ExecutionTrace, layoutConfig: LayoutConfig = {}) {
     this.host = host;
     this.m = prepare(trace);
     this.S = strings();
     this.view = viewOf(this.m);
+    this.layoutConfig = { ...layoutConfig };
+    this.effectiveMaxScale = this.view.maxScale;
     this.index = 0;
     this.elapsed = 0;
     this.duration = 0;
@@ -126,6 +197,7 @@ export class Player {
       '<div class="cv-status" aria-live="polite"></div>';
     this.host.append(root);
     this.root = root;
+    this.controls = root.querySelector('.cv-controls') as HTMLDivElement;
     this.svg = root.querySelector('.cv-stage') as SVGSVGElement;
     this.scene = root.querySelector('.cv-scene') as SVGGElement;
     this.lines = [...root.querySelectorAll('.cv-line')];
@@ -181,10 +253,54 @@ export class Player {
     this.stacked = null;
     if (window.ResizeObserver) {
       this.observer = new ResizeObserver(() => {
-        if (this.root.clientWidth !== this.layoutWidth) this.refresh();
+        if (this.root.clientWidth !== this.layoutWidth || this.stageHeightBudget(this.root.clientWidth) !== this.layoutStageHeight) {
+          this.refresh();
+        }
       });
       this.observer.observe(root);
     }
+    this.onWindowResize = () => {
+      if (this.root.clientWidth !== this.layoutWidth || this.stageHeightBudget(this.root.clientWidth) !== this.layoutStageHeight) {
+        this.refresh();
+      }
+    };
+    window.addEventListener('resize', this.onWindowResize);
+  }
+
+  /** Update layout parameters at runtime and re-render. */
+  setLayout(config: LayoutConfig): void {
+    this.layoutConfig = { ...this.layoutConfig, ...config };
+    this.layoutWidth = undefined;
+    this.layoutStageHeight = undefined;
+    this.refresh();
+  }
+
+  private resolvedLayoutConfig(): LayoutConfig {
+    return {
+      ...globalLayoutConfig(),
+      ...readHostLayoutConfig(this.host),
+      ...this.layoutConfig,
+    };
+  }
+
+  private stageHeightBudget(width: number): number | null {
+    const cfg = this.resolvedLayoutConfig();
+    if (cfg.maxHeight === null || cfg.maxHeight === 0) return null;
+    let maxPlayerHeight: number | null = null;
+    if (typeof cfg.maxHeight === 'number' && cfg.maxHeight > 0) {
+      maxPlayerHeight = cfg.maxHeight;
+    } else if (typeof window !== 'undefined' && window.innerHeight > 0) {
+      const vh = window.innerHeight;
+      const vw = window.innerWidth || width;
+      const isNarrowPortrait = width > 0 && width < NARROW_STACK_BELOW && vh > vw * 1.15;
+      // Fit within 75-80% of the viewport height so the header, summary, and taskbar stay clear.
+      const defaultFraction = isNarrowPortrait ? 0.80 : DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION;
+      const fraction = cfg.maxViewportHeightFraction ?? defaultFraction;
+      maxPlayerHeight = Math.floor(vh * fraction);
+    }
+    if (maxPlayerHeight === null) return null;
+    const controlsH = this.controls?.offsetHeight || FALLBACK_CONTROLS_HEIGHT;
+    return Math.max(200, maxPlayerHeight - controlsH);
   }
 
   /** Draw memory in the given byte order. */
@@ -310,6 +426,7 @@ export class Player {
     P.types = Array.from({ length: TYPE_COLOURS }, (_, i) => read('type-' + i) || '#808080');
     this.P = P as Palette;
     this.layoutWidth = undefined;
+    this.layoutStageHeight = undefined;
   }
 
   refresh(): void {
@@ -318,12 +435,72 @@ export class Player {
     if (this.animated) this.seek(this.elapsed);
   }
 
+  private computeLayout(width: number, maxStageHeight: number | null): {
+    g: Geometry;
+    stacked: boolean;
+    maxScale: number;
+  } {
+    const cfg = this.resolvedLayoutConfig();
+    const baseOpts: GeometryOptions = this.view.geometry?.(this.m) ?? {};
+    const commonOpts: GeometryOptions = {
+      ...baseOpts,
+      maxStageHeight,
+      ...(cfg.targetCodePx !== undefined ? { targetCodePx: cfg.targetCodePx } : {}),
+      ...(cfg.expandStackedCells !== undefined ? { expandStackedCells: cfg.expandStackedCells } : {}),
+      ...(cfg.minBytePx !== undefined ? { minBytePx: cfg.minBytePx } : {}),
+      ...(cfg.wrapFlushAbove !== undefined ? { wrapFlushAbove: cfg.wrapFlushAbove } : {}),
+    };
+    const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
+    const sideMaxScale = cfg.maxScale ?? this.view.maxScale;
+    const stackedMaxScale =
+      cfg.maxScale ??
+      (narrowContainer ? this.view.maxScale : (this.view.stackedMaxScale ?? this.view.maxScale));
+
+    const buildSide = () => {
+      const g = geometry(this.m, this.P, false, width, { ...commonOpts, maxScale: sideMaxScale });
+      return { g, stacked: false, maxScale: sideMaxScale };
+    };
+    const buildStacked = () => {
+      const g = geometry(this.m, this.P, true, width, {
+        ...commonOpts,
+        maxScale: stackedMaxScale,
+        ...(commonOpts.minBytePx === undefined && this.view.minBytePx !== undefined
+          ? { minBytePx: this.view.minBytePx }
+          : {}),
+      });
+      return { g, stacked: true, maxScale: stackedMaxScale };
+    };
+
+    const mode = cfg.layout ?? 'auto';
+    if (mode === 'stacked') return buildStacked();
+    if (mode === 'side-by-side') return buildSide();
+    if (width > 0 && width < this.view.stackBelow) return buildStacked();
+    if (!baseOpts.flush || width <= 0) return buildSide();
+
+    // Flush views (bits, punning) on medium/desktop widths: prefer side-by-side when both code
+    // and byte cells stay comfortably readable; otherwise stack and use the full container width.
+    const side = buildSide();
+    const sideScale = Math.min(sideMaxScale, width / side.g.width);
+    const sideCodePx = CODE_SIZE * sideScale;
+    const sideBytePx = side.g.byteWidth * sideScale;
+    const minCodePx = cfg.minCodePx ?? DEFAULT_MIN_CODE_PX;
+    const minBytePx = cfg.minBytePx ?? this.view.minBytePx ?? 26;
+    if (sideCodePx >= minCodePx && sideBytePx >= minBytePx) {
+      return side;
+    }
+    return buildStacked();
+  }
+
   render(animate: boolean): void {
     const width = this.root.clientWidth;
-    if (width !== this.layoutWidth) {
-      this.stacked = width > 0 && width < this.view.stackBelow;
-      this.g = geometry(this.m, this.P, this.stacked, width, this.view.geometry?.(this.m));
+    const maxStageHeight = this.stageHeightBudget(width);
+    if (width !== this.layoutWidth || maxStageHeight !== this.layoutStageHeight) {
+      const layout = this.computeLayout(width, maxStageHeight);
+      this.stacked = layout.stacked;
+      this.g = layout.g;
+      this.effectiveMaxScale = layout.maxScale;
       this.layoutWidth = width;
+      this.layoutStageHeight = maxStageHeight;
       this.shownType = null;
       this.typeBox.hidden = true;
     }
@@ -347,7 +524,12 @@ export class Player {
     const ctx = this.view.resolveContext ? this.view.resolveContext(c) : c;
     this.animated = animate;
     this.svg.setAttribute('viewBox', `0 0 ${Math.ceil(g.width)} ${Math.ceil(g.height)}`);
-    this.svg.style.maxWidth = `${Math.ceil(g.width * this.view.maxScale)}px`;
+    let maxWidth = Math.ceil(g.width * this.effectiveMaxScale);
+    if (maxStageHeight !== null && g.height > 0) {
+      const heightLimitedWidth = Math.floor((maxStageHeight * g.width) / g.height);
+      maxWidth = Math.min(maxWidth, heightLimitedWidth);
+    }
+    this.svg.style.maxWidth = `min(100%, ${Math.max(1, maxWidth)}px)`;
     this.scene.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + this.view.scene(ctx);
     placeLineTargets(g, this.lines);
     this.finishPaths();
@@ -484,6 +666,10 @@ export class Player {
     this.pause();
     this.observer?.disconnect();
     this.observer = null;
+    if (this.onWindowResize) {
+      window.removeEventListener('resize', this.onWindowResize);
+      this.onWindowResize = null;
+    }
   }
 
   tick(now: number): void {

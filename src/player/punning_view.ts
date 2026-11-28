@@ -5,9 +5,8 @@ import {
   type ActivePunPointer,
   type PaneReadReplacement,
   type PunningSimState,
-  hasLargerPointerAccess,
-  hasUninitializedRead,
   punningMinEndAddress,
+  punningUbRanges,
   simulatePunningTrace,
 } from '../core/punning.ts';
 import type { Span, TraceStep, TypedPart } from '../core/trace_format.ts';
@@ -921,19 +920,24 @@ function punningScene(c: SceneContext): string {
 
 export const PUNNING_VIEW: TraceView = {
   geometry(m) {
+    const ubRanges = punningUbRanges(m.trace);
     return {
       minByteWidth: 46,
       minColumnWidth: 540,
       cellHeight: BYTE_CELL_HEIGHT,
       maxCellHeight: BYTE_CELL_MAX_HEIGHT,
-      extraMemBottom: hasLargerPointerAccess(m.trace) || hasUninitializedRead(m.trace) ? 58 : 12,
+      extraRowBottom(startAddress, endAddress) {
+        return ubRanges.some(r => r.start < endAddress && r.end > startAddress) ? 50 : 0;
+      },
       extraPaneHeight: 46,
       flush: true,
       minEndAddress: punningMinEndAddress(m.trace),
     };
   },
-  stackBelow: 900,
+  stackBelow: 600,
   maxScale: 0.72,
+  stackedMaxScale: 0.62,
+  minBytePx: 26,
   byteOrder: true,
   resolveContext(c) {
     const sim = simulatePunningTrace(c.m.trace, c.index, c.littleEndian);

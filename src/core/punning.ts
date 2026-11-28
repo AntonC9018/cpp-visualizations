@@ -170,6 +170,43 @@ export function punningMinEndAddress(trace: ExecutionTrace): number {
   return end;
 }
 
+export interface AddressRange {
+  start: number;
+  end: number;
+}
+
+/** Byte address ranges `[start, end)` that can show a below-memory `⚠ UB` bracket/badge. */
+export function punningUbRanges(trace: ExecutionTrace): AddressRange[] {
+  const vars = scalarVars(trace);
+  const byName = new Map(vars.map(v => [v.name, v]));
+  const aliases = trace.integers ?? {};
+  const ranges: AddressRange[] = [];
+  for (const step of trace.steps) {
+    for (const [ptrName, targetName] of Object.entries(step.targets)) {
+      const ptr = byName.get(ptrName);
+      const target = byName.get(targetName);
+      const pointee = punningPointee(ptr?.type, aliases);
+      if (target && pointee && pointee.size > target.size) {
+        ranges.push({ start: target.address, end: target.address + pointee.size });
+      }
+    }
+    const op = step.op;
+    if (op && 'pun' in op && op.pun) {
+      const targetName = op.kind === 'deref' ? op.target : op.name;
+      const target = byName.get(targetName);
+      if (target && op.pun.size > target.size) {
+        ranges.push({ start: target.address, end: target.address + op.pun.size });
+      }
+    } else if (op?.kind === 'read' && !op.pun && POISONED_HEX.test(op.value)) {
+      const target = byName.get(op.name);
+      if (target) {
+        ranges.push({ start: target.address, end: target.address + target.size });
+      }
+    }
+  }
+  return ranges;
+}
+
 /** Whether a punning trace ever has a larger-pointer access that can show a below-memory UB badge. */
 export function hasLargerPointerAccess(trace: ExecutionTrace): boolean {
   const vars = scalarVars(trace);

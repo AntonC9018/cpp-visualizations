@@ -88,6 +88,34 @@ export interface FlushRow {
   y: number;
 }
 
+export type LayoutMode = 'auto' | 'side-by-side' | 'stacked';
+
+/**
+ * Caller-supplied layout parameters (via `window.CourseVisualizationConfig`, `data-cv-*` host
+ * attributes, or `new Player(host, trace, layout)`). Omitted fields adapt automatically to the
+ * container width and viewport height.
+ */
+export interface LayoutConfig {
+  /** Force side-by-side, force stacked, or choose automatically based on readability. */
+  layout?: LayoutMode;
+  /** Maximum CSS height for the whole player (stage + controls). `null` or `0` disables height capping. */
+  maxHeight?: number | null;
+  /** Fraction of `window.innerHeight` used as default `maxHeight` (default 0.76). */
+  maxViewportHeightFraction?: number;
+  /** Maximum SVG scale (CSS px per SVG unit). Overrides the view's default scale cap. */
+  maxScale?: number;
+  /** Minimum CSS px width per flush byte before stacking or wrapping onto multiple rows. */
+  minBytePx?: number;
+  /** Minimum CSS px code font size before stacking a wide side-by-side flush trace. */
+  minCodePx?: number;
+  /** Target CSS px code font size when wrapping long source lines. */
+  targetCodePx?: number;
+  /** Expand small stacked flush byte cells (up to 170u wide / 108u tall). Defaults to true below 580px. */
+  expandStackedCells?: boolean;
+  /** Wrap stacked flush memory when total bytes exceed this count (defaults to 10 below 580px). */
+  wrapFlushAbove?: number;
+}
+
 /** What a view changes about the default geometry (see `views.ts`). */
 export interface GeometryOptions {
   /** Units per byte at least, so a byte has room for its hex. */
@@ -101,12 +129,26 @@ export interface GeometryOptions {
   extraPaneHeight?: number;
   /** Extra room under memory's names and type labels before the pane (e.g. UB bracket). */
   extraMemBottom?: number;
+  /** Per-row extra bottom clearance for flush address rows `[startAddress, endAddress)`. */
+  extraRowBottom?: (startAddress: number, endAddress: number) => number;
   /** Lay top-level variables flush on a single byte-accurate row without artificial `GAP`. */
   flush?: boolean;
   /** Reserve trailing alignment padding width up to this exclusive address (requires `flush`). */
   minEndAddress?: number;
   /** Keep memory on one row. */
   skipWrap?: boolean;
+  /** Effective CSS px per SVG unit cap, so stacked memory can fill the container width. */
+  maxScale?: number;
+  /** Maximum CSS height for the SVG stage, used to prefer wider/shorter layouts before shrinking. */
+  maxStageHeight?: number | null;
+  /** Target CSS px code font size when wrapping long lines. */
+  targetCodePx?: number;
+  /** Expand small stacked flush byte cells (up to 170u wide / 108u tall). */
+  expandStackedCells?: boolean;
+  /** Minimum readable CSS px per flush byte before wrapping stacked rows. */
+  minBytePx?: number;
+  /** Explicit byte-count threshold above which stacked flush memory wraps onto balanced rows. */
+  wrapFlushAbove?: number;
 }
 
 export interface Geometry {
@@ -252,7 +294,7 @@ function typeRows(
   m: PreparedModel,
   box: (name: string) => PlacedBox | undefined,
   rowOf?: Map<string, number>
-): { labels: Array<Omit<TypeLabel, 'top'> & { row: number }>; height: number } {
+): { labels: Array<Omit<TypeLabel, 'top'> & { row: number }>; height: number; rowHeights: Map<number, number> } {
   const labels: Array<Omit<TypeLabel, 'top'> & { row: number }> = [];
   const edgesByRow = new Map<number, number[]>();
   let maxRows = 0;
@@ -273,7 +315,11 @@ function typeRows(
     maxRows = Math.max(maxRows, edge.length);
     labels.push({ name: item.name, type: item.type, cx, row });
   }
-  return { labels, height: maxRows ? maxRows * LABEL.row + 6 : 0 };
+  const rowHeights = new Map<number, number>();
+  for (const [memRow, edge] of edgesByRow) {
+    rowHeights.set(memRow, edge.length ? edge.length * LABEL.row + 6 : 0);
+  }
+  return { labels, height: maxRows ? maxRows * LABEL.row + 6 : 0, rowHeights };
 }
 
 export const labelWidth = (c: { address: number }): number =>
@@ -522,6 +568,7 @@ const COLUMN_GAP = 56;
 const STACK_TETHER_WIDTH = 30;
 const FLUSH_BASE_BYTE = 84;
 const FLUSH_MAX_BYTE = 170;
+export const NARROW_STACK_BELOW = 580;
 
 export function geometry(
   m: PreparedModel,
@@ -542,9 +589,15 @@ export function geometry(
   const minByteWidth = options.minByteWidth ?? 0;
   const isStruct = (c: { fields?: unknown }): c is PlacedGroup => Boolean(c.fields);
   const unwrapped = codeLayout(m.source);
+  const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
   // Preserve the natural line when it fits near the target size in CSS pixels.
-  const targetCodeSize = stacked ? 15 : 13;
+  const targetCodeSize = options.targetCodePx ?? (narrowStacked ? 15 : stacked ? 14 : 13);
   const canvasBudget = viewport > 0 ? viewport * CODE_SIZE / targetCodeSize : Infinity;
+  const effectiveMaxScale = options.maxScale;
+  const stackedColumnCap =
+    stacked && viewport > 0 && effectiveMaxScale
+      ? Math.max(0, viewport / effectiveMaxScale - 2 * MARGIN - STACK_TETHER_WIDTH)
+      : 0;
   const codeByColumns = new Map<number, ReturnType<typeof codeLayout>>();
   const fitCode = (budget: number) => {
     if (unwrapped.width <= budget + CODE_CHAR) return unwrapped;
@@ -562,7 +615,7 @@ export function geometry(
     stacked || !Number.isFinite(canvasBudget) ? 0 : canvasBudget - unwrapped.width - COLUMN_GAP - 2 * MARGIN;
 
   const widest = flush
-    ? Math.max(minByteWidth, stacked ? FLUSH_MAX_BYTE : FLUSH_BASE_BYTE)
+    ? Math.max(minByteWidth, narrowStacked ? FLUSH_MAX_BYTE : FLUSH_BASE_BYTE)
     : Math.max(minByteWidth, m.leaves.some(leaf => leaf.size < 4) ? NARROW_BYTE : MAX_BYTE);
   const rise = m.rise;
   const structs = m.groups.length > 0;
@@ -602,7 +655,7 @@ export function geometry(
             : lastEnd;
       return { start, end };
     });
-  const plan = (rows: number[][]) => {
+  const plan = (rows: number[][], codeBudgetOverride?: number) => {
     const rowOf = new Map<string, number>();
     rows.forEach((row, r) => row.forEach(i => rowOf.set(m.tops[i].name, r)));
     const bounds = flush ? flushRowBounds(rows) : null;
@@ -643,15 +696,21 @@ export function geometry(
       (P.outputLabel.length + 1) * 26 * CHAR + outputChars * paneChar + 48,
       stacked ? initialCode.width : 0
     );
-    // Memory takes the width the rest of the column already has, or the viewport leaves beside
-    // the code, never less than its budget.
-    const byte = byteFor(Math.max(MEMORY_WIDTH, others - 48, besideCode - 48));
+    // Memory takes the width the rest of the column already has, or what the container leaves
+    // available (beside code, or across the stacked column), never less than its base budget.
+    const memBudget = stacked
+      ? Math.max(MEMORY_WIDTH, others - 48, stackedColumnCap - 48)
+      : Math.max(MEMORY_WIDTH, others - 48, besideCode - 48);
+    const byte = byteFor(memBudget);
     const placed = placement(m, byte, rowOf, flush, minEndAddress);
     const columnW = Math.max(others, placed.width + 48);
     // Fit the source after reserving space for memory and the expression pane.
-    const codeBudget = stacked
-      ? Math.max(columnW, stackedCodeBudget)
-      : canvasBudget - (columnW + COLUMN_GAP + 2 * MARGIN);
+    const codeBudget =
+      codeBudgetOverride !== undefined
+        ? codeBudgetOverride
+        : stacked
+          ? Math.max(columnW, stackedCodeBudget)
+          : canvasBudget - (columnW + COLUMN_GAP + 2 * MARGIN);
     const code = fitCode(codeBudget);
     const width = code.width + COLUMN_GAP + columnW;
     return { rows, rowOf, code, paneSize, paneChar, byte, labelExtent, placed, columnW, width, cell: byte / width };
@@ -685,12 +744,18 @@ export function geometry(
       if (candidate.width <= single.width + 1 && candidate.cell > chosen.cell * 1.1) chosen = candidate;
     }
   }
-  // Stacked flush byte views (e.g. mobile/vertical shorts) wrap wide byte strips onto balanced rows
-  // so individual hex bytes and addresses remain readable instead of shrinking to half size.
+  // Stacked flush byte views wrap wide byte strips onto balanced rows when a single row would
+  // squeeze bytes below the readability threshold (or exceed the narrow-screen byte limit).
   if (flush && stacked && !options.skipWrap && m.tops.length > 1) {
     const singleSpan = flushRowBounds(single.rows)[0];
     const totalBytes = singleSpan.end - singleSpan.start;
-    if (totalBytes > 10) {
+    const wrapAbove = options.wrapFlushAbove ?? (narrowStacked ? 10 : Infinity);
+    const singleStackedW = MARGIN + Math.max(single.code.width, single.columnW) + STACK_TETHER_WIDTH + MARGIN;
+    const singleScale =
+      viewport > 0 ? Math.min(effectiveMaxScale ?? 1, viewport / singleStackedW) : (effectiveMaxScale ?? 0.6);
+    const singleBytePx = single.byte * singleScale;
+    const minBytePx = options.minBytePx ?? 26;
+    if (totalBytes > wrapAbove || (viewport > 0 && singleBytePx < minBytePx)) {
       const counts = totalBytes > 24 && m.tops.length >= 3 ? [3, 2] : [2];
       let bestCandidate: typeof single | null = null;
       let bestScore = Infinity;
@@ -711,9 +776,9 @@ export function geometry(
         // Only wrap when the widest row shrinks meaningfully (avoid lopsided 15+1 splits).
         if (bestRows && bestMax <= totalBytes * 0.75) {
           const candidate = plan(bestRows);
-          const singleScale = single.byte / single.columnW;
-          const candidateScale = candidate.byte / candidate.columnW;
-          if (candidateScale >= singleScale * 1.15 && bestMax < bestScore) {
+          const singleScaleRatio = single.byte / single.columnW;
+          const candidateScaleRatio = candidate.byte / candidate.columnW;
+          if (candidateScaleRatio >= singleScaleRatio * 1.15 && bestMax < bestScore) {
             bestScore = bestMax;
             bestCandidate = candidate;
           }
@@ -722,16 +787,54 @@ export function geometry(
       if (bestCandidate) chosen = bestCandidate;
     }
   }
+  // When wrapped code makes a side-by-side stage exceed its height budget, try progressively wider
+  // code budgets so we eliminate height-cap lateral shrinkage while keeping equal-or-larger text.
+  if (
+    !stacked &&
+    options.maxStageHeight &&
+    options.maxStageHeight > 0 &&
+    viewport > 0 &&
+    chosen.code.rows.some(r => r.length > 1)
+  ) {
+    const curW = 2 * MARGIN + chosen.width;
+    const curScale = Math.min(effectiveMaxScale ?? 1, viewport / curW);
+    const estH = 2 * MARGIN + chosen.code.height;
+    if (estH * curScale > options.maxStageHeight) {
+      const wrappedCappedScale = options.maxStageHeight / estH;
+      const baseCodeW = chosen.code.width;
+      const budgets = [baseCodeW * 1.25, baseCodeW * 1.5, baseCodeW * 1.85, unwrapped.width];
+      let best = chosen;
+      let bestFinalScale = wrappedCappedScale;
+      let bestEstH = estH;
+      for (const b of budgets) {
+        const cand = plan(chosen.rows, Math.min(unwrapped.width, b));
+        const candW = 2 * MARGIN + cand.width;
+        const candScale = Math.min(effectiveMaxScale ?? 1, viewport / candW);
+        const candEstH = 2 * MARGIN + cand.code.height;
+        const candFinalScale = Math.min(candScale, options.maxStageHeight / candEstH);
+        if (
+          candFinalScale > bestFinalScale + 0.002 ||
+          (candFinalScale >= wrappedCappedScale * 0.98 && candEstH < bestEstH - 20 && candFinalScale >= bestFinalScale - 0.005)
+        ) {
+          best = cand;
+          bestFinalScale = candFinalScale;
+          bestEstH = candEstH;
+        }
+      }
+      chosen = best;
+    }
+  }
   const { labelExtent } = chosen;
   const placed = chosen.placed;
   const rowOf = chosen.rowOf;
   const extraRows = chosen.rows.length - 1;
+  const flushBounds = flush && m.tops.length > 0 ? flushRowBounds(chosen.rows) : null;
   const { rows, height: codeH } = chosen.code;
   let codeW = chosen.code.width;
   let columnW = chosen.columnW;
   if (stacked) codeW = columnW = Math.max(codeW, columnW);
   const cellH =
-    stacked && flush && options.maxCellHeight && options.maxCellHeight > baseCellH
+    narrowStacked && flush && options.maxCellHeight && options.maxCellHeight > baseCellH
       ? Math.min(
           options.maxCellHeight,
           Math.max(baseCellH, Math.round(baseCellH + (chosen.byte - FLUSH_BASE_BYTE) * 0.25))
@@ -777,11 +880,11 @@ export function geometry(
   const sameRowMaxLevel = new Map<number, number>();
   let maxCrossLinks = 0;
   const maxCrossToRow = new Map<number, number>();
-  const maxCrossFromRow = new Map<number, number>();
+  const maxCrossUpFromRow = new Map<number, number>();
   for (const step of m.steps) {
     let stepCross = 0;
     const stepTo = new Map<number, number>();
-    const stepFrom = new Map<number, number>();
+    const stepUpFrom = new Map<number, number>();
     for (const l of links(probe, step)) {
       level = Math.max(level, l.level);
       const fromRow = rowOf.get(l.from.name.split('.')[0]) ?? 0;
@@ -791,21 +894,29 @@ export function geometry(
       } else {
         stepCross++;
         stepTo.set(toRow, (stepTo.get(toRow) ?? 0) + 1);
-        stepFrom.set(fromRow, (stepFrom.get(fromRow) ?? 0) + 1);
+        // Match punningArrows: a leftmost cell pointing up exits from its left edge, not upward.
+        const hasLeftSibling = l.from.x > 1;
+        if (hasLeftSibling || fromRow < toRow) {
+          stepUpFrom.set(fromRow, (stepUpFrom.get(fromRow) ?? 0) + 1);
+        }
       }
     }
     maxCrossLinks = Math.max(maxCrossLinks, stepCross);
     for (const [r, count] of stepTo) maxCrossToRow.set(r, Math.max(maxCrossToRow.get(r) ?? 0, count));
-    for (const [r, count] of stepFrom) maxCrossFromRow.set(r, Math.max(maxCrossFromRow.get(r) ?? 0, count));
+    for (const [r, count] of stepUpFrom) {
+      maxCrossUpFromRow.set(r, Math.max(maxCrossUpFromRow.get(r) ?? 0, count));
+    }
   }
   const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top;
   let room: number;
   if (flush && extraRows > 0) {
     const row0Same = sameRowMaxLevel.get(0) ?? -1;
-    const row0SameRoom = row0Same >= 0 ? FRAME.top + 84 + row0Same * 40 + 10 : 0;
-    const row0HasCross = (maxCrossToRow.get(0) ?? 0) > 0 || (maxCrossFromRow.get(0) ?? 0) > 0;
-    const row0CrossRoom = row0HasCross ? 64 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
-    room = Math.max(baseRoom, row0SameRoom, row0CrossRoom);
+    const row0SameRoom = row0Same >= 0 ? 88 + row0Same * 30 : 0;
+    const row0ToRoom = (maxCrossToRow.get(0) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
+    const row0UpFromRoom = (maxCrossUpFromRow.get(0) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
+    room = Math.max(baseRoom, row0SameRoom, row0ToRoom, row0UpFromRoom);
+  } else if (flush && level >= 0) {
+    room = Math.max(baseRoom, 88 + level * 30);
   } else {
     room = level >= 0 ? FRAME.top + 84 + level * 40 + 10 + rise * RISE.top : baseRoom;
   }
@@ -816,23 +927,31 @@ export function geometry(
   const labelRise = m.typed ? labelHeight + 6 : 0;
   const named =
     (structs ? cellH + FRAME.bottom + 32 : cellH + 34) + rise * RISE.bottom + tagged.height;
-  const names = named + typeRow.height + extraMemBottom;
+  const rowExtraBottom = (r: number): number => {
+    if (flush && options.extraRowBottom && flushBounds && flushBounds[r]) {
+      return options.extraRowBottom(flushBounds[r].start, flushBounds[r].end);
+    }
+    return extraMemBottom;
+  };
+  const rowFoot = (r: number): number =>
+    named + (typeRow.rowHeights.get(r) ?? 0) + rowExtraBottom(r);
   const rowOffsets: number[] = [0];
   for (let r = 1; r <= extraRows; r++) {
     if (flush) {
-      const baseGap = extraMemBottom > 0 ? 34 : 38;
+      const baseGap = rowExtraBottom(r - 1) > 0 ? 32 : 34;
       const rSame = sameRowMaxLevel.get(r) ?? -1;
-      const sameGap = rSame >= 0 ? 96 + rSame * 32 : 0;
-      const rHasCross = (maxCrossToRow.get(r) ?? 0) > 0 || (maxCrossFromRow.get(r) ?? 0) > 0;
-      const crossGap = rHasCross ? 64 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
-      rowOffsets.push(rowOffsets[r - 1] + names + Math.max(baseGap, sameGap, crossGap));
+      const sameGap = rSame >= 0 ? 86 + rSame * 30 : 0;
+      const rTo = (maxCrossToRow.get(r) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
+      const rUpFrom = (maxCrossUpFromRow.get(r) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
+      rowOffsets.push(rowOffsets[r - 1] + rowFoot(r - 1) + Math.max(baseGap, sameGap, rTo, rUpFrom));
     } else {
       rowOffsets.push(r * pitch);
     }
   }
   const rowY = (name: string): number => rowOffsets[rowOf.get(name.split('.')[0]) ?? 0] ?? 0;
-  const paneGap = stacked ? (extraMemBottom > 0 ? 18 : flush ? 36 : 56) : 56;
-  const paneTop = room + rowOffsets[extraRows] + names + paneGap;
+  const lastExtraBottom = rowExtraBottom(extraRows);
+  const paneGap = stacked ? (lastExtraBottom > 0 ? 16 : flush ? 22 : 40) : 56;
+  const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap;
   const paneH = 76 + labelRise + extraPaneHeight;
   const outputTop = paneTop + paneH + (stacked && flush ? 46 : 60);
   const columnH = outputLines.length
@@ -852,7 +971,7 @@ export function geometry(
   if (stacked) {
     codeY = MARGIN;
     columnX = MARGIN;
-    columnY = codeY + codeH + 24;
+    columnY = codeY + codeH + 16;
     if (minMemLeft > 0) {
       const minLeftPad = Math.max(24, minMemLeft - columnX);
       if (minLeftPad + placed.width + 24 > columnW) {
@@ -901,8 +1020,8 @@ export function geometry(
     drop: tagged.drop.get(s.name),
   }));
   const flushRows: FlushRow[] =
-    flush && m.tops.length > 0
-      ? flushRowBounds(chosen.rows).map((b, r) => ({
+    flushBounds
+      ? flushBounds.map((b, r) => ({
           startAddress: b.start,
           endAddress: b.end,
           y: memY + (rowOffsets[r] ?? 0),

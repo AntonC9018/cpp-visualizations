@@ -7,6 +7,7 @@
  */
 import type { AnyTrace } from '../core/trace_format.ts';
 import { strings } from './constants.ts';
+import type { LayoutConfig } from './geometry.ts';
 import { Layout } from './layout_view.ts';
 import { Player } from './player_view.ts';
 
@@ -20,11 +21,13 @@ export interface CourseVisualizationGlobal {
   version: number;
   players: VisualizationInstance[];
   scan(root?: ParentNode): void;
+  configure(config: LayoutConfig): void;
 }
 
 declare global {
   interface Window {
     CourseVisualization?: CourseVisualizationGlobal;
+    CourseVisualizationConfig?: LayoutConfig;
   }
 }
 
@@ -107,7 +110,17 @@ function setupCourseVisualization(): void {
   }
   document.addEventListener('astro:page-load', () => scan());
 
-  window.CourseVisualization = { version: 1, players, scan };
+  function configure(config: LayoutConfig): void {
+    window.CourseVisualizationConfig = { ...window.CourseVisualizationConfig, ...config };
+    for (const player of players) {
+      if (player instanceof Player) {
+        if (closedAncestor(player.host)) player.stale = true;
+        else player.setLayout({});
+      }
+    }
+  }
+
+  window.CourseVisualization = { version: 1, players, scan, configure };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => scan());
   } else {

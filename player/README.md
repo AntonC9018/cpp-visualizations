@@ -22,16 +22,26 @@ Nothing else is required from the page.
 - **Discovery.** On load, and on Astro's `astro:page-load`, the engine finds every
   `div.course-visualization`. A player inside a closed `<details>` initializes when it opens;
   closing it pauses playback. A host that fails to parse shows a short message, not an exception.
-- **One global.** `window.CourseVisualization` holds `version`, the live `players` and `scan()`.
-  Each host element also gets `cvPlayer`; `cvPlayer.inspect(step, seconds)` freezes a step at
-  a given animation time, for tests and screenshots.
+- **One global.** `window.CourseVisualization` holds `version`, the live `players`, `scan()` and
+  `configure(layout)`. Each host element also gets `cvPlayer`; `cvPlayer.inspect(step, seconds)`
+  freezes a step at a given animation time, and `cvPlayer.setLayout(layout)` updates layout
+  parameters live.
 - **Theme.** The player follows `<html data-theme="dark|light">` (Starlight's switch) live,
   falling back to `prefers-color-scheme`. Colours live in `player.css` as `--cv-*` properties;
   the script reads them, so a palette changes in one place.
 - **Language.** Labels come from `<html lang>`: English and Russian, English otherwise.
-- **Size.** The stage is an SVG sized by its content. It fills the lesson column but never
-  draws code larger than 0.6 CSS pixels per unit, so short traces keep the common text size.
-  Players narrower than 600 CSS pixels stack code above memory; the page never scrolls sideways.
+- **Size and layout parameters.** The stage is an SVG sized by its content and capped within
+  76%–80% of the viewport height by default so header, controls, and taskbar stay visible with no
+  horizontal overflow (`min(100%, …)`). Players narrower than 600 CSS pixels stack code above
+  memory; byte-level views (`bits`, `punning`) choose side-by-side automatically when both code and
+  bytes remain readable, and otherwise stack across the full container width, wrapping flush rows
+  only when individual bytes would become cramped. Embedders (such as vertical video renderers or
+  custom pages) can override any layout axis via `window.CourseVisualizationConfig`,
+  `window.CourseVisualization.configure(…)`, `new Player(host, trace, layout)`, or per-element
+  `data-cv-*` attributes (`data-cv-layout="auto|side-by-side|stacked"`,
+  `data-cv-max-height="<px>|none"`, `data-cv-max-height-fraction`, `data-cv-max-scale`,
+  `data-cv-min-byte-px`, `data-cv-min-code-px`, `data-cv-target-code-px`,
+  `data-cv-expand-cells="true|false"`, `data-cv-wrap-flush-above`).
 - **Controls.** Compact transport: Play/Pause, Back, Next, Replay, speed (0.5×–2×), Reset and a
   scrub slider. Clicking a code line, or Enter/Space on it, jumps to the start of that line.
   With the player focused: ←/→ step, Space plays or pauses, Home/End jump to the ends.

@@ -8,10 +8,14 @@ import { type SceneContext, scene } from './scene.ts';
 
 export interface TraceView {
   geometry?(m: PreparedModel): GeometryOptions;
-  /** CSS pixels: narrower players stack code above memory. */
+  /** CSS pixels: narrower players always stack code above memory. */
   stackBelow: number;
   /** CSS pixels per unit at most. */
   maxScale: number;
+  /** Optional tighter scale cap when stacked on desktop-width containers (keeps text near site size). */
+  stackedMaxScale?: number;
+  /** Minimum readable CSS pixel width per flush byte before stacking or wrapping onto multiple rows. */
+  minBytePx?: number;
   /** Whether memory has a byte order the player lets the reader switch. */
   byteOrder: boolean;
   /** Optional context rewrite applied before rendering and describing a step (e.g. endianness). */

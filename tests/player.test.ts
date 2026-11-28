@@ -1365,4 +1365,107 @@ test('wrapped stacked punning splits cross-row access overlays and routes arrows
   }
 });
 
+test('desktop website column keeps punning and bits within 80% viewport height, uses full width, and supports layout overrides', async () => {
+  const punning20 = traceSource(
+    `
+      uint16_t a{ 5 };
+      uint16_t c{ 2 };
+      int* b{ reinterpret_cast<int*>(&a) };
+      int x{ *b };
+    `,
+    { punning: true }
+  );
+  const bits12 = traceSource(
+    `
+      uint32_t a{ 256 };
+      uint8_t b{ static_cast<uint8_t>(a) };
+      uint32_t c{ b };
+      std::cout << c << std::endl;
+    `,
+    { bits: true }
+  );
+  const errors: string[] = [];
+  const onError = (error: Error) => errors.push(error.message);
+  page.on('pageerror', onError);
+  try {
+    // Typical Starlight desktop column (672px) inside a 1440x900 viewport and a shorter 1366x660 laptop viewport.
+    for (const [vw, vh] of [
+      [1440, 900],
+      [1366, 660],
+    ] as const) {
+      await page.setViewportSize({ width: vw, height: vh });
+      for (const [label, sample, expectStacked] of [
+        ['punning-20b', punning20, true],
+        ['bits-12b', bits12, false],
+      ] as const) {
+        const html = `<!doctype html><html lang="ru" data-theme="dark"><meta charset="utf-8">
+          <style>body{margin:0;padding:8px;box-sizing:border-box}.col{width:672px;max-width:100%;margin:0 auto}${read('player.css')}</style>
+          <div class="col"><div class="course-visualization"><script type="application/json">${JSON.stringify(sample).replace(/</g, '\\u003c')}</script></div></div>
+          <script>${read('player.js')}</script>`;
+        await page.setContent(html);
+        await page.evaluate(() => window.CourseVisualization!.scan());
+        await page.waitForSelector('.cv-player');
+        const report = await page.evaluate(() => {
+          const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+          p.end();
+          const root = document.querySelector('.cv-player')!.getBoundingClientRect();
+          const svg = p.svg.getBoundingClientRect();
+          const btns = [...document.querySelector('.cv-transport')!.children].map(el => el.getBoundingClientRect());
+          const ctrlRows = new Set(btns.map(b => Math.round(b.top / 10))).size;
+          return {
+            stacked: p.g.stacked,
+            flushRows: p.g.flushRows.length,
+            playerH: root.height,
+            playerW: root.width,
+            svgW: svg.width,
+            ctrlRows,
+            overflow: document.documentElement.scrollWidth > window.innerWidth,
+          };
+        });
+        assert.equal(report.overflow, false, `${label}@${vw}x${vh}: no horizontal overflow`);
+        assert.equal(report.stacked, expectStacked, `${label}@${vw}x${vh}: layout mode`);
+        assert.equal(report.flushRows, 1, `${label}@${vw}x${vh}: single contiguous flush row`);
+        assert.equal(report.ctrlRows, 1, `${label}@${vw}x${vh}: transport stays on one row`);
+        assert.ok(
+          report.playerH <= vh * 0.8 + 2,
+          `${label}@${vw}x${vh}: playerH=${report.playerH} <= 80% of ${vh}`
+        );
+        if (vh === 900) {
+          assert.ok(
+            report.svgW >= report.playerW * 0.95,
+            `${label}@${vw}x${vh}: uses full width (${report.svgW}/${report.playerW})`
+          );
+        }
+      }
+    }
+
+    // Per-host data-cv-* layout overrides (e.g. cpp-shorts style stacked wrapped uncapped mode).
+    await page.setViewportSize({ width: 1440, height: 660 });
+    const overrideHtml = `<!doctype html><html lang="en" data-theme="dark"><meta charset="utf-8">
+      <style>body{margin:0;padding:8px;box-sizing:border-box}.col{width:672px;max-width:100%;margin:0 auto}${read('player.css')}</style>
+      <div class="col"><div class="course-visualization" data-cv-layout="stacked" data-cv-max-height="none" data-cv-wrap-flush-above="10" data-cv-expand-cells="true">
+        <script type="application/json">${JSON.stringify(punning20).replace(/</g, '\\u003c')}</script>
+      </div></div>
+      <script>${read('player.js')}</script>`;
+    await page.setContent(overrideHtml);
+    await page.evaluate(() => window.CourseVisualization!.scan());
+    await page.waitForSelector('.cv-player');
+    const overridden = await page.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+      p.end();
+      return {
+        stacked: p.g.stacked,
+        flushRows: p.g.flushRows.length,
+        playerH: document.querySelector('.cv-player')!.getBoundingClientRect().height,
+      };
+    });
+    assert.equal(overridden.stacked, true);
+    assert.equal(overridden.flushRows, 2);
+    assert.ok(overridden.playerH > 550, `uncapped override respected: ${overridden.playerH}`);
+    assert.deepEqual(errors, []);
+  } finally {
+    page.off('pageerror', onError);
+  }
+});
+
 

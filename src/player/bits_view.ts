@@ -515,8 +515,10 @@ export const BITS_VIEW: TraceView = {
       flush: true,
     };
   },
-  stackBelow: 900,
+  stackBelow: 600,
   maxScale: 0.78,
+  stackedMaxScale: 0.62,
+  minBytePx: 30,
   byteOrder: true,
   scene: bitsScene,
   stepSeconds: bitStepSeconds,
