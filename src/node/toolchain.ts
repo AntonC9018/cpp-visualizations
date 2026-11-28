@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  accessSync, constants, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync,
+  accessSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -125,26 +125,33 @@ function resolvePch(standard: Standard, prefix: string): string | null {
     .update(JSON.stringify([clangBin, stamp, standard, STANDARD_FLAGS[standard], envValues, prefix]))
     .digest('hex')
     .slice(0, 24);
-  const cached = pchCache.get(key);
-  if (cached !== undefined) return cached;
-
   const dir = join(tmpdir(), 'course-clang-pch');
   const headerPath = join(dir, `${key}.hpp`);
   const pchPath = join(dir, `${key}.pch`);
+  const cached = pchCache.get(key);
+  if (cached === null) return null;
+  if (cached !== undefined && existsSync(cached) && existsSync(headerPath)) {
+    return cached;
+  }
   if (existsSync(pchPath) && existsSync(headerPath)) {
     pchCache.set(key, pchPath);
     return pchPath;
   }
 
   const nonce = `${process.pid}.${Math.random().toString(36).slice(2)}`;
+  const tmpHeaderPath = join(dir, `${key}.${nonce}.hpp`);
   const tmpPchPath = join(dir, `${key}.${nonce}.pch`);
   try {
     mkdirSync(dir, { recursive: true });
-    try {
-      // Exclusive create so concurrent workers never bump the header's mtime after PCH build.
-      writeFileSync(headerPath, prefix, { flag: 'wx' });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    if (!existsSync(headerPath)) {
+      // Write to a private temp file and publish with hard link so concurrent workers
+      // never observe a partial header or bump the shared header's mtime.
+      writeFileSync(tmpHeaderPath, prefix);
+      try {
+        linkSync(tmpHeaderPath, headerPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
     }
     const result = run([
       clangBin, ...STANDARD_FLAGS[standard], '-x', 'c++-header', '-fno-color-diagnostics',
@@ -162,6 +169,7 @@ function resolvePch(standard: Standard, prefix: string): string | null {
     pchCache.set(key, recovered);
     return recovered;
   } finally {
+    rmSync(tmpHeaderPath, { force: true });
     rmSync(tmpPchPath, { force: true });
   }
 }
