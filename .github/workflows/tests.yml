@@ -15,6 +15,25 @@ concurrency:
 
 jobs:
   tests:
+    strategy:
+      matrix:
+        include:
+          - label: tracer 1/3
+            suite: tracer
+            shard: 1/3
+            shell: .#visualizations
+          - label: tracer 2/3
+            suite: tracer
+            shard: 2/3
+            shell: .#visualizations
+          - label: tracer 3/3
+            suite: tracer
+            shard: 3/3
+            shell: .#visualizations
+          - label: player
+            suite: player
+            shell: .
+    name: tests (${{ matrix.label }})
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,16 +42,24 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - name: Cache Nix store
-        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
-
-      - name: Tracer tests (Clang)
-        run: nix develop .#visualizations --command npm run test:tracer
-
       # Chromium comes from the flake, so Playwright downloads no browser.
-      - name: Player browser tests
+      - name: Cache npm packages
+        if: matrix.suite == 'player'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install player dependencies
+        if: matrix.suite == 'player'
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: nix develop . --command npm ci --no-audit --no-fund
+
+      - name: ${{ matrix.label }} tests
         run: |
-          nix develop --command npm ci
-          nix develop --command npm run test:player
+          if [ -n "${{ matrix.shard }}" ]; then
+            nix develop ${{ matrix.shell }} --command npm run test:${{ matrix.suite }} -- --test-shard=${{ matrix.shard }}
+          else
+            nix develop ${{ matrix.shell }} --command npm run test:${{ matrix.suite }}
+          fi

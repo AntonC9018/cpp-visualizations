@@ -1,6 +1,9 @@
 // Launch the pinned native Clang and translate its output into trace data.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  accessSync, constants, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -9,7 +12,8 @@ import {
 } from '../core/errors.ts';
 import { extractEnumConstantSizes } from '../core/records.ts';
 import {
-  type TokenizedSource, definedMacros, includesOnlyStandardHeaders, memo, parseAstDump, readTokens, stripTokenDump,
+  HEADERS, type TokenizedSource, definedMacros, includesOnlyStandardHeaders, memo, parseAstDump,
+  readTokens, stripTokenDump,
 } from '../core/source.ts';
 
 export { Unsupported };
@@ -107,6 +111,78 @@ function pathStamp(paths: string[]): string | null {
 /** The pinned compiler's standard headers define the same macros for every frontend. */
 const standardMacros = memo<Macros>(16);
 
+// Standard header prefixes precompiled once per (compiler, standard, env) and shared across runs.
+const PCH_PREFIXES = [HEADERS + '#include <array>\n', HEADERS] as const;
+const PCH_ENV = [...HEADER_ENV, 'NIX_CFLAGS_COMPILE', 'NIX_CXXSTDLIB_COMPILE'] as const;
+const pchCache = new Map<string, string | null>();
+
+function resolvePch(standard: Standard, prefix: string): string | null {
+  if (customHeaderDirs().length > 0) return null;
+  const clangBin = tool('CLANGXX', 'clang++');
+  const stamp = pathStamp([clangBin]) ?? '';
+  const envValues = PCH_ENV.map(name => process.env[name] ?? '');
+  const key = createHash('sha256')
+    .update(JSON.stringify([clangBin, stamp, standard, STANDARD_FLAGS[standard], envValues, prefix]))
+    .digest('hex')
+    .slice(0, 24);
+  const cached = pchCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const dir = join(tmpdir(), 'course-clang-pch');
+  const headerPath = join(dir, `${key}.hpp`);
+  const pchPath = join(dir, `${key}.pch`);
+  if (existsSync(pchPath) && existsSync(headerPath)) {
+    pchCache.set(key, pchPath);
+    return pchPath;
+  }
+
+  const nonce = `${process.pid}.${Math.random().toString(36).slice(2)}`;
+  const tmpPchPath = join(dir, `${key}.${nonce}.pch`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    try {
+      // Exclusive create so concurrent workers never bump the header's mtime after PCH build.
+      writeFileSync(headerPath, prefix, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const result = run([
+      clangBin, ...STANDARD_FLAGS[standard], '-x', 'c++-header', '-fno-color-diagnostics',
+      headerPath, '-o', tmpPchPath,
+    ]);
+    if (result.returncode !== 0) {
+      pchCache.set(key, null);
+      return null;
+    }
+    renameSync(tmpPchPath, pchPath);
+    pchCache.set(key, pchPath);
+    return pchPath;
+  } catch {
+    const recovered = existsSync(pchPath) && existsSync(headerPath) ? pchPath : null;
+    pchCache.set(key, recovered);
+    return recovered;
+  } finally {
+    rmSync(tmpPchPath, { force: true });
+  }
+}
+
+function withStandardPch(
+  program: string,
+  args: string[],
+  standard: Standard = 'c++20'
+): { program: string; args: string[] } {
+  for (const prefix of PCH_PREFIXES) {
+    if (!program.startsWith(prefix)) continue;
+    const pch = resolvePch(standard, prefix);
+    if (!pch) break;
+    return {
+      program: prefix.replace(/[^\r\n]/g, ' ') + program.slice(prefix.length),
+      args: ['-include-pch', pch, ...args],
+    };
+  }
+  return { program, args };
+}
+
 export function createClangFrontend(directory?: string): CompilerFrontend {
   /**
    * Run Clang on `program` with the shared language options, checking its syntax unless `args`
@@ -170,13 +246,19 @@ export function createClangFrontend(directory?: string): CompilerFrontend {
     },
 
     astDump(program, filter, standard = 'c++20') {
-      const result = clang(program, ['-Xclang', '-ast-dump=json', '-Xclang', '-ast-dump-filter=' + filter], standard);
+      const compiled = withStandardPch(
+        program,
+        ['-Xclang', '-ast-dump=json', '-Xclang', '-ast-dump-filter=' + filter],
+        standard
+      );
+      const result = clang(compiled.program, compiled.args, standard);
       if (result.returncode !== 0) throw illFormed(result.stderr, program);
       return parseAstDump(result.stdout);
     },
 
     recordLayoutsDump(program: string): string {
-      const result = clang(program, ['-Xclang', '-fdump-record-layouts-complete']);
+      const compiled = withStandardPch(program, ['-Xclang', '-fdump-record-layouts-complete']);
+      const result = clang(compiled.program, compiled.args);
       if (result.returncode !== 0) {
         throw new Unsupported('Clang could not compute record layouts');
       }
