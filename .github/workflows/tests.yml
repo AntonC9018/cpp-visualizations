@@ -57,9 +57,6 @@ jobs:
         run: nix develop . --command npm ci --no-audit --no-fund
 
       - name: ${{ matrix.label }} tests
-        run: |
-          if [ -n "${{ matrix.shard }}" ]; then
-            nix develop ${{ matrix.shell }} --command npm run test:${{ matrix.suite }} -- --test-shard=${{ matrix.shard }}
-          else
-            nix develop ${{ matrix.shell }} --command npm run test:${{ matrix.suite }}
-          fi
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: nix develop ${{ matrix.shell }} --command npm run test:${{ matrix.suite }}
