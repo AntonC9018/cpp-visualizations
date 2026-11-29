@@ -356,13 +356,11 @@ interface Reach {
 function reached(op: TraceOperation | null): Reach | null {
   if (!op) return null;
   switch (op.kind) {
-    // A read or address lights the cell as its walk lands on the last level, a write as its
-    // value lands.
+    // A read, write or address lights its target as the walk lands on the last level.
     case 'read':
+    case 'write':
     case 'addr':
       return { name: op.name, at: landing(op) };
-    case 'write':
-      return { name: op.name, at: arrival(op) };
     // A binding highlights its storage from the start.
     case 'bind':
       return { name: op.target, at: 0 };
@@ -479,13 +477,19 @@ export function stepFocus(m: PreparedModel, i: number, animate: boolean): Focus 
   if (!animate || i === 0) return { now, before: now, begin };
   const before = litAt(m, i - 1);
   const op = m.steps[i].op;
-  // What lights does so as the step gets there; a struct it only passes through, as the `b` of
-  // `(*q).f`, as the dereference arrives.
+  // What lights does so as the step gets there: each level of a walk as the walk reaches it,
+  // and a struct a dereference passes through, as the `b` of `(*q).f`, as it arrives.
   const target = m.reach[i] ?? reached(op);
   if (target) {
+    let visited: Map<string, number> | null = null;
+    if (op && walks(op)) {
+      const levels = walkOf(op);
+      const windows = memoryWalk(levels, arrival(op));
+      visited = new Map(levels.map((level, k) => [level, windows[k][0]]));
+    }
     for (const name of now) {
       if (!before.has(name) && (covers(name, target.name) || covers(target.name, name))) {
-        begin.set(name, target.at);
+        begin.set(name, visited?.get(name) ?? target.at);
       }
     }
   }

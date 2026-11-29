@@ -10,6 +10,7 @@ import {
   arrival,
   continuesOperator,
   departure,
+  landing,
   paneVariables,
   prepare,
   stepFocus,
@@ -38,15 +39,17 @@ const m = model(
     'int y = s.in.b; s.in.a = 9; S t = s;'
 );
 
-test('a read into a struct lights only its cell, as the walk reaches it', () => {
+test('a read into a struct lights each level as the walk reaches it', () => {
   const i = stepOf(m, 'read', 's.in.b');
+  const op = m.steps[i].op as WalkingOperation;
+  const windows = memoryWalk(walkOf(op), arrival(op));
   const focus = stepFocus(m, i, true);
-  // The statement starts with the struct's cells dimmed; the walk lights the one it reads, and
-  // the frame of the struct nested around it with it.
+  // The statement starts with the struct's cells dimmed; the walk lights the nested frame as it
+  // steps into it, then the cell it reads as it reaches it.
   assert.deepEqual(cells(focus.before), []);
   assert.deepEqual(cells(focus.now), ['s.in', 's.in.b']);
-  assert.ok(focus.begin.get('s.in.b')! > 1);
-  assert.equal(focus.begin.get('s.in'), focus.begin.get('s.in.b'));
+  assert.equal(focus.begin.get('s.in'), windows[1][0]);
+  assert.equal(focus.begin.get('s.in.b'), windows[2][0]);
 });
 
 test('a variable whose value went into the pane dims as the statement moves on', () => {
@@ -56,10 +59,11 @@ test('a variable whose value went into the pane dims as the statement moves on',
   assert.ok(!stepFocus(m, write, true).now.has('s'));
 });
 
-test('a write into a struct lights its cell only as the value lands', () => {
+test('a write into a struct lights each level as the walk reaches it', () => {
   const i = stepOf(m, 'write', 's.in.a');
-  const at = arrival(m.steps[i].op!);
-  assert.deepEqual(changes(m, i), { 's.in': at, 's.in.a': at });
+  const op = m.steps[i].op as WalkingOperation;
+  const windows = memoryWalk(walkOf(op), arrival(op));
+  assert.deepEqual(changes(m, i), { 's.in': windows[1][0], 's.in.a': windows[2][0] });
   // Settled, without animation, the step shows its end.
   const still = stepFocus(m, i, false);
   assert.deepEqual(still.before, still.now);
@@ -80,21 +84,22 @@ test('copying a field lights the source as read and the destination as written',
   const read = stepOf(c, 'read', 's.in');
   assert.deepEqual(cells(stepFocus(c, read, true).now, 'u.'), [], 'the destination waits for its value');
   const write = stepOf(c, 'write', 'u.in');
+  const at = landing(c.steps[write].op as WalkingOperation);
   assert.deepEqual(cells(stepFocus(c, read, true).now), ['s.in', 's.in.a', 's.in.b']);
   // The source dims as its value leaves the pane for the destination.
   assert.deepEqual(cells(stepFocus(c, write, true).now), []);
   assert.deepEqual(changes(c, write, 'u.'), {
-    'u.in': arrival(c.steps[write].op!),
-    'u.in.a': arrival(c.steps[write].op!),
-    'u.in.b': arrival(c.steps[write].op!),
+    'u.in': at,
+    'u.in.a': at,
+    'u.in.b': at,
   });
 });
 
-test('a struct of one field dims it until the write lands', () => {
+test('a struct of one field dims it until the write walk reaches it', () => {
   const one = model('struct S { int a; }; S s{ 1 }; s.a = 5;');
   const write = stepOf(one, 'write', 's.a');
   assert.deepEqual(cells(stepFocus(one, write - 1, true).now), []);
-  assert.deepEqual(changes(one, write), { 's.a': arrival(one.steps[write].op!) });
+  assert.deepEqual(changes(one, write), { 's.a': landing(one.steps[write].op as WalkingOperation) });
 });
 
 test('a dereference dims the siblings at once and lights its target as the arrow arrives', () => {
@@ -203,12 +208,12 @@ function statementOf(mm: PreparedModel, i: number): number {
   return start;
 }
 
-test('a dereferenced struct the statement goes into lights only the field, as the value lands', () => {
+test('a dereferenced struct the statement goes into lights only the field, as the walk reaches it', () => {
   const d = model('struct S { int a; int b; }; S s{ 1, 2 }; S* p = &s; (*p).a = 3;');
   const deref = stepOf(d, 'deref', 's');
   assert.deepEqual(cells(stepFocus(d, deref, true).now), []);
   const write = stepOf(d, 'write', 's.a');
-  assert.deepEqual(changes(d, write), { 's.a': arrival(d.steps[write].op!) });
+  assert.deepEqual(changes(d, write), { 's.a': landing(d.steps[write].op as WalkingOperation) });
   assert.deepEqual(cells(stepFocus(d, write, true).now), ['s.a']);
 });
 

@@ -1553,13 +1553,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function reached(op) {
     if (!op) return null;
     switch (op.kind) {
-      // A read or address lights the cell as its walk lands on the last level, a write as its
-      // value lands.
+      // A read, write or address lights its target as the walk lands on the last level.
       case "read":
+      case "write":
       case "addr":
         return { name: op.name, at: landing(op) };
-      case "write":
-        return { name: op.name, at: arrival(op) };
       // A binding highlights its storage from the start.
       case "bind":
         return { name: op.target, at: 0 };
@@ -1642,9 +1640,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const op = m.steps[i].op;
     const target = m.reach[i] ?? reached(op);
     if (target) {
+      let visited = null;
+      if (op && walks(op)) {
+        const levels = walkOf(op);
+        const windows = memoryWalk(levels, arrival(op));
+        visited = new Map(levels.map((level, k) => [level, windows[k][0]]));
+      }
       for (const name of now) {
         if (!before.has(name) && (covers(name, target.name) || covers(target.name, name))) {
-          begin.set(name, target.at);
+          begin.set(name, (visited == null ? void 0 : visited.get(name)) ?? target.at);
         }
       }
     }
