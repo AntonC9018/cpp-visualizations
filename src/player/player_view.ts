@@ -299,7 +299,9 @@ export class Player {
       maxPlayerHeight = Math.floor(vh * fraction);
     }
     if (maxPlayerHeight === null) return null;
-    const controlsH = this.controls?.offsetHeight || FALLBACK_CONTROLS_HEIGHT;
+    // Controls a page hides take no room; ones not laid out yet take their usual height.
+    const hidden = !this.controls || getComputedStyle(this.controls).display === 'none';
+    const controlsH = hidden ? 0 : this.controls.offsetHeight || FALLBACK_CONTROLS_HEIGHT;
     return Math.max(200, maxPlayerHeight - controlsH);
   }
 

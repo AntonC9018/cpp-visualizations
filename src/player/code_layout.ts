@@ -72,7 +72,12 @@ export function codeLayout(source: string[], columns = Infinity) {
 }
 
 export function columnsForCode(width: number): number {
-  return Math.max(12, Math.floor((width - CODE_INSET) / CODE_CHAR));
+  return Math.max(12, Math.floor((width - CODE_INSET) / CODE_CHAR + 1e-9));
+}
+
+/** The width `columnsForCode` turns into `columns`. */
+export function budgetForColumns(columns: number): number {
+  return CODE_INSET + columns * CODE_CHAR;
 }
 
 export function placeCodeRows(rows: SourceRow[][], firstY: number): CodeRow[][] {

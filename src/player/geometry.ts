@@ -1,6 +1,6 @@
 // Geometry and layout calculation for memory cells, struct frames, pointer arcs, and reference tags.
 import type { TraceStep } from '../core/trace_format.ts';
-import { type CodeRow, codeLayout, columnsForCode, placeCodeRows } from './code_layout.ts';
+import { budgetForColumns, type CodeRow, codeLayout, columnsForCode, placeCodeRows } from './code_layout.ts';
 import {
   CELL,
   CHAR,
@@ -149,6 +149,11 @@ export interface GeometryOptions {
   minBytePx?: number;
   /** Explicit byte-count threshold above which stacked flush memory wraps onto balanced rows. */
   wrapFlushAbove?: number;
+}
+
+interface ArrangeOptions extends GeometryOptions {
+  /** Units the code may take, instead of what the container leaves it. */
+  codeBudget?: number;
 }
 
 export interface Geometry {
@@ -570,12 +575,47 @@ const FLUSH_BASE_BYTE = 84;
 const FLUSH_MAX_BYTE = 170;
 export const NARROW_STACK_BELOW = 580;
 
+// The CSS px per unit the player draws `g` at: the container's width, the scale cap and the
+// stage's height budget each bound it.
+function drawnScale(g: Geometry, viewport: number, options: GeometryOptions): number {
+  const byHeight = options.maxStageHeight ? options.maxStageHeight / g.height : Infinity;
+  return Math.min(options.maxScale ?? 1, viewport / g.width, byHeight);
+}
+
+// The arrangement whose wrapped code, unwrapped line by line, is drawn largest.
+// Wrapping keeps code legible across a narrow container, but each wrapped row makes the stage
+// taller; once the stage's height budget binds, a wrap shrinks everything instead.
 export function geometry(
   m: PreparedModel,
   P: Palette,
   stacked: boolean,
   viewport: number,
   options: GeometryOptions = {}
+): Geometry {
+  let best = arrange(m, P, stacked, viewport, options);
+  if (!options.maxStageHeight || viewport <= 0) return best;
+  let bestScale = drawnScale(best, viewport, options);
+  const longest = (g: Geometry) => Math.max(...g.codeRows.map(rows => rows.length));
+  const lengths = [...new Set(m.source.map(line => line.length))].sort((a, b) => a - b);
+  for (const length of lengths) {
+    if (longest(best) === 1) break;
+    const candidate = arrange(m, P, stacked, viewport, { ...options, codeBudget: budgetForColumns(length) });
+    const scale = drawnScale(candidate, viewport, options);
+    // Fewer wrapped rows are worth a hair of scale.
+    if (scale >= bestScale * 0.99 && candidate.codeRows.flat().length < best.codeRows.flat().length) {
+      best = candidate;
+      bestScale = Math.max(bestScale, scale);
+    }
+  }
+  return best;
+}
+
+function arrange(
+  m: PreparedModel,
+  P: Palette,
+  stacked: boolean,
+  viewport: number,
+  options: ArrangeOptions
 ): Geometry {
   const baseCellH = options.cellHeight ?? CELL;
   const extraPaneHeight = options.extraPaneHeight ?? 0;
@@ -610,7 +650,7 @@ export function geometry(
     return layout;
   };
   const stackedCodeBudget = canvasBudget - 2 * MARGIN - STACK_TETHER_WIDTH;
-  const initialCode = stacked ? fitCode(stackedCodeBudget) : unwrapped;
+  const initialCode = stacked ? fitCode(options.codeBudget ?? stackedCodeBudget) : unwrapped;
   const besideCode =
     stacked || !Number.isFinite(canvasBudget) ? 0 : canvasBudget - unwrapped.width - COLUMN_GAP - 2 * MARGIN;
 
@@ -655,7 +695,7 @@ export function geometry(
             : lastEnd;
       return { start, end };
     });
-  const plan = (rows: number[][], codeBudgetOverride?: number) => {
+  const plan = (rows: number[][]) => {
     const rowOf = new Map<string, number>();
     rows.forEach((row, r) => row.forEach(i => rowOf.set(m.tops[i].name, r)));
     const bounds = flush ? flushRowBounds(rows) : null;
@@ -706,8 +746,8 @@ export function geometry(
     const columnW = Math.max(others, placed.width + 48);
     // Fit the source after reserving space for memory and the expression pane.
     const codeBudget =
-      codeBudgetOverride !== undefined
-        ? codeBudgetOverride
+      options.codeBudget !== undefined
+        ? options.codeBudget
         : stacked
           ? Math.max(columnW, stackedCodeBudget)
           : canvasBudget - (columnW + COLUMN_GAP + 2 * MARGIN);
@@ -785,43 +825,6 @@ export function geometry(
         }
       }
       if (bestCandidate) chosen = bestCandidate;
-    }
-  }
-  // When wrapped code makes a side-by-side stage exceed its height budget, try progressively wider
-  // code budgets so we eliminate height-cap lateral shrinkage while keeping equal-or-larger text.
-  if (
-    !stacked &&
-    options.maxStageHeight &&
-    options.maxStageHeight > 0 &&
-    viewport > 0 &&
-    chosen.code.rows.some(r => r.length > 1)
-  ) {
-    const curW = 2 * MARGIN + chosen.width;
-    const curScale = Math.min(effectiveMaxScale ?? 1, viewport / curW);
-    const estH = 2 * MARGIN + chosen.code.height;
-    if (estH * curScale > options.maxStageHeight) {
-      const wrappedCappedScale = options.maxStageHeight / estH;
-      const baseCodeW = chosen.code.width;
-      const budgets = [baseCodeW * 1.25, baseCodeW * 1.5, baseCodeW * 1.85, unwrapped.width];
-      let best = chosen;
-      let bestFinalScale = wrappedCappedScale;
-      let bestEstH = estH;
-      for (const b of budgets) {
-        const cand = plan(chosen.rows, Math.min(unwrapped.width, b));
-        const candW = 2 * MARGIN + cand.width;
-        const candScale = Math.min(effectiveMaxScale ?? 1, viewport / candW);
-        const candEstH = 2 * MARGIN + cand.code.height;
-        const candFinalScale = Math.min(candScale, options.maxStageHeight / candEstH);
-        if (
-          candFinalScale > bestFinalScale + 0.002 ||
-          (candFinalScale >= wrappedCappedScale * 0.98 && candEstH < bestEstH - 20 && candFinalScale >= bestFinalScale - 0.005)
-        ) {
-          best = cand;
-          bestFinalScale = candFinalScale;
-          bestEstH = candEstH;
-        }
-      }
-      chosen = best;
     }
   }
   const { labelExtent } = chosen;

@@ -583,7 +583,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
   }
   function columnsForCode(width) {
-    return Math.max(12, Math.floor((width - CODE_INSET) / CODE_CHAR));
+    return Math.max(12, Math.floor((width - CODE_INSET) / CODE_CHAR + 1e-9));
+  }
+  function budgetForColumns(columns) {
+    return CODE_INSET + columns * CODE_CHAR;
   }
   function placeCodeRows(rows, firstY) {
     let y = firstY;
@@ -869,7 +872,28 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const FLUSH_BASE_BYTE = 84;
   const FLUSH_MAX_BYTE = 170;
   const NARROW_STACK_BELOW = 580;
+  function drawnScale(g, viewport, options) {
+    const byHeight = options.maxStageHeight ? options.maxStageHeight / g.height : Infinity;
+    return Math.min(options.maxScale ?? 1, viewport / g.width, byHeight);
+  }
   function geometry(m, P, stacked, viewport, options = {}) {
+    let best = arrange(m, P, stacked, viewport, options);
+    if (!options.maxStageHeight || viewport <= 0) return best;
+    let bestScale = drawnScale(best, viewport, options);
+    const longest = (g) => Math.max(...g.codeRows.map((rows) => rows.length));
+    const lengths = [...new Set(m.source.map((line) => line.length))].sort((a, b) => a - b);
+    for (const length of lengths) {
+      if (longest(best) === 1) break;
+      const candidate = arrange(m, P, stacked, viewport, { ...options, codeBudget: budgetForColumns(length) });
+      const scale = drawnScale(candidate, viewport, options);
+      if (scale >= bestScale * 0.99 && candidate.codeRows.flat().length < best.codeRows.flat().length) {
+        best = candidate;
+        bestScale = Math.max(bestScale, scale);
+      }
+    }
+    return best;
+  }
+  function arrange(m, P, stacked, viewport, options) {
     const baseCellH = options.cellHeight ?? CELL;
     const extraPaneHeight = options.extraPaneHeight ?? 0;
     const extraMemBottom = options.extraMemBottom ?? 0;
@@ -899,7 +923,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       return layout;
     };
     const stackedCodeBudget = canvasBudget - 2 * MARGIN - STACK_TETHER_WIDTH;
-    const initialCode = stacked ? fitCode(stackedCodeBudget) : unwrapped;
+    const initialCode = stacked ? fitCode(options.codeBudget ?? stackedCodeBudget) : unwrapped;
     const besideCode = stacked || !Number.isFinite(canvasBudget) ? 0 : canvasBudget - unwrapped.width - COLUMN_GAP - 2 * MARGIN;
     const widest = flush ? Math.max(minByteWidth, narrowStacked ? FLUSH_MAX_BYTE : FLUSH_BASE_BYTE) : Math.max(minByteWidth, m.leaves.some((leaf) => leaf.size < 4) ? NARROW_BYTE : MAX_BYTE);
     const rise = m.rise;
@@ -918,7 +942,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const end = nextStart !== void 0 ? Math.max(lastEnd, nextStart) : minEndAddress !== void 0 ? Math.max(lastEnd, minEndAddress) : lastEnd;
       return { start, end };
     });
-    const plan = (rows2, codeBudgetOverride) => {
+    const plan = (rows2) => {
       const rowOf2 = /* @__PURE__ */ new Map();
       rows2.forEach((row, r) => row.forEach((i) => rowOf2.set(m.tops[i].name, r)));
       const bounds = flush ? flushRowBounds(rows2) : null;
@@ -957,7 +981,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const byte = byteFor(memBudget);
       const placed2 = placement(m, byte, rowOf2, flush, minEndAddress);
       const columnW2 = Math.max(others, placed2.width + 48);
-      const codeBudget = codeBudgetOverride !== void 0 ? codeBudgetOverride : stacked ? Math.max(columnW2, stackedCodeBudget) : canvasBudget - (columnW2 + COLUMN_GAP + 2 * MARGIN);
+      const codeBudget = options.codeBudget !== void 0 ? options.codeBudget : stacked ? Math.max(columnW2, stackedCodeBudget) : canvasBudget - (columnW2 + COLUMN_GAP + 2 * MARGIN);
       const code22 = fitCode(codeBudget);
       const width2 = code22.width + COLUMN_GAP + columnW2;
       return { rows: rows2, rowOf: rowOf2, code: code22, paneSize, paneChar, byte, labelExtent: labelExtent2, placed: placed2, columnW: columnW2, width: width2, cell: byte / width2 };
@@ -1025,32 +1049,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           }
         }
         if (bestCandidate) chosen = bestCandidate;
-      }
-    }
-    if (!stacked && options.maxStageHeight && options.maxStageHeight > 0 && viewport > 0 && chosen.code.rows.some((r) => r.length > 1)) {
-      const curW = 2 * MARGIN + chosen.width;
-      const curScale = Math.min(effectiveMaxScale ?? 1, viewport / curW);
-      const estH = 2 * MARGIN + chosen.code.height;
-      if (estH * curScale > options.maxStageHeight) {
-        const wrappedCappedScale = options.maxStageHeight / estH;
-        const baseCodeW = chosen.code.width;
-        const budgets = [baseCodeW * 1.25, baseCodeW * 1.5, baseCodeW * 1.85, unwrapped.width];
-        let best = chosen;
-        let bestFinalScale = wrappedCappedScale;
-        let bestEstH = estH;
-        for (const b of budgets) {
-          const cand = plan(chosen.rows, Math.min(unwrapped.width, b));
-          const candW = 2 * MARGIN + cand.width;
-          const candScale = Math.min(effectiveMaxScale ?? 1, viewport / candW);
-          const candEstH = 2 * MARGIN + cand.code.height;
-          const candFinalScale = Math.min(candScale, options.maxStageHeight / candEstH);
-          if (candFinalScale > bestFinalScale + 2e-3 || candFinalScale >= wrappedCappedScale * 0.98 && candEstH < bestEstH - 20 && candFinalScale >= bestFinalScale - 5e-3) {
-            best = cand;
-            bestFinalScale = candFinalScale;
-            bestEstH = candEstH;
-          }
-        }
-        chosen = best;
       }
     }
     const { labelExtent } = chosen;
@@ -4665,7 +4663,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       };
     }
     stageHeightBudget(width) {
-      var _a;
       const cfg = this.resolvedLayoutConfig();
       if (cfg.maxHeight === null || cfg.maxHeight === 0) return null;
       let maxPlayerHeight = null;
@@ -4680,7 +4677,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         maxPlayerHeight = Math.floor(vh * fraction);
       }
       if (maxPlayerHeight === null) return null;
-      const controlsH = ((_a = this.controls) == null ? void 0 : _a.offsetHeight) || FALLBACK_CONTROLS_HEIGHT;
+      const hidden = !this.controls || getComputedStyle(this.controls).display === "none";
+      const controlsH = hidden ? 0 : this.controls.offsetHeight || FALLBACK_CONTROLS_HEIGHT;
       return Math.max(200, maxPlayerHeight - controlsH);
     }
     /** Draw memory in the given byte order. */
