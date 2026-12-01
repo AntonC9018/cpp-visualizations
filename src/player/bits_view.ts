@@ -192,13 +192,52 @@ function memory(c: SceneContext, padId: string): string {
 const BIT_FONT = 24;
 const HEX_FONT = 21;
 const RESULT_FONT = 25;
-const BIT_STEP = BIT_FONT * CHAR;
-const NIBBLE_W = 4 * BIT_STEP;
-const NIB_GAP = 7;
-const BYTE_W = 2 * NIBBLE_W + NIB_GAP;
-const BYTE_GAP = 14;
 const CARD_PAD_X = 16;
 const CARD_PAD_Y = 12;
+
+/**
+ * The workbench's horizontal metrics. A wide integer squeezes its bits horizontally (`squeeze`
+ * below 1) rather than widen the drawing past what the rest of it needs and shrink everything.
+ */
+interface Bench {
+  squeeze: number;
+  /** Distance between neighbouring bits. */
+  step: number;
+  nibble: number;
+  nibbleGap: number;
+  byte: number;
+  byteGap: number;
+}
+
+function bench(squeeze: number): Bench {
+  const step = BIT_FONT * CHAR * squeeze;
+  // The gaps that group bits into nibbles and bytes give way more slowly than the bits.
+  const gap = Math.sqrt(squeeze);
+  const nibbleGap = 7 * gap;
+  return { squeeze, step, nibble: 4 * step, nibbleGap, byte: 8 * step + nibbleGap, byteGap: 14 * gap };
+}
+
+const UNSQUEEZED = bench(1);
+
+const RESULT_GAP = 16;
+const labelWidth = (label: string | number): number =>
+  (typeof label === 'number' ? label : label.length) * RESULT_FONT * CHAR;
+
+/** Width of `bytes` byte slots side by side. */
+const slotsWidth = (b: Bench, bytes: number): number => bytes * b.byte + Math.max(0, bytes - 1) * b.byteGap;
+
+/** Width of a card holding `bytes` and a result `label` beside them. */
+const cardWidth = (b: Bench, bytes: number, label: string | number): number =>
+  slotsWidth(b, bytes) + RESULT_GAP + labelWidth(label) + 2 * CARD_PAD_X;
+
+/** The least squeezed bench, down to `floor`, whose card fits `room`. */
+function fittedBench(bytes: number, label: string, room: number, floor: number): Bench {
+  for (let squeeze = 1; squeeze > floor; squeeze -= 0.01) {
+    const b = bench(squeeze);
+    if (cardWidth(b, bytes, label) <= room) return b;
+  }
+  return bench(floor);
+}
 
 /** Each farther sign-bit arc peaks this much higher than the one before. */
 const ARC_RISE = 9;
@@ -244,12 +283,6 @@ function workbenchExtent(m: PreparedModel): WorkbenchExtent {
   return extent;
 }
 
-/** Width of `bytes` byte slots side by side. */
-const slotsWidth = (bytes: number): number => bytes * BYTE_W + Math.max(0, bytes - 1) * BYTE_GAP;
-const RESULT_GAP = 16;
-const labelWidth = (label: string | number): number =>
-  (typeof label === 'number' ? label : label.length) * RESULT_FONT * CHAR;
-
 interface ByteInk {
   bits: string;
   hex: string;
@@ -258,19 +291,22 @@ interface ByteInk {
 }
 
 /** Centre of bit `i` (0 = most significant) of the byte drawn at `x`. */
-const bitCx = (x: number, i: number): number =>
-  x + (i < 4 ? 0 : NIBBLE_W + NIB_GAP) + ((i % 4) + 0.5) * BIT_STEP;
+const bitCx = (b: Bench, x: number, i: number): number =>
+  x + (i < 4 ? 0 : b.nibble + b.nibbleGap) + ((i % 4) + 0.5) * b.step;
 
-function drawByte(x: number, yBits: number, yHex: number, byte: number, ink: ByteInk): string {
+function drawByte(b: Bench, x: number, yBits: number, yHex: number, byte: number, ink: ByteInk): string {
   const bits = byte.toString(2).padStart(8, '0');
   const hex = hexByte(byte);
-  let out = `<g class="cv-bit-byte" data-bits="${bits}">`;
+  // A squeezed byte draws its digits narrower, not smaller: their height keeps them legible.
+  let digits = '';
   for (let i = 0; i < 8; i++) {
     const color = i === 0 && ink.msb ? ink.msb : ink.bits;
-    out += text(bitCx(x, i), yBits, bits[i], BIT_FONT, color, 'middle');
+    digits += text(bitCx(UNSQUEEZED, 0, i), yBits, bits[i], BIT_FONT, color, 'middle');
   }
-  out += text(x + NIBBLE_W / 2, yHex, hex[0], HEX_FONT, ink.hex, 'middle');
-  out += text(x + NIBBLE_W + NIB_GAP + NIBBLE_W / 2, yHex, hex[1], HEX_FONT, ink.hex, 'middle');
+  const squeeze = b.squeeze === 1 ? '' : ` scale(${round(b.squeeze)} 1)`;
+  let out = `<g class="cv-bit-byte" data-bits="${bits}"><g transform="translate(${round(x)} 0)${squeeze}">${digits}</g>`;
+  out += text(x + b.nibble / 2, yHex, hex[0], HEX_FONT, ink.hex, 'middle');
+  out += text(x + b.nibble + b.nibbleGap + b.nibble / 2, yHex, hex[1], HEX_FONT, ink.hex, 'middle');
   return out + '</g>';
 }
 
@@ -278,8 +314,8 @@ const BOX_TOP = BIT_FONT * 0.78 + 4;
 const CARD_HEIGHT = Math.ceil(CARD_PAD_Y + BOX_TOP + 34 + CARD_PAD_Y + 2);
 
 /** Frame around the sign bit of the byte drawn at `x`. */
-function signFrame(x: number, yBits: number, stroke: string, fill = 'none'): string {
-  return rect(bitCx(x, 0) - BIT_STEP / 2 - 3, yBits - BOX_TOP, BIT_STEP + 6, BOX_TOP + 6, fill, stroke, 4, 1.8);
+function signFrame(b: Bench, x: number, yBits: number, stroke: string, fill = 'none'): string {
+  return rect(bitCx(b, x, 0) - b.step / 2 - 3, yBits - BOX_TOP, b.step + 6, BOX_TOP + 6, fill, stroke, 4, 1.8);
 }
 
 /** Triangle arrowhead whose tip sits at (tipX, tipY), rotated to match direction (dx, dy). */
@@ -311,14 +347,16 @@ function workbenchInner(c: SceneContext): string {
       : Math.max(act.fromInfo.size, act.toInfo.size);
   const label =
     act.kind === 'value' ? `= ${act.value}` : `→ ${act.afterVal}`;
-  const slotsW = slotsWidth(byteCount);
+  // The layout squeezed enough for the widest card; a narrower one squeezes only as it must.
+  const wb = fittedBench(byteCount, label, paneInnerW, g.squeeze);
+  const slotsW = slotsWidth(wb, byteCount);
   const contentW = slotsW + RESULT_GAP + labelWidth(label);
   const cardW = Math.min(paneInnerW, contentW + 2 * CARD_PAD_X);
   const cardX = g.tx + (paneInnerW - cardW) / 2;
   const startX = cardX + (cardW - contentW) / 2;
   const rightAnchor = startX + slotsW;
   const slotX = (bytesFromLSB: number): number =>
-    rightAnchor - (bytesFromLSB + 1) * BYTE_W - bytesFromLSB * BYTE_GAP;
+    rightAnchor - (bytesFromLSB + 1) * wb.byte - bytesFromLSB * wb.byteGap;
   const card = (): string =>
     rect(cardX, cardTop, cardW, CARD_HEIGHT, P.panel, P.gapStroke, 8, 1.5);
 
@@ -333,7 +371,7 @@ function workbenchInner(c: SceneContext): string {
     const bytes = toBytesMSB(value, info.size);
     let out = '';
     bytes.forEach((b, idx) => {
-      out += drawByte(slotX(bytes.length - 1 - idx), yBits, yHex, b, { bits: P.fg, hex: hexInk });
+      out += drawByte(wb, slotX(bytes.length - 1 - idx), yBits, yHex, b, { bits: P.fg, hex: hexInk });
     });
     return out;
   };
@@ -360,7 +398,7 @@ function workbenchInner(c: SceneContext): string {
     const after = toBytesMSB(act.afterVal, act.info.size);
     let inverted = '';
     after.forEach((b, idx) => {
-      inverted += drawByte(slotX(after.length - 1 - idx), yBits, yHex, b, { bits: P.write, hex: P.write });
+      inverted += drawByte(wb, slotX(after.length - 1 - idx), yBits, yHex, b, { bits: P.write, hex: P.write });
     });
     return card() + swap(at, plainValue(act.beforeVal, act.info, P.fg), inverted) + result(at + 0.18, label, P.write);
   }
@@ -379,20 +417,20 @@ function workbenchInner(c: SceneContext): string {
       const lsbPos = fromBytes.length - 1 - idx;
       const bx = slotX(lsbPos);
       if (lsbPos < keep) {
-        out += drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
+        out += drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
         return;
       }
       const dropped =
         `<g opacity="0.48">` +
-        drawByte(bx, yBits, yHex, b, { bits: P.error, hex: P.error }) +
-        `<line x1="${round(bx + 4)}" y1="${round(yBits - BIT_FONT * 0.85)}" x2="${round(bx + BYTE_W - 4)}" y2="${round(yHex + 4)}" stroke="${P.error}" stroke-width="2"/>` +
+        drawByte(wb, bx, yBits, yHex, b, { bits: P.error, hex: P.error }) +
+        `<line x1="${round(bx + 4)}" y1="${round(yBits - BIT_FONT * 0.85)}" x2="${round(bx + wb.byte - 4)}" y2="${round(yHex + 4)}" stroke="${P.error}" stroke-width="2"/>` +
         '</g>';
       out += animate
-        ? `<g>${hide(at)}${drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g>` +
+        ? `<g>${hide(at)}${drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g>` +
           `<g opacity="0">${show(at)}<animateTransform attributeName="transform" type="translate" from="0 -6" to="0 0" begin="${round(at)}s" dur="0.32s" fill="freeze"/>${dropped}</g>`
         : dropped;
     });
-    const cutX = slotX(keep - 1) - BYTE_GAP / 2;
+    const cutX = slotX(keep - 1) - wb.byteGap / 2;
     out += reveal(
       at - 0.15,
       `<line x1="${round(cutX)}" y1="${cardTop + 6}" x2="${round(cutX)}" y2="${cardBottom - 6}" stroke="${P.error}" stroke-width="2.2" stroke-dasharray="5 4"/>`
@@ -405,7 +443,7 @@ function workbenchInner(c: SceneContext): string {
     toBytes.forEach((b, idx) => {
       const lsbPos = toBytes.length - 1 - idx;
       const isExt = lsbPos >= fromBytes.length;
-      const block = drawByte(slotX(lsbPos), yBits, yHex, b, {
+      const block = drawByte(wb, slotX(lsbPos), yBits, yHex, b, {
         bits: isExt ? P.muted : P.fg,
         hex: isExt ? P.muted : toCol,
       });
@@ -421,19 +459,19 @@ function workbenchInner(c: SceneContext): string {
     // The arcs fade once the copies land; the colour stays.
     const ext = act.signBit === 1 ? { stroke: P.write, fill: P.writeFill } : { stroke: P.read, fill: P.readFill };
     const srcX = slotX(fromBytes.length - 1);
-    const msbX = bitCx(srcX, 0);
+    const msbX = bitCx(wb, srcX, 0);
     const litAt = Math.max(0.2, at - 0.25);
 
     fromBytes.forEach((b, idx) => {
       const lsbPos = fromBytes.length - 1 - idx;
       const bx = slotX(lsbPos);
       if (lsbPos !== fromBytes.length - 1) {
-        out += drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
+        out += drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
         return;
       }
       const lit =
-        signFrame(bx, yBits, ext.stroke, ext.fill) + drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol, msb: ext.stroke });
-      const plain = drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
+        signFrame(wb, bx, yBits, ext.stroke, ext.fill) + drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol, msb: ext.stroke });
+      const plain = drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
       out += animate ? swap(litAt, plain, scaledAt(msbX, yBits - 8, lit, litAt)) : lit;
     });
 
@@ -444,14 +482,14 @@ function workbenchInner(c: SceneContext): string {
     for (let k = 0; k < extCount; k++) {
       const lsbPos = fromBytes.length + k;
       const bx = slotX(lsbPos);
-      const copy = drawByte(bx, yBits, yHex, toBytes[toBytes.length - 1 - lsbPos], { bits: ext.stroke, hex: ext.stroke });
+      const copy = drawByte(wb, bx, yBits, yHex, toBytes[toBytes.length - 1 - lsbPos], { bits: ext.stroke, hex: ext.stroke });
       if (!animate) {
         out += copy;
         continue;
       }
       const begin = at + k * STAGGER;
       const land = begin + TRAVEL;
-      const tipX = bx + BYTE_W / 2;
+      const tipX = bx + wb.byte / 2;
       const tipY = yBits - BIT_FONT - 2;
       // Flat nested parabolas: the farther the byte, the higher the arc, so they never cross.
       const peakY = startY - 16 - k * ARC_RISE;
@@ -502,12 +540,12 @@ function bitsScene(c: SceneContext): string {
 }
 
 export const BITS_VIEW: TraceView = {
-  geometry(m) {
+  geometry(m, squeeze) {
     // The memory column also holds the centered workbench card and result.
     const { bytes, labelChars, cardOffset } = workbenchExtent(m);
-    const cardW = slotsWidth(bytes) + RESULT_GAP + labelWidth(labelChars) + 2 * CARD_PAD_X;
+    const cardW = cardWidth(bench(squeeze), bytes, labelChars);
     return {
-      minByteWidth: 66,
+      minByteWidth: Math.round(66 * squeeze),
       minColumnWidth: Math.max(480, Math.ceil(48 + cardW)),
       cellHeight: BYTE_CELL_HEIGHT,
       maxCellHeight: BYTE_CELL_MAX_HEIGHT,
@@ -515,6 +553,7 @@ export const BITS_VIEW: TraceView = {
       flush: true,
     };
   },
+  minSqueeze: 0.5,
   stackBelow: 600,
   maxScale: 0.78,
   stackedMaxScale: 0.62,

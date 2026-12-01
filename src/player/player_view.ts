@@ -443,9 +443,15 @@ export class Player {
     maxScale: number;
   } {
     const cfg = this.resolvedLayoutConfig();
-    const baseOpts: GeometryOptions = this.view.geometry?.(this.m) ?? {};
+    const { view, m } = this;
+    const baseOpts: GeometryOptions = view.geometry?.(m, 1) ?? {};
+    const squeezable: GeometryOptions =
+      view.geometry && view.minSqueeze !== undefined && view.minSqueeze < 1
+        ? { squeezed: { min: view.minSqueeze, options: (squeeze: number) => view.geometry!(m, squeeze) } }
+        : {};
     const commonOpts: GeometryOptions = {
       ...baseOpts,
+      ...squeezable,
       maxStageHeight,
       ...(cfg.targetCodePx !== undefined ? { targetCodePx: cfg.targetCodePx } : {}),
       ...(cfg.expandStackedCells !== undefined ? { expandStackedCells: cfg.expandStackedCells } : {}),
@@ -458,8 +464,10 @@ export class Player {
       cfg.maxScale ??
       (narrowContainer ? this.view.maxScale : (this.view.stackedMaxScale ?? this.view.maxScale));
 
-    const buildSide = () => {
-      const g = geometry(this.m, this.P, false, width, { ...commonOpts, maxScale: sideMaxScale });
+    const buildSide = (squeeze = true) => {
+      const opts = { ...commonOpts, maxScale: sideMaxScale };
+      if (!squeeze) delete opts.squeezed;
+      const g = geometry(this.m, this.P, false, width, opts);
       return { g, stacked: false, maxScale: sideMaxScale };
     };
     const buildStacked = () => {
@@ -481,14 +489,15 @@ export class Player {
 
     // Flush views (bits, punning) on medium/desktop widths: prefer side-by-side when both code
     // and byte cells stay comfortably readable; otherwise stack and use the full container width.
-    const side = buildSide();
+    // A squeeze only makes the chosen arrangement larger: it never decides the arrangement.
+    const side = buildSide(false);
     const sideScale = Math.min(sideMaxScale, width / side.g.width);
     const sideCodePx = CODE_SIZE * sideScale;
     const sideBytePx = side.g.byteWidth * sideScale;
     const minCodePx = cfg.minCodePx ?? DEFAULT_MIN_CODE_PX;
     const minBytePx = cfg.minBytePx ?? this.view.minBytePx ?? 26;
     if (sideCodePx >= minCodePx && sideBytePx >= minBytePx) {
-      return side;
+      return squeezable.squeezed ? buildSide() : side;
     }
     return buildStacked();
   }

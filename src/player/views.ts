@@ -7,7 +7,10 @@ import { PUNNING_VIEW } from './punning_view.ts';
 import { type SceneContext, scene } from './scene.ts';
 
 export interface TraceView {
-  geometry?(m: PreparedModel): GeometryOptions;
+  /** What the view changes about the geometry, for a drawing squeezed horizontally by `squeeze`. */
+  geometry?(m: PreparedModel, squeeze: number): GeometryOptions;
+  /** How far the view's drawing may squeeze horizontally (1, the default, never squeezes). */
+  minSqueeze?: number;
   /** CSS pixels: narrower players always stack code above memory. */
   stackBelow: number;
   /** CSS pixels per unit at most. */

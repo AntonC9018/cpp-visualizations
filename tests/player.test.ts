@@ -1469,3 +1469,96 @@ test('desktop website column keeps punning and bits within 80% viewport height, 
 });
 
 
+
+// How a bits trace is laid out in a player `width` CSS px wide: the squeeze the layout chose, the
+// CSS px the code is drawn at, and for every step with a workbench card, its bytes' squeeze and
+// whether the card and its bytes stay inside the pane.
+async function squeezeReport(source: string, flags: Record<string, boolean>, width: number) {
+  const generated = traceSource(source, flags);
+  await page.setViewportSize({ width, height: 900 });
+  await page.setContent(PAGE.replace(trace, JSON.stringify(generated).replace(/</g, '\\u003c')));
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player');
+  return page.evaluate(() => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    const g = p.g;
+    const cards: Array<{ bytes: number; squeeze: number; inside: boolean }> = [];
+    for (let step = 0; step < p.m.steps.length; step++) {
+      p.settle(step);
+      if (/NaN|undefined/.test(p.svg.innerHTML)) throw new Error(`invalid SVG at step ${step}`);
+      const bytes = [...p.svg.querySelectorAll('.cv-bit-byte')];
+      const card = p.svg.querySelector('.cv-bits-workbench rect[rx="8"]');
+      if (!card || !bytes.length) continue;
+      const pane = p.svg.querySelector('.cv-pane rect')!.getBoundingClientRect();
+      const within = (box: DOMRect) => box.left >= pane.left - 0.5 && box.right <= pane.right + 0.5;
+      const transform = bytes[0].firstElementChild!.getAttribute('transform') ?? '';
+      cards.push({
+        bytes: bytes.length,
+        squeeze: Number(/scale\(([\d.]+)/.exec(transform)?.[1] ?? 1),
+        inside: within(card.getBoundingClientRect()) && bytes.every(b => within(b.getBoundingClientRect())),
+      });
+    }
+    const scale = p.svg.getBoundingClientRect().width / g.width;
+    return { squeeze: g.squeeze, stacked: g.stacked, codePx: 25 * scale, cards };
+  });
+}
+
+const BIG_BASE = 'uint32_t side{ 65536 };\nuint64_t area = side * side;\nstd::cout << area << std::endl;';
+
+test('a 64-bit bits trace in a narrow player squeezes its bits instead of shrinking everything', async () => {
+  // Unsqueezed, the eight-byte card set the drawing's width and drew the code at 6 to 9 px.
+  for (const [source, width, codePx] of [
+    [BIG_BASE, 340, 9],
+    [BIG_BASE, 496, 13.5],
+    ['int8_t a{ -3 };\nint64_t b{ a };', 400, 11],
+    ['int16_t a{ 0x1234 };\nint64_t b{ a };', 496, 13.5],
+    ['int64_t a{ -9007199254740991 };\nstd::cout << a;', 340, 7.5],
+    ['uint64_t a{ 9007199254740991u };\nuint8_t b = a;\nint16_t c = b;\nint32_t d = c;\nint64_t e = d;', 400, 9],
+  ] as const) {
+    const report = await squeezeReport(source, { bits: true }, width);
+    const label = `${source.split('\n')[0]} at ${width}px`;
+    assert.ok(report.squeeze < 1 && report.squeeze >= 0.5, `${label}: squeeze ${report.squeeze}`);
+    assert.ok(report.codePx >= codePx, `${label}: code at ${report.codePx.toFixed(1)}px`);
+    assert.ok(report.cards.length > 0, label);
+    for (const card of report.cards) {
+      assert.ok(card.inside, `${label}: a ${card.bytes}-byte card leaves the pane`);
+      assert.ok(card.squeeze >= report.squeeze - 1e-6, `${label}: a card squeezes past the layout`);
+    }
+  }
+});
+
+test('a squeezed bits trace squeezes a narrower card only as far as it must', async () => {
+  const report = await squeezeReport(BIG_BASE, { bits: true }, 496);
+  const squeezeOf = (bytes: number) => Math.max(...report.cards.filter(c => c.bytes === bytes).map(c => c.squeeze));
+  assert.ok(squeezeOf(4) > squeezeOf(8), `4-byte ${squeezeOf(4)} vs 8-byte ${squeezeOf(8)}`);
+});
+
+test('a bits trace drawn at a comfortable size, or any other trace, never squeezes', async () => {
+  const comfortable = [
+    'uint8_t a{ 5 };\nint b{ static_cast<int>(a) };',
+    'int8_t a{ -3 };\nint b{ static_cast<int>(a) };',
+    'int8_t temp{ -5 };\nint16_t forecast = temp;\nstd::cout << forecast << std::endl;',
+  ];
+  for (const source of comfortable) {
+    for (const width of [496, 720, 1000, 1400]) {
+      const report = await squeezeReport(source, { bits: true }, width);
+      assert.equal(report.squeeze, 1, `${source.split('\n')[0]} at ${width}px`);
+      assert.deepEqual(report.cards.filter(c => c.squeeze !== 1), []);
+    }
+  }
+  // A wide trace has room on a desktop column.
+  assert.equal((await squeezeReport(BIG_BASE, { bits: true }, 1400)).squeeze, 1);
+  const punning = 'uint8_t a{ 5 };\nuint8_t c{ 10 };\nint* b = reinterpret_cast<int*>(&a);\n*b = 300;';
+  for (const width of [340, 496]) {
+    assert.equal((await squeezeReport(punning, { punning: true }, width)).squeeze, 1, `punning at ${width}px`);
+  }
+});
+
+test('a squeeze never switches a bits trace between stacked and side by side', async () => {
+  // At 720px these stack unsqueezed; squeezed, side by side would pass the readability check
+  // with smaller code and bits than stacking gives.
+  for (const source of [BIG_BASE, 'int8_t a{ -3 };\nint64_t b{ a };']) {
+    const report = await squeezeReport(source, { bits: true }, 720);
+    assert.equal(report.stacked, true, source.split('\n')[0]);
+  }
+});

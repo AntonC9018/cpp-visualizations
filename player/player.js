@@ -793,7 +793,32 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const byHeight = options.maxStageHeight ? options.maxStageHeight / g.height : Infinity;
     return Math.min(options.maxScale ?? 1, viewport / g.width, byHeight);
   }
+  const SQUEEZE_STEP = 0.05;
+  const SQUEEZE_GAIN = 1.05;
+  function targetCodePx(stacked, viewport, options) {
+    const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
+    return options.targetCodePx ?? (narrowStacked ? 15 : stacked ? 14 : 13);
+  }
   function geometry(m, P, stacked, viewport, options = {}) {
+    const { squeezed, ...rest } = options;
+    const at = (squeeze) => ({
+      ...wrapped(m, P, stacked, viewport, squeezed ? { ...rest, ...squeezed.options(squeeze) } : rest),
+      squeeze
+    });
+    const plain = at(1);
+    if (!squeezed || viewport <= 0) return plain;
+    const plainScale = drawnScale(plain, viewport, rest);
+    if (plainScale >= targetCodePx(stacked, viewport, rest) / CODE_SIZE) return plain;
+    let best = { g: plain, scale: plainScale, score: plainScale * plainScale };
+    for (let squeeze = 1 - SQUEEZE_STEP; squeeze >= squeezed.min - 1e-9; squeeze -= SQUEEZE_STEP) {
+      const g = at(Math.round(squeeze * 100) / 100);
+      const scale = drawnScale(g, viewport, rest);
+      const score = scale * scale * g.squeeze;
+      if (score > best.score) best = { g, scale, score };
+    }
+    return best.scale >= plainScale * SQUEEZE_GAIN ? best.g : plain;
+  }
+  function wrapped(m, P, stacked, viewport, options) {
     let best = arrange(m, P, stacked, viewport, options);
     if (!options.maxStageHeight || viewport <= 0) return best;
     let bestScale = drawnScale(best, viewport, options);
@@ -824,7 +849,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const isStruct = (c) => Boolean(c.fields);
     const unwrapped = codeLayout(m.source);
     const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
-    const targetCodeSize = options.targetCodePx ?? (narrowStacked ? 15 : stacked ? 14 : 13);
+    const targetCodeSize = targetCodePx(stacked, viewport, options);
     const canvasBudget = viewport > 0 ? viewport * CODE_SIZE / targetCodeSize : Infinity;
     const effectiveMaxScale = options.maxScale;
     const stackedColumnCap = stacked && viewport > 0 && effectiveMaxScale ? Math.max(0, viewport / effectiveMaxScale - 2 * MARGIN - STACK_TETHER_WIDTH) : 0;
@@ -1712,16 +1737,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const source = m.source[line];
       const span = m.spans[line] || [0, source.replace(/;\s*$/, "").length];
       const rows = g.codeRows[line];
-      const wrapped = rows.length > 1;
+      const wrapped2 = rows.length > 1;
       return rows.flatMap((row) => {
         const start = Math.max(span[0], row.start);
         const end = Math.min(span[1], row.end);
         if (start >= end) return [];
         return [[
           x + CODE_GUTTER + (row.indent + start - row.start) * CODE_CHAR - 3,
-          row.y - (wrapped ? 24 : 30),
+          row.y - (wrapped2 ? 24 : 30),
           (end - start) * CODE_CHAR + 6,
-          wrapped ? 31 : 40
+          wrapped2 ? 31 : 40
         ]];
       });
     };
@@ -2889,13 +2914,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const BIT_FONT = 24;
   const HEX_FONT = 21;
   const RESULT_FONT = 25;
-  const BIT_STEP = BIT_FONT * CHAR;
-  const NIBBLE_W = 4 * BIT_STEP;
-  const NIB_GAP = 7;
-  const BYTE_W = 2 * NIBBLE_W + NIB_GAP;
-  const BYTE_GAP = 14;
   const CARD_PAD_X = 16;
   const CARD_PAD_Y = 12;
+  function bench(squeeze) {
+    const step = BIT_FONT * CHAR * squeeze;
+    const gap = Math.sqrt(squeeze);
+    const nibbleGap = 7 * gap;
+    return { squeeze, step, nibble: 4 * step, nibbleGap, byte: 8 * step + nibbleGap, byteGap: 14 * gap };
+  }
+  const UNSQUEEZED = bench(1);
+  const RESULT_GAP = 16;
+  const labelWidth = (label) => (typeof label === "number" ? label : label.length) * RESULT_FONT * CHAR;
+  const slotsWidth = (b, bytes) => bytes * b.byte + Math.max(0, bytes - 1) * b.byteGap;
+  const cardWidth = (b, bytes, label) => slotsWidth(b, bytes) + RESULT_GAP + labelWidth(label) + 2 * CARD_PAD_X;
+  function fittedBench(bytes, label, room, floor) {
+    for (let squeeze = 1; squeeze > floor; squeeze -= 0.01) {
+      const b = bench(squeeze);
+      if (cardWidth(b, bytes, label) <= room) return b;
+    }
+    return bench(floor);
+  }
   const ARC_RISE = 9;
   const BASE_CARD_OFFSET = 24;
   const ARC_CARD_OFFSET = 35;
@@ -2926,26 +2964,25 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     extents.set(m, extent);
     return extent;
   }
-  const slotsWidth = (bytes) => bytes * BYTE_W + Math.max(0, bytes - 1) * BYTE_GAP;
-  const RESULT_GAP = 16;
-  const labelWidth = (label) => (typeof label === "number" ? label : label.length) * RESULT_FONT * CHAR;
-  const bitCx = (x, i) => x + (i < 4 ? 0 : NIBBLE_W + NIB_GAP) + (i % 4 + 0.5) * BIT_STEP;
-  function drawByte(x, yBits, yHex, byte, ink) {
+  const bitCx = (b, x, i) => x + (i < 4 ? 0 : b.nibble + b.nibbleGap) + (i % 4 + 0.5) * b.step;
+  function drawByte(b, x, yBits, yHex, byte, ink) {
     const bits = byte.toString(2).padStart(8, "0");
     const hex = hexByte(byte);
-    let out = `<g class="cv-bit-byte" data-bits="${bits}">`;
+    let digits = "";
     for (let i = 0; i < 8; i++) {
       const color = i === 0 && ink.msb ? ink.msb : ink.bits;
-      out += text(bitCx(x, i), yBits, bits[i], BIT_FONT, color, "middle");
+      digits += text(bitCx(UNSQUEEZED, 0, i), yBits, bits[i], BIT_FONT, color, "middle");
     }
-    out += text(x + NIBBLE_W / 2, yHex, hex[0], HEX_FONT, ink.hex, "middle");
-    out += text(x + NIBBLE_W + NIB_GAP + NIBBLE_W / 2, yHex, hex[1], HEX_FONT, ink.hex, "middle");
+    const squeeze = b.squeeze === 1 ? "" : ` scale(${round(b.squeeze)} 1)`;
+    let out = `<g class="cv-bit-byte" data-bits="${bits}"><g transform="translate(${round(x)} 0)${squeeze}">${digits}</g>`;
+    out += text(x + b.nibble / 2, yHex, hex[0], HEX_FONT, ink.hex, "middle");
+    out += text(x + b.nibble + b.nibbleGap + b.nibble / 2, yHex, hex[1], HEX_FONT, ink.hex, "middle");
     return out + "</g>";
   }
   const BOX_TOP = BIT_FONT * 0.78 + 4;
   const CARD_HEIGHT = Math.ceil(CARD_PAD_Y + BOX_TOP + 34 + CARD_PAD_Y + 2);
-  function signFrame(x, yBits, stroke, fill = "none") {
-    return rect(bitCx(x, 0) - BIT_STEP / 2 - 3, yBits - BOX_TOP, BIT_STEP + 6, BOX_TOP + 6, fill, stroke, 4, 1.8);
+  function signFrame(b, x, yBits, stroke, fill = "none") {
+    return rect(bitCx(b, x, 0) - b.step / 2 - 3, yBits - BOX_TOP, b.step + 6, BOX_TOP + 6, fill, stroke, 4, 1.8);
   }
   function arrowheadAt(tipX, tipY, dx, dy, color) {
     const deg = round(Math.atan2(dy, dx) * 180 / Math.PI);
@@ -2967,13 +3004,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const paneInnerW = g.pane.w - 48;
     const byteCount = act.kind === "value" || act.kind === "invert" ? act.info.size : Math.max(act.fromInfo.size, act.toInfo.size);
     const label = act.kind === "value" ? `= ${act.value}` : `→ ${act.afterVal}`;
-    const slotsW = slotsWidth(byteCount);
+    const wb = fittedBench(byteCount, label, paneInnerW, g.squeeze);
+    const slotsW = slotsWidth(wb, byteCount);
     const contentW = slotsW + RESULT_GAP + labelWidth(label);
     const cardW = Math.min(paneInnerW, contentW + 2 * CARD_PAD_X);
     const cardX = g.tx + (paneInnerW - cardW) / 2;
     const startX = cardX + (cardW - contentW) / 2;
     const rightAnchor = startX + slotsW;
-    const slotX = (bytesFromLSB) => rightAnchor - (bytesFromLSB + 1) * BYTE_W - bytesFromLSB * BYTE_GAP;
+    const slotX = (bytesFromLSB) => rightAnchor - (bytesFromLSB + 1) * wb.byte - bytesFromLSB * wb.byteGap;
     const card = () => rect(cardX, cardTop, cardW, CARD_HEIGHT, P.panel, P.gapStroke, 8, 1.5);
     const reveal = (at2, markup) => animate && at2 > 0 ? `<g opacity="0">${fade(0, 1, 0.22, at2)}${markup}</g>` : markup;
     const swap = (at2, before, after) => animate ? `<g>${hide(at2)}${before}</g><g opacity="0">${show(at2)}${after}</g>` : after;
@@ -2982,7 +3020,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const bytes = toBytesMSB(value, info.size);
       let out2 = "";
       bytes.forEach((b, idx) => {
-        out2 += drawByte(slotX(bytes.length - 1 - idx), yBits, yHex, b, { bits: P.fg, hex: hexInk });
+        out2 += drawByte(wb, slotX(bytes.length - 1 - idx), yBits, yHex, b, { bits: P.fg, hex: hexInk });
       });
       return out2;
     };
@@ -3004,7 +3042,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const after = toBytesMSB(act.afterVal, act.info.size);
       let inverted = "";
       after.forEach((b, idx) => {
-        inverted += drawByte(slotX(after.length - 1 - idx), yBits, yHex, b, { bits: P.write, hex: P.write });
+        inverted += drawByte(wb, slotX(after.length - 1 - idx), yBits, yHex, b, { bits: P.write, hex: P.write });
       });
       return card() + swap(at2, plainValue(act.beforeVal, act.info, P.fg), inverted) + result(at2 + 0.18, label, P.write);
     }
@@ -3020,13 +3058,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const lsbPos = fromBytes.length - 1 - idx;
         const bx = slotX(lsbPos);
         if (lsbPos < keep) {
-          out += drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
+          out += drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
           return;
         }
-        const dropped = `<g opacity="0.48">` + drawByte(bx, yBits, yHex, b, { bits: P.error, hex: P.error }) + `<line x1="${round(bx + 4)}" y1="${round(yBits - BIT_FONT * 0.85)}" x2="${round(bx + BYTE_W - 4)}" y2="${round(yHex + 4)}" stroke="${P.error}" stroke-width="2"/></g>`;
-        out += animate ? `<g>${hide(at)}${drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g><g opacity="0">${show(at)}<animateTransform attributeName="transform" type="translate" from="0 -6" to="0 0" begin="${round(at)}s" dur="0.32s" fill="freeze"/>${dropped}</g>` : dropped;
+        const dropped = `<g opacity="0.48">` + drawByte(wb, bx, yBits, yHex, b, { bits: P.error, hex: P.error }) + `<line x1="${round(bx + 4)}" y1="${round(yBits - BIT_FONT * 0.85)}" x2="${round(bx + wb.byte - 4)}" y2="${round(yHex + 4)}" stroke="${P.error}" stroke-width="2"/></g>`;
+        out += animate ? `<g>${hide(at)}${drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g><g opacity="0">${show(at)}<animateTransform attributeName="transform" type="translate" from="0 -6" to="0 0" begin="${round(at)}s" dur="0.32s" fill="freeze"/>${dropped}</g>` : dropped;
       });
-      const cutX = slotX(keep - 1) - BYTE_GAP / 2;
+      const cutX = slotX(keep - 1) - wb.byteGap / 2;
       out += reveal(
         at - 0.15,
         `<line x1="${round(cutX)}" y1="${cardTop + 6}" x2="${round(cutX)}" y2="${cardBottom - 6}" stroke="${P.error}" stroke-width="2.2" stroke-dasharray="5 4"/>`
@@ -3037,7 +3075,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       toBytes.forEach((b, idx) => {
         const lsbPos = toBytes.length - 1 - idx;
         const isExt = lsbPos >= fromBytes.length;
-        const block = drawByte(slotX(lsbPos), yBits, yHex, b, {
+        const block = drawByte(wb, slotX(lsbPos), yBits, yHex, b, {
           bits: isExt ? P.muted : P.fg,
           hex: isExt ? P.muted : toCol
         });
@@ -3050,17 +3088,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (act.kind === "sign-extend") {
       const ext = act.signBit === 1 ? { stroke: P.write, fill: P.writeFill } : { stroke: P.read, fill: P.readFill };
       const srcX = slotX(fromBytes.length - 1);
-      const msbX = bitCx(srcX, 0);
+      const msbX = bitCx(wb, srcX, 0);
       const litAt2 = Math.max(0.2, at - 0.25);
       fromBytes.forEach((b, idx) => {
         const lsbPos = fromBytes.length - 1 - idx;
         const bx = slotX(lsbPos);
         if (lsbPos !== fromBytes.length - 1) {
-          out += drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
+          out += drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
           return;
         }
-        const lit = signFrame(bx, yBits, ext.stroke, ext.fill) + drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol, msb: ext.stroke });
-        const plain = drawByte(bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
+        const lit = signFrame(wb, bx, yBits, ext.stroke, ext.fill) + drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol, msb: ext.stroke });
+        const plain = drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
         out += animate ? swap(litAt2, plain, scaledAt(msbX, yBits - 8, lit, litAt2)) : lit;
       });
       const extCount = toBytes.length - fromBytes.length;
@@ -3070,14 +3108,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       for (let k = 0; k < extCount; k++) {
         const lsbPos = fromBytes.length + k;
         const bx = slotX(lsbPos);
-        const copy = drawByte(bx, yBits, yHex, toBytes[toBytes.length - 1 - lsbPos], { bits: ext.stroke, hex: ext.stroke });
+        const copy = drawByte(wb, bx, yBits, yHex, toBytes[toBytes.length - 1 - lsbPos], { bits: ext.stroke, hex: ext.stroke });
         if (!animate) {
           out += copy;
           continue;
         }
         const begin = at + k * STAGGER;
         const land = begin + TRAVEL;
-        const tipX = bx + BYTE_W / 2;
+        const tipX = bx + wb.byte / 2;
         const tipY = yBits - BIT_FONT - 2;
         const peakY = startY - 16 - k * ARC_RISE;
         const ctrlX = (msbX + tipX) / 2;
@@ -3107,11 +3145,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return defs + code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory(c, padId) + pane(c, animate && copies(c.m.steps, c.index)) + workbench(c) + output(c) + transfers(c);
   }
   const BITS_VIEW = {
-    geometry(m) {
+    geometry(m, squeeze) {
       const { bytes, labelChars, cardOffset } = workbenchExtent(m);
-      const cardW = slotsWidth(bytes) + RESULT_GAP + labelWidth(labelChars) + 2 * CARD_PAD_X;
+      const cardW = cardWidth(bench(squeeze), bytes, labelChars);
       return {
-        minByteWidth: 66,
+        minByteWidth: Math.round(66 * squeeze),
         minColumnWidth: Math.max(480, Math.ceil(48 + cardW)),
         cellHeight: BYTE_CELL_HEIGHT,
         maxCellHeight: BYTE_CELL_MAX_HEIGHT,
@@ -3119,6 +3157,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         flush: true
       };
     },
+    minSqueeze: 0.5,
     stackBelow: 600,
     maxScale: 0.78,
     stackedMaxScale: 0.62,
@@ -3358,8 +3397,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (cur && !cur.readResult.poisoned && cur.readResult.exact !== null && op.span[0] <= cur.paneSpan[0] && op.span[1] >= cur.paneSpan[1]) {
           const to = integerSpelled(op.to, aliases);
           if (to) {
-            const wrapped = to.wrap(cur.readResult.exact);
-            const encoded = encodeBytes(wrapped, to.size, littleEndian);
+            const wrapped2 = to.wrap(cur.readResult.exact);
+            const encoded = encodeBytes(wrapped2, to.size, littleEndian);
             const readResult = formatByteSlice(encoded, to.signed, littleEndian);
             const span = valueSpanInPane(step2.pane, op.span[0], op.value);
             const widthChanged = to.size !== cur.bytes.length;
@@ -3885,14 +3924,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const col = ptr.windowActive ? opCol : pCol;
         inner = drawHudReticle(bx, by, bw, bh, col, col, null, openLeft, openRight);
       }
-      let wrapped = inner;
+      let wrapped2 = inner;
       if (isWritingPtr) {
         const lockBegin = at + 0.52;
-        wrapped = `<g opacity="0">${fade(0, 1, 0.14, lockBegin)}<g transform="translate(${round(cx)} ${round(cy)})"><g><animateTransform attributeName="transform" type="scale" values="1.28;0.96;1" keyTimes="0;0.74;1" calcMode="spline" keySplines="0.2 0 0.2 1;0.4 0 0.2 1" begin="${round(lockBegin)}s" dur="0.46s" fill="freeze"/><g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
+        wrapped2 = `<g opacity="0">${fade(0, 1, 0.14, lockBegin)}<g transform="translate(${round(cx)} ${round(cy)})"><g><animateTransform attributeName="transform" type="scale" values="1.28;0.96;1" keyTimes="0;0.74;1" calcMode="spline" keySplines="0.2 0 0.2 1;0.4 0 0.2 1" begin="${round(lockBegin)}s" dur="0.46s" fill="freeze"/><g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
       } else if (isDeref) {
-        wrapped = scaledAt(cx, cy, inner, at - 0.18);
+        wrapped2 = scaledAt(cx, cy, inner, at - 0.18);
       }
-      out += wrapped;
+      out += wrapped2;
     }
     return `<g class="cv-pun-reticle" data-ptr="${ptr.ptrName}">${out}</g>`;
   }
@@ -4404,8 +4443,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (minBytePx !== void 0) cfg.minBytePx = minBytePx;
     const minCodePx = parsePositiveNumber(ds.cvMinCodePx);
     if (minCodePx !== void 0) cfg.minCodePx = minCodePx;
-    const targetCodePx = parsePositiveNumber(ds.cvTargetCodePx);
-    if (targetCodePx !== void 0) cfg.targetCodePx = targetCodePx;
+    const targetCodePx2 = parsePositiveNumber(ds.cvTargetCodePx);
+    if (targetCodePx2 !== void 0) cfg.targetCodePx = targetCodePx2;
     const expand = parseBool(ds.cvExpandCells);
     if (expand !== void 0) cfg.expandStackedCells = expand;
     const wrapAbove = parsePositiveNumber(ds.cvWrapFlushAbove);
@@ -4710,11 +4749,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (this.animated) this.seek(this.elapsed);
     }
     computeLayout(width, maxStageHeight) {
-      var _a, _b;
+      var _a;
       const cfg = this.resolvedLayoutConfig();
-      const baseOpts = ((_b = (_a = this.view).geometry) == null ? void 0 : _b.call(_a, this.m)) ?? {};
+      const { view, m } = this;
+      const baseOpts = ((_a = view.geometry) == null ? void 0 : _a.call(view, m, 1)) ?? {};
+      const squeezable = view.geometry && view.minSqueeze !== void 0 && view.minSqueeze < 1 ? { squeezed: { min: view.minSqueeze, options: (squeeze) => view.geometry(m, squeeze) } } : {};
       const commonOpts = {
         ...baseOpts,
+        ...squeezable,
         maxStageHeight,
         ...cfg.targetCodePx !== void 0 ? { targetCodePx: cfg.targetCodePx } : {},
         ...cfg.expandStackedCells !== void 0 ? { expandStackedCells: cfg.expandStackedCells } : {},
@@ -4724,8 +4766,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
       const sideMaxScale = cfg.maxScale ?? this.view.maxScale;
       const stackedMaxScale = cfg.maxScale ?? (narrowContainer ? this.view.maxScale : this.view.stackedMaxScale ?? this.view.maxScale);
-      const buildSide = () => {
-        const g = geometry(this.m, this.P, false, width, { ...commonOpts, maxScale: sideMaxScale });
+      const buildSide = (squeeze = true) => {
+        const opts = { ...commonOpts, maxScale: sideMaxScale };
+        if (!squeeze) delete opts.squeezed;
+        const g = geometry(this.m, this.P, false, width, opts);
         return { g, stacked: false, maxScale: sideMaxScale };
       };
       const buildStacked = () => {
@@ -4741,14 +4785,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (mode === "side-by-side") return buildSide();
       if (width > 0 && width < this.view.stackBelow) return buildStacked();
       if (!baseOpts.flush || width <= 0) return buildSide();
-      const side = buildSide();
+      const side = buildSide(false);
       const sideScale = Math.min(sideMaxScale, width / side.g.width);
       const sideCodePx = CODE_SIZE * sideScale;
       const sideBytePx = side.g.byteWidth * sideScale;
       const minCodePx = cfg.minCodePx ?? DEFAULT_MIN_CODE_PX;
       const minBytePx = cfg.minBytePx ?? this.view.minBytePx ?? 26;
       if (sideCodePx >= minCodePx && sideBytePx >= minBytePx) {
-        return side;
+        return squeezable.squeezed ? buildSide() : side;
       }
       return buildStacked();
     }

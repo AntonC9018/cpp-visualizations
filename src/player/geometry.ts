@@ -149,6 +149,11 @@ export interface GeometryOptions {
   minBytePx?: number;
   /** Explicit byte-count threshold above which stacked flush memory wraps onto balanced rows. */
   wrapFlushAbove?: number;
+  /**
+   * The options for a drawing squeezed horizontally by a factor in `[minSqueeze, 1]`, when the
+   * view can squeeze: a drawing too wide for its container then squeezes before it shrinks.
+   */
+  squeezed?: { min: number; options(squeeze: number): GeometryOptions };
 }
 
 interface ArrangeOptions extends GeometryOptions {
@@ -158,6 +163,8 @@ interface ArrangeOptions extends GeometryOptions {
 
 export interface Geometry {
   stacked: boolean;
+  /** How much the view squeezed its drawing horizontally (1: not at all). */
+  squeeze: number;
   paneSize: number;
   paneChar: number;
   /** Units per byte on the memory row. */
@@ -577,14 +584,29 @@ export const NARROW_STACK_BELOW = 580;
 
 // The CSS px per unit the player draws `g` at: the container's width, the scale cap and the
 // stage's height budget each bound it.
-function drawnScale(g: Geometry, viewport: number, options: GeometryOptions): number {
+function drawnScale(g: Pick<Geometry, 'width' | 'height'>, viewport: number, options: GeometryOptions): number {
   const byHeight = options.maxStageHeight ? options.maxStageHeight / g.height : Infinity;
   return Math.min(options.maxScale ?? 1, viewport / g.width, byHeight);
 }
 
-// The arrangement whose wrapped code, unwrapped line by line, is drawn largest.
-// Wrapping keeps code legible across a narrow container, but each wrapped row makes the stage
-// taller; once the stage's height budget binds, a wrap shrinks everything instead.
+/** A geometry before the squeeze that produced it is known. */
+type Arranged = Omit<Geometry, 'squeeze'>;
+
+/** Squeezes tried between 1 and a view's minimum. */
+const SQUEEZE_STEP = 0.05;
+/** The least gain in drawn scale a squeeze must buy. */
+const SQUEEZE_GAIN = 1.05;
+
+// The CSS px the code is meant to be drawn at: long lines wrap to keep it there.
+function targetCodePx(stacked: boolean, viewport: number, options: GeometryOptions): number {
+  const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
+  return options.targetCodePx ?? (narrowStacked ? 15 : stacked ? 14 : 13);
+}
+
+// The arrangement drawn largest. A view that can squeeze its drawing horizontally does so only
+// while the drawing is smaller than its code's target size, and only as far as the squeeze pays:
+// it draws everything else larger but its squeezed parts narrower, so it is scored by both, and
+// once the height budget or the scale cap binds, more squeeze only loses.
 export function geometry(
   m: PreparedModel,
   P: Palette,
@@ -592,10 +614,40 @@ export function geometry(
   viewport: number,
   options: GeometryOptions = {}
 ): Geometry {
+  const { squeezed, ...rest } = options;
+  const at = (squeeze: number): Geometry => ({
+    ...wrapped(m, P, stacked, viewport, squeezed ? { ...rest, ...squeezed.options(squeeze) } : rest),
+    squeeze,
+  });
+  const plain = at(1);
+  if (!squeezed || viewport <= 0) return plain;
+  const plainScale = drawnScale(plain, viewport, rest);
+  if (plainScale >= targetCodePx(stacked, viewport, rest) / CODE_SIZE) return plain;
+  let best = { g: plain, scale: plainScale, score: plainScale * plainScale };
+  for (let squeeze = 1 - SQUEEZE_STEP; squeeze >= squeezed.min - 1e-9; squeeze -= SQUEEZE_STEP) {
+    const g = at(Math.round(squeeze * 100) / 100);
+    const scale = drawnScale(g, viewport, rest);
+    // The drawing's scale, and the squeezed parts' width: the scale times the squeeze.
+    const score = scale * scale * g.squeeze;
+    if (score > best.score) best = { g, scale, score };
+  }
+  return best.scale >= plainScale * SQUEEZE_GAIN ? best.g : plain;
+}
+
+// The arrangement whose wrapped code, unwrapped line by line, is drawn largest.
+// Wrapping keeps code legible across a narrow container, but each wrapped row makes the stage
+// taller; once the stage's height budget binds, a wrap shrinks everything instead.
+function wrapped(
+  m: PreparedModel,
+  P: Palette,
+  stacked: boolean,
+  viewport: number,
+  options: GeometryOptions
+): Arranged {
   let best = arrange(m, P, stacked, viewport, options);
   if (!options.maxStageHeight || viewport <= 0) return best;
   let bestScale = drawnScale(best, viewport, options);
-  const longest = (g: Geometry) => Math.max(...g.codeRows.map(rows => rows.length));
+  const longest = (g: Arranged) => Math.max(...g.codeRows.map(rows => rows.length));
   const lengths = [...new Set(m.source.map(line => line.length))].sort((a, b) => a - b);
   for (const length of lengths) {
     if (longest(best) === 1) break;
@@ -616,7 +668,7 @@ function arrange(
   stacked: boolean,
   viewport: number,
   options: ArrangeOptions
-): Geometry {
+): Arranged {
   const baseCellH = options.cellHeight ?? CELL;
   const extraPaneHeight = options.extraPaneHeight ?? 0;
   const extraMemBottom = options.extraMemBottom ?? 0;
@@ -631,7 +683,7 @@ function arrange(
   const unwrapped = codeLayout(m.source);
   const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
   // Preserve the natural line when it fits near the target size in CSS pixels.
-  const targetCodeSize = options.targetCodePx ?? (narrowStacked ? 15 : stacked ? 14 : 13);
+  const targetCodeSize = targetCodePx(stacked, viewport, options);
   const canvasBudget = viewport > 0 ? viewport * CODE_SIZE / targetCodeSize : Infinity;
   const effectiveMaxScale = options.maxScale;
   const stackedColumnCap =
@@ -1060,7 +1112,7 @@ function arrange(
     leaves.find(l => l.group && l.label === token) ||
     groups.find(s => s.parent && s.label === token);
 
-  const g: Geometry = {
+  const g: Arranged = {
     paneSize: chosen.paneSize,
     paneChar: chosen.paneChar,
     byteWidth: chosen.byte,
