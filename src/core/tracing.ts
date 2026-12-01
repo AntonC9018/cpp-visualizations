@@ -1248,6 +1248,8 @@ export class Statement {
   result: Span | null;
   value: Value;
   reductions: Reduction[];
+  /** The trailing reductions that walk an assignment's left side to the storage it names. */
+  designation: Reduction[];
   target: string | null;
   destination: Span | null;
   declared: string | null;
@@ -1280,6 +1282,7 @@ export class Statement {
     result = null,
     value = null,
     reductions = [],
+    designation = [],
     target = null,
     destination = null,
     declared = null,
@@ -1308,6 +1311,7 @@ export class Statement {
     result?: Span | null;
     value?: Value;
     reductions?: Reduction[];
+    designation?: Reduction[];
     target?: string | null;
     destination?: Span | null;
     declared?: string | null;
@@ -1336,6 +1340,7 @@ export class Statement {
     this.result = result;
     this.value = value;
     this.reductions = reductions;
+    this.designation = designation;
     this.target = target;
     this.destination = destination;
     this.declared = declared;
@@ -1809,6 +1814,7 @@ function analyzeStatement(
     result: locate(root),
     value,
     reductions: evaluator.reductions,
+    designation,
     target,
     destination,
     declared,
@@ -1957,17 +1963,28 @@ export function storeResult(
   return after;
 }
 
-// Clang's ways of saying that a value of one type cannot be stored where another is needed.
+// Clang's ways of saying that a value of one type cannot be stored where another is needed,
+// and whether the slot is an assignment's left side rather than a variable being defined.
 // After an alias Clang adds what it stands for, `'size_t *' (aka 'unsigned long *')`.
 const AKA = String.raw`(?: \(aka '[^']+'\))?`;
-const MISMATCHES = [
-  String.raw`cannot initialize a variable of type '(?<to>[^']+)'${AKA} with an? \w+ of type '(?<from>[^']+)'`,
-  String.raw`assigning to '(?<to>[^']+)'${AKA} from (?:incompatible type )?'(?<from>[^']+)'`,
-  String.raw`no viable conversion from '(?<from>[^']+)'${AKA} to '(?<to>[^']+)'`,
+const MISMATCHES: { pattern: RegExp; assigns: boolean }[] = [
+  {
+    pattern: String.raw`cannot initialize a variable of type '(?<to>[^']+)'${AKA} with an? \w+ of type '(?<from>[^']+)'`,
+    assigns: false,
+  },
+  {
+    pattern: String.raw`assigning to '(?<to>[^']+)'${AKA} from (?:incompatible type )?'(?<from>[^']+)'`,
+    assigns: true,
+  },
+  { pattern: String.raw`no viable conversion from '(?<from>[^']+)'${AKA} to '(?<to>[^']+)'`, assigns: false },
   // A struct on the left: overload resolution fails, and the note names the types.
-  String.raw`no viable overloaded '='; note: .*?no known conversion from '(?<from>[^']+)'${AKA} ` +
-    String.raw`to '(?:const )?(?<to>[^'&]+?)(?: &)?' for 1st argument`,
-].map(pattern => new RegExp(pattern));
+  {
+    pattern:
+      String.raw`no viable overloaded '='; note: .*?no known conversion from '(?<from>[^']+)'${AKA} ` +
+      String.raw`to '(?:const )?(?<to>[^'&]+?)(?: &)?' for 1st argument`,
+    assigns: true,
+  },
+].map(({ pattern, assigns }) => ({ pattern: new RegExp(pattern), assigns }));
 
 /**
  * A last statement that does not compile because its value does not fit its slot.
@@ -1983,11 +2000,29 @@ export interface Mismatch {
   value: Span;
   needed: string;
   given: string;
+  /** How an assignment's left side reaches the storage whose type does not fit. */
+  walk: SlotWalk | null;
 }
 
-/** Split off a final ill-typed statement using Clang's token locations. */
-function cutMismatch(file: SourceFile, error: IllFormed, frontend: CompilerFrontend): [SourceFile, Mismatch] {
-  const found = MISMATCHES.map(pattern => pattern.exec(error.message)).find(Boolean)?.groups;
+/** The reductions from an assignment's left side to its storage, and the parts typed before them. */
+interface SlotWalk {
+  reductions: Reduction[];
+  typed: Typed[];
+  signs: Map<number, string>;
+}
+
+/**
+ * Split off a final ill-typed statement using Clang's token locations. For an assignment, also
+ * the program with the statement assigning its left side to itself, which does compile.
+ */
+function cutMismatch(
+  file: SourceFile,
+  error: IllFormed,
+  frontend: CompilerFrontend
+): [SourceFile, Mismatch, SourceFile | null] {
+  const match = MISMATCHES.map(({ pattern, assigns }) => ({ found: pattern.exec(error.message), assigns }))
+    .find(({ found }) => found);
+  const found = match?.found?.groups;
   const at = error.offset;
   if (!found || at === null) throw error;
   const { tokens, program } = file;
@@ -2019,6 +2054,15 @@ function cutMismatch(file: SourceFile, error: IllFormed, frontend: CompilerFront
   const slot = prefix.trimEnd().replace(/=$/, '').trimEnd();
   if (suffix.trim() || !slot || source.includes('"') || source.includes("'")) throw error;
   const text = source.slice(...span);
+  const equal = tokens[point - 1].kind === 'equal' ? point - 1 : point - 2;
+  const selfAssigned = match!.assigns && tokens[equal]?.kind === 'equal'
+    ? file.replaced(
+        tokens[equal + 1].start,
+        tokens[finish - 1].end,
+        program.slice(start, tokens[equal].start).trimEnd(),
+        frontend
+      )
+    : null;
   return [
     file.without(start, end, frontend),
     {
@@ -2029,8 +2073,34 @@ function cutMismatch(file: SourceFile, error: IllFormed, frontend: CompilerFront
       value: [prefix.length, prefix.length + text.length],
       needed: displayed(found.to),
       given: displayed(found.from),
+      walk: null,
     },
+    selfAssigned,
   ];
+}
+
+/**
+ * How the mismatch's slot reaches its storage, from the self-assignment that stands in for the
+ * statement: `*p = *p` walks `*p` as `*p = 8` would, had its types fit. None when it cannot
+ * be evaluated, such as through a null pointer: the slot is then shown as written.
+ */
+function walkSlot(selfAssigned: SourceFile, mismatch: Mismatch, frontend: CompilerFrontend): SlotWalk | null {
+  let statements: Statement[];
+  try {
+    [statements] = analyzeSource(selfAssigned, frontend);
+  } catch (error) {
+    if (error instanceof Unsupported) return null;
+    throw error;
+  }
+  const statement = statements[statements.length - 1];
+  const [start, end] = mismatch.slot;
+  const slot = mismatch.pane.slice(start, end);
+  if (statement.destination?.[0] !== start || statement.pane.slice(start, end) !== slot) return null;
+  return {
+    reductions: statement.designation,
+    typed: statement.typed.filter(([span]) => start <= span[0] && span[1] <= end),
+    signs: statement.signs,
+  };
 }
 
 function recordSource({ program }: SourceFile, start: number, finish: number): string {
@@ -2454,18 +2524,16 @@ class Renderer {
     else delete step.types;
   }
 
-  statement(
+  /** A step for each reduction that changes the pane, in the state `before` the statement. */
+  reduce(
     line: number,
-    statement: Statement,
+    pane: Pane,
+    expr: Span | null,
     before: State,
-    after: State
+    reductions: Reduction[],
+    signs: Map<number, string>
   ): void {
-    const typed: Typed[] = statement.slot ? [...statement.typed, [statement.slot, statement.type!]] : statement.typed;
-    const pane = new Pane(statement.pane, typed, statement.slot, statement.fold);
-    const expr = statement.expr;
-    const writes = statement.target !== null && statement.result !== null;
-    this.add(line, pane, expr, writes ? before : after);
-    for (const reduction of statement.reductions) {
+    for (const reduction of reductions) {
       let text: string;
       let op: Unplaced<TraceOperation>;
       if (reduction.kind === 'read' && reduction.compound) {
@@ -2539,7 +2607,7 @@ class Renderer {
       }
       // A typed conversion is a step even when the digits stay: the type is what changes.
       // Untyped, it is an evaluation like any other, seen only when the text changes.
-      const sign = statement.signs.get(reduction.span[0]);
+      const sign = signs.get(reduction.span[0]);
       if (sign && text.startsWith(sign)) text = '(' + text + ')';
       if (pane.read(reduction.span[0], reduction.span[1]) !== text || op.kind === 'convert') {
         const span = pane.replace(reduction.span[0], reduction.span[1], text, reduction.type);
@@ -2552,6 +2620,20 @@ class Renderer {
         if (last.op?.kind !== 'convert') this.retyped(last, pane);
       }
     }
+  }
+
+  statement(
+    line: number,
+    statement: Statement,
+    before: State,
+    after: State
+  ): void {
+    const typed: Typed[] = statement.slot ? [...statement.typed, [statement.slot, statement.type!]] : statement.typed;
+    const pane = new Pane(statement.pane, typed, statement.slot, statement.fold);
+    const expr = statement.expr;
+    const writes = statement.target !== null && statement.result !== null;
+    this.add(line, pane, expr, writes ? before : after);
+    this.reduce(line, pane, expr, before, statement.reductions, statement.signs);
     if (statement.result === null) {
       return;
     }
@@ -2617,18 +2699,28 @@ class Renderer {
     this.add(line, pane, expr, after, op, redirected ? 1.6 : 1.2);
   }
 
-  /** The statement as written, then its value's type against the type its slot needs. */
+  /**
+   * The statement as written, then the walk from its left side to the storage it names, as a
+   * write would make it, and then its value's type against the type that storage needs.
+   */
   mismatch(line: number, mismatch: Mismatch, state: State): void {
+    const { walk } = mismatch;
     const typed: Typed[] = [
-      [mismatch.slot, mismatch.needed],
+      ...(walk ? walk.typed : [[mismatch.slot, mismatch.needed] as Typed]),
       [mismatch.value, mismatch.given],
     ];
     const pane = new Pane(mismatch.pane, typed, mismatch.slot);
-    this.add(line, pane, mismatch.value, state);
+    const walks = walk !== null && walk.reductions.length > 0;
+    const expr: Span = walks ? [0, mismatch.pane.length] : mismatch.value;
+    this.add(line, pane, expr, state);
+    if (walks) this.reduce(line, pane, expr, state, walk.reductions, walk.signs);
+    // The slot is one value of the type it needs, whatever the walk left typed in it.
+    pane.retype(...mismatch.slot, mismatch.needed);
+    this.retyped(this.steps[this.steps.length - 1], pane);
     const op: ClashOperation = {
       kind: 'clash',
-      span: [...mismatch.value],
-      destination: [...mismatch.slot],
+      span: pane.locate(...mismatch.value),
+      destination: pane.locate(...mismatch.slot),
       from: mismatch.given,
       to: mismatch.needed,
     };
@@ -2653,7 +2745,7 @@ export interface TraceOptions extends Flags {
  * statement's mismatch. Nothing runs: the probe only predicts.
  */
 function tracesWithTypes(source: string, options: TraceOptions, error: IllFormed): boolean {
-  if (!MISMATCHES.some(pattern => pattern.test(error.message))) return false;
+  if (!MISMATCHES.some(({ pattern }) => pattern.test(error.message))) return false;
   try {
     const traced = traceWithFrontend(source, { ...options, types: true });
     options.accept?.(traced);
@@ -2713,8 +2805,10 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
         throw tracesWithTypes(source, options, error) ? new NeedsFlag(error.message, 'types', error.offset) : error;
       }
       // A last statement whose types do not fit is shown, not run: the rest is traced.
-      [file, mismatch] = cutMismatch(file, error, frontend);
+      let selfAssigned: SourceFile | null;
+      [file, mismatch, selfAssigned] = cutMismatch(file, error, frontend);
       [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning);
+      if (selfAssigned && !punning) mismatch.walk = walkSlot(selfAssigned, mismatch, frontend);
     }
     if (punning) {
       predicted = analyzedStates;

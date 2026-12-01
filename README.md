@@ -110,7 +110,9 @@ memory shows each variable's type. A conversion is a step of its own even when t
 stay (`0` as `uint8_t` → `0` as `uint32_t`): the value's type label changes. When the last
 statement does not compile because the types differ (`A** p{ value };`, `copy = p;` with a
 struct `copy`), everything before it is traced and the statement is shown as a final step
-that does not run: the value's type against the slot's.
+that does not run: the value's type against the slot's. An assignment's left side is first
+walked to the storage it names, as a write would be (`*p = 8` → `*76 = 8` → `value = 8`),
+so the slot's type is seen where it comes from.
 Without `--types` a conversion is an evaluation like any other, a step only when the value
 changes, and a statement that does not compile is rejected.
 

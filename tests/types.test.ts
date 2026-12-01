@@ -114,7 +114,7 @@ describe('MismatchTests', () => {
   function clash(source: string): [ExecutionTrace, TraceStep] {
     const trace = traceTyped(source);
     const [written, last] = trace.steps.slice(-2);
-    assert.equal(written.op, null);
+    assert.notEqual(written.op?.kind, 'write');
     assert.equal(written.pane, last.pane);
     assert.equal(last.line, trace.source.length - 1);
     return [trace, last];
@@ -145,7 +145,7 @@ describe('MismatchTests', () => {
 
   test('an_assignment', () => {
     const [, last] = clash('int a = 5; int* p = &a; *p = &a;');
-    assert.deepEqual(typed(last), ['*p:int!', '&a:int*']);
+    assert.deepEqual(typed(last), ['a:int!', '&a:int*']);
   });
 
   test('unrelated_structs', () => {
@@ -157,12 +157,28 @@ describe('MismatchTests', () => {
     const cases: Record<string, string[]> = {
       'A* p{ &a }; A copy{}; copy = p;': ['copy:A!', 'p:A*'],
       'A copy{}; copy = &a;': ['copy:A!', '&a:A*'],
-      'A* p{ &a }; *p = 8;': ['*p:A!', '8:int'],
+      'A* p{ &a }; *p = 8;': ['a:A!', '8:int'],
+      'A* p{ &a }; A** pp{ &p }; **pp = 8;': ['a:A!', '8:int'],
     };
     for (const [source, expected] of Object.entries(cases)) {
       const [, last] = clash('struct A { int f; }; A a{ 5 }; ' + source);
       assert.deepEqual(typed(last), expected, source);
     }
+  });
+
+  test('the_left_side_is_walked_to_its_storage_first', () => {
+    const [trace] = clash('struct A { int f; }; A a{ 5 }; A* p{ &a }; *p = 8;');
+    const line = trace.steps.filter(step => step.line === trace.source.length - 1);
+    assert.deepEqual(
+      line.map(step => [step.op?.kind ?? null, step.pane]),
+      [[null, '*p = 8'], ['read', '*76 = 8'], ['deref', 'a = 8'], ['clash', 'a = 8']]
+    );
+    assert.deepEqual(typed(line[0]), ['p:A*', '8:int']);
+  });
+
+  test('a_slot_through_a_null_pointer_is_shown_as_written', () => {
+    const [, last] = clash('struct A { int f; }; A* p{}; *p = 8;');
+    assert.deepEqual(typed(last), ['*p:A!', '8:int']);
   });
 
   test('aliases_keep_their_names', () => {

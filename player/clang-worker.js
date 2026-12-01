@@ -1117,6 +1117,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const lexed = { ...this.lexed, tokens: this.lexed.tokens.filter((token) => !cut(token)) };
       return new SourceFile(source, frontend, { kept: { lexed, array: this.array } });
     }
+    /** Respell the program's `[start, end)` as `text`, lexing the result again. */
+    replaced(start, end, text, frontend) {
+      const source = this.source.slice(0, start - this.shift) + text + this.source.slice(end - this.shift);
+      return new SourceFile(source, frontend);
+    }
     /** The spellings of the tokens within the range, without the spacing between them. */
     tokenText(start, end) {
       return this.tokens.filter((token) => token.start >= start && token.end <= end).map((token) => this.program.slice(token.start, token.end)).join("");
@@ -1725,10 +1730,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return inside.length === 1 ? inside[0].type : void 0;
   }
   function checkClash(op, step, previous, where) {
+    var _a;
     check(
-      step.pane === previous.pane && previous.op === null,
+      step.pane === previous.pane && ((_a = previous.op) == null ? void 0 : _a.kind) !== "write",
       where,
-      "a clash follows the statement as written and does not change the pane"
+      "a clash follows the statement, its left side walked to its storage, and does not change the pane"
     );
     const [, end] = checkSpan(op.destination, step.pane, `${where}.destination`);
     const [start] = checkSpan(op.span, step.pane, `${where}.span`);
@@ -3592,6 +3598,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       result = null,
       value = null,
       reductions = [],
+      designation = [],
       target = null,
       destination = null,
       declared = null,
@@ -3620,6 +3627,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "result");
       __publicField(this, "value");
       __publicField(this, "reductions");
+      /** The trailing reductions that walk an assignment's left side to the storage it names. */
+      __publicField(this, "designation");
       __publicField(this, "target");
       __publicField(this, "destination");
       __publicField(this, "declared");
@@ -3650,6 +3659,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       this.result = result;
       this.value = value;
       this.reductions = reductions;
+      this.designation = designation;
       this.target = target;
       this.destination = destination;
       this.declared = declared;
@@ -4026,6 +4036,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       result: locate(root),
       value,
       reductions: evaluator.reductions,
+      designation,
       target,
       destination,
       declared,
@@ -4147,15 +4158,25 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   }
   const AKA = String.raw`(?: \(aka '[^']+'\))?`;
   const MISMATCHES = [
-    String.raw`cannot initialize a variable of type '(?<to>[^']+)'${AKA} with an? \w+ of type '(?<from>[^']+)'`,
-    String.raw`assigning to '(?<to>[^']+)'${AKA} from (?:incompatible type )?'(?<from>[^']+)'`,
-    String.raw`no viable conversion from '(?<from>[^']+)'${AKA} to '(?<to>[^']+)'`,
+    {
+      pattern: String.raw`cannot initialize a variable of type '(?<to>[^']+)'${AKA} with an? \w+ of type '(?<from>[^']+)'`,
+      assigns: false
+    },
+    {
+      pattern: String.raw`assigning to '(?<to>[^']+)'${AKA} from (?:incompatible type )?'(?<from>[^']+)'`,
+      assigns: true
+    },
+    { pattern: String.raw`no viable conversion from '(?<from>[^']+)'${AKA} to '(?<to>[^']+)'`, assigns: false },
     // A struct on the left: overload resolution fails, and the note names the types.
-    String.raw`no viable overloaded '='; note: .*?no known conversion from '(?<from>[^']+)'${AKA} ` + String.raw`to '(?:const )?(?<to>[^'&]+?)(?: &)?' for 1st argument`
-  ].map((pattern) => new RegExp(pattern));
+    {
+      pattern: String.raw`no viable overloaded '='; note: .*?no known conversion from '(?<from>[^']+)'${AKA} ` + String.raw`to '(?:const )?(?<to>[^'&]+?)(?: &)?' for 1st argument`,
+      assigns: true
+    }
+  ].map(({ pattern, assigns }) => ({ pattern: new RegExp(pattern), assigns }));
   function cutMismatch(file, error, frontend) {
-    var _a, _b, _c, _d;
-    const found = (_a = MISMATCHES.map((pattern) => pattern.exec(error.message)).find(Boolean)) == null ? void 0 : _a.groups;
+    var _a, _b, _c, _d, _e;
+    const match = MISMATCHES.map(({ pattern, assigns }) => ({ found: pattern.exec(error.message), assigns })).find(({ found: found2 }) => found2);
+    const found = (_a = match == null ? void 0 : match.found) == null ? void 0 : _a.groups;
     const at = error.offset;
     if (!found || at === null) throw error;
     const { tokens, program } = file;
@@ -4185,6 +4206,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const slot = prefix.trimEnd().replace(/=$/, "").trimEnd();
     if (suffix.trim() || !slot || source.includes('"') || source.includes("'")) throw error;
     const text = source.slice(...span);
+    const equal = tokens[point - 1].kind === "equal" ? point - 1 : point - 2;
+    const selfAssigned = match.assigns && ((_e = tokens[equal]) == null ? void 0 : _e.kind) === "equal" ? file.replaced(
+      tokens[equal + 1].start,
+      tokens[finish - 1].end,
+      program.slice(start, tokens[equal].start).trimEnd(),
+      frontend
+    ) : null;
     return [
       file.without(start, end, frontend),
       {
@@ -4194,9 +4222,30 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         slot: [0, slot.length],
         value: [prefix.length, prefix.length + text.length],
         needed: displayed(found.to),
-        given: displayed(found.from)
-      }
+        given: displayed(found.from),
+        walk: null
+      },
+      selfAssigned
     ];
+  }
+  function walkSlot(selfAssigned, mismatch, frontend) {
+    var _a;
+    let statements;
+    try {
+      [statements] = analyzeSource(selfAssigned, frontend);
+    } catch (error) {
+      if (error instanceof Unsupported) return null;
+      throw error;
+    }
+    const statement = statements[statements.length - 1];
+    const [start, end] = mismatch.slot;
+    const slot = mismatch.pane.slice(start, end);
+    if (((_a = statement.destination) == null ? void 0 : _a[0]) !== start || statement.pane.slice(start, end) !== slot) return null;
+    return {
+      reductions: statement.designation,
+      typed: statement.typed.filter(([span]) => start <= span[0] && span[1] <= end),
+      signs: statement.signs
+    };
   }
   function recordSource({ program }, start, finish) {
     const line = Math.max(program.lastIndexOf("\n", start - 1), program.lastIndexOf("\r", start - 1)) + 1;
@@ -4541,92 +4590,96 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (types.length) step.types = types;
       else delete step.types;
     }
-    statement(line, statement, before, after) {
+    /** A step for each reduction that changes the pane, in the state `before` the statement. */
+    reduce(line, pane, expr, before, reductions, signs) {
       var _a;
-      const typed = statement.slot ? [...statement.typed, [statement.slot, statement.type]] : statement.typed;
-      const pane = new Pane(statement.pane, typed, statement.slot, statement.fold);
-      const expr = statement.expr;
-      const writes = statement.target !== null && statement.result !== null;
-      this.add(line, pane, expr, writes ? before : after);
-      for (const reduction of statement.reductions) {
-        let text2;
-        let op2;
+      for (const reduction of reductions) {
+        let text;
+        let op;
         if (reduction.kind === "read" && reduction.compound) {
-          text2 = this.show(load(before, reduction.name), reduction.shape);
+          text = this.show(load(before, reduction.name), reduction.shape);
           const [start, end] = reduction.span;
-          const span2 = pane.unfold(start, end, text2, reduction.type);
-          const op3 = {
+          const span = pane.unfold(start, end, text, reduction.type);
+          const op2 = {
             kind: "read",
             name: reduction.name,
-            value: text2,
+            value: text,
             compound: reduction.compound,
             grouped: reduction.grouped
           };
-          this.add(line, pane, expr, before, { ...op3, span: span2 });
+          this.add(line, pane, expr, before, { ...op2, span });
           continue;
         }
         if (reduction.kind === "read") {
           if (reduction.pun) {
-            text2 = this.show(reduction.readValue, reduction.shape);
-            op2 = { kind: "read", name: reduction.name, value: text2, pun: reduction.pun };
+            text = this.show(reduction.readValue, reduction.shape);
+            op = { kind: "read", name: reduction.name, value: text, pun: reduction.pun };
           } else {
             const shown = reduction.readValue !== void 0 ? reduction.readValue : load(before, reduction.name);
-            text2 = this.show(shown, reduction.shape, reduction.record !== null);
-            op2 = { kind: "read", name: reduction.name, value: text2 };
+            text = this.show(shown, reduction.shape, reduction.record !== null);
+            op = { kind: "read", name: reduction.name, value: text };
           }
         } else if (reduction.kind === "addr") {
-          text2 = String(this.addresses[reduction.name]);
-          op2 = { kind: "addr", name: reduction.name, value: text2 };
+          text = String(this.addresses[reduction.name]);
+          op = { kind: "addr", name: reduction.name, value: text };
         } else if (reduction.kind === "alias") {
-          text2 = codeName(reduction.target);
-          op2 = { kind: "alias", name: reduction.name, target: reduction.target };
+          text = codeName(reduction.target);
+          op = { kind: "alias", name: reduction.name, target: reduction.target };
         } else if (reduction.kind === "select") {
-          text2 = codeName(reduction.name);
-          op2 = { kind: "eval", value: text2 };
+          text = codeName(reduction.name);
+          op = { kind: "eval", value: text };
         } else if (reduction.kind === "deref") {
           const target = (reduction.value ?? asPointer(load(before, reduction.name))).target;
           if (reduction.pun) {
-            const span2 = pane.locate(reduction.span[0], reduction.span[1]);
+            const span = pane.locate(reduction.span[0], reduction.span[1]);
             pane.retype(reduction.span[0], reduction.span[1], reduction.type);
             this.add(line, pane, expr, before, {
               kind: "deref",
               target,
               via: reduction.name,
               pun: reduction.pun,
-              span: span2
+              span
             });
             continue;
           }
-          text2 = codeName(target);
-          op2 = { kind: "deref", target, via: reduction.name };
+          text = codeName(target);
+          op = { kind: "deref", target, via: reduction.name };
         } else if (reduction.kind === "convert" && this.types && !pane.insideTyped(reduction.span[0], reduction.span[1])) {
-          text2 = this.show(reduction.value, reduction.shape);
-          op2 = {
+          text = this.show(reduction.value, reduction.shape);
+          op = {
             kind: "convert",
-            value: text2,
+            value: text,
             from: reduction.source,
             to: reduction.type,
             ...reduction.operator ? { operator: pane.locate(...reduction.operator) } : {}
           };
         } else {
-          text2 = this.show(reduction.value, reduction.shape, reduction.kind === "eval" && reduction.record !== null);
-          op2 = { kind: "eval", value: text2 };
+          text = this.show(reduction.value, reduction.shape, reduction.kind === "eval" && reduction.record !== null);
+          op = { kind: "eval", value: text };
           const unnamed = (spelled) => spaceless(withoutNestedNames(spelled));
-          if (isPlainObject(reduction.value) && unnamed(pane.read(reduction.span[0], reduction.span[1])) === unnamed(text2)) {
-            text2 = pane.read(reduction.span[0], reduction.span[1]);
+          if (isPlainObject(reduction.value) && unnamed(pane.read(reduction.span[0], reduction.span[1])) === unnamed(text)) {
+            text = pane.read(reduction.span[0], reduction.span[1]);
           }
         }
-        const sign = statement.signs.get(reduction.span[0]);
-        if (sign && text2.startsWith(sign)) text2 = "(" + text2 + ")";
-        if (pane.read(reduction.span[0], reduction.span[1]) !== text2 || op2.kind === "convert") {
-          const span2 = pane.replace(reduction.span[0], reduction.span[1], text2, reduction.type);
-          this.add(line, pane, expr, before, { ...op2, span: span2 });
+        const sign = signs.get(reduction.span[0]);
+        if (sign && text.startsWith(sign)) text = "(" + text + ")";
+        if (pane.read(reduction.span[0], reduction.span[1]) !== text || op.kind === "convert") {
+          const span = pane.replace(reduction.span[0], reduction.span[1], text, reduction.type);
+          this.add(line, pane, expr, before, { ...op, span });
         } else {
           pane.retype(reduction.span[0], reduction.span[1], reduction.type);
           const last = this.steps[this.steps.length - 1];
           if (((_a = last.op) == null ? void 0 : _a.kind) !== "convert") this.retyped(last, pane);
         }
       }
+    }
+    statement(line, statement, before, after) {
+      const typed = statement.slot ? [...statement.typed, [statement.slot, statement.type]] : statement.typed;
+      const pane = new Pane(statement.pane, typed, statement.slot, statement.fold);
+      const expr = statement.expr;
+      const writes = statement.target !== null && statement.result !== null;
+      this.add(line, pane, expr, writes ? before : after);
+      this.reduce(line, pane, expr, before, statement.reductions, statement.signs);
       if (statement.result === null) {
         return;
       }
@@ -4687,18 +4740,27 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       const redirected = old instanceof Pointer && Boolean(old.target) && !valuesEqual(old, load(after, name));
       this.add(line, pane, expr, after, op, redirected ? 1.6 : 1.2);
     }
-    /** The statement as written, then its value's type against the type its slot needs. */
+    /**
+     * The statement as written, then the walk from its left side to the storage it names, as a
+     * write would make it, and then its value's type against the type that storage needs.
+     */
     mismatch(line, mismatch, state) {
+      const { walk: walk2 } = mismatch;
       const typed = [
-        [mismatch.slot, mismatch.needed],
+        ...walk2 ? walk2.typed : [[mismatch.slot, mismatch.needed]],
         [mismatch.value, mismatch.given]
       ];
       const pane = new Pane(mismatch.pane, typed, mismatch.slot);
-      this.add(line, pane, mismatch.value, state);
+      const walks = walk2 !== null && walk2.reductions.length > 0;
+      const expr = walks ? [0, mismatch.pane.length] : mismatch.value;
+      this.add(line, pane, expr, state);
+      if (walks) this.reduce(line, pane, expr, state, walk2.reductions, walk2.signs);
+      pane.retype(...mismatch.slot, mismatch.needed);
+      this.retyped(this.steps[this.steps.length - 1], pane);
       const op = {
         kind: "clash",
-        span: [...mismatch.value],
-        destination: [...mismatch.slot],
+        span: pane.locate(...mismatch.value),
+        destination: pane.locate(...mismatch.slot),
         from: mismatch.given,
         to: mismatch.needed
       };
@@ -4707,7 +4769,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   }
   function tracesWithTypes(source, options, error) {
     var _a;
-    if (!MISMATCHES.some((pattern) => pattern.test(error.message))) return false;
+    if (!MISMATCHES.some(({ pattern }) => pattern.test(error.message))) return false;
     try {
       const traced = traceWithFrontend(source, { ...options, types: true });
       (_a = options.accept) == null ? void 0 : _a.call(options, traced);
@@ -4756,8 +4818,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         if (!types) {
           throw tracesWithTypes(source, options, error) ? new NeedsFlag(error.message, "types", error.offset) : error;
         }
-        [file, mismatch] = cutMismatch(file, error, frontend);
+        let selfAssigned;
+        [file, mismatch, selfAssigned] = cutMismatch(file, error, frontend);
         [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning);
+        if (selfAssigned && !punning) mismatch.walk = walkSlot(selfAssigned, mismatch, frontend);
       }
       if (punning) {
         predicted = analyzedStates;

@@ -323,6 +323,12 @@ export class SourceFile {
     return new SourceFile(source, frontend, { kept: { lexed, array: this.array } });
   }
 
+  /** Respell the program's `[start, end)` as `text`, lexing the result again. */
+  replaced(start: number, end: number, text: string, frontend: CompilerFrontend): SourceFile {
+    const source = this.source.slice(0, start - this.shift) + text + this.source.slice(end - this.shift);
+    return new SourceFile(source, frontend);
+  }
+
   /** The spellings of the tokens within the range, without the spacing between them. */
   tokenText(start: number, end: number): string {
     return this.tokens.filter(token => token.start >= start && token.end <= end)

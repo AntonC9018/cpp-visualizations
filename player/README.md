@@ -187,7 +187,8 @@ a value may only change from `null` to `"?"` (a declaration).
   (`static_cast<uint8_t>(256)`), by a typed part of type `to`. The text may stay the same
   (`0` → `0`): the label and underline change colour all the same.
 - A `clash` is the last step, on a statement that does not compile. It follows the statement
-  as written, changes nothing, and its `destination` is the pane's `slot`.
+  as written, or, for an assignment, the walk from its left side to the storage it names
+  (`*p = 8` → `*76 = 8` → `value = 8`), changes nothing, and its `destination` is the pane's `slot`.
 - `write` and `print` leave the pane unchanged; their `span` covers `value` in it. A write's
   `destination` covers `name` in the pane (or `*addr` for a punned write). A print of whitespace alone is no value: its `span`
   covers the spelling that prints it, `std::endl` (or `endl`) or `'\n'` for `"\n"`, `'\t'`

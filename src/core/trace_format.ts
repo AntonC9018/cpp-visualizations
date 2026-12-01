@@ -660,9 +660,9 @@ function checkClash(
   where: string
 ): void {
   check(
-    step.pane === previous.pane && previous.op === null,
+    step.pane === previous.pane && previous.op?.kind !== 'write',
     where,
-    'a clash follows the statement as written and does not change the pane'
+    'a clash follows the statement, its left side walked to its storage, and does not change the pane'
   );
   const [, end] = checkSpan(op.destination, step.pane, `${where}.destination`);
   const [start] = checkSpan(op.span, step.pane, `${where}.span`);
