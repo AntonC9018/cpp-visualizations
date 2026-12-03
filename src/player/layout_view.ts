@@ -4,7 +4,8 @@
 // everything with the same key across the field list and the tape. Alignment is shown only
 // when it inserted padding: `alignof = max(field sizes)`, slot edges and slot offsets.
 import type { LayoutField, LayoutRecord, LayoutTrace } from '../core/trace_format.ts';
-import { FIELD_COLOURS, themeName } from './constants.ts';
+import { FIELD_COLOURS, strings } from './constants.ts';
+import { Host } from './shell/host.ts';
 import { esc } from './svg.ts';
 
 /** A field, or the padding between fields or after the last one. */
@@ -211,25 +212,24 @@ export class Layout {
   root: HTMLDivElement;
   locked: string | null = null;
   stale = false;
-  private resize: ResizeObserver | null = null;
+  private hostShell: Host;
 
   constructor(host: HTMLElement, trace: LayoutTrace) {
     if (trace.format !== 1 || !trace.records?.length) throw new Error('Invalid layout');
     this.host = host;
-    this.root = document.createElement('div');
-    this.root.className = 'cv-player cv-layout not-content';
-    const ru = (document.documentElement.lang || '').startsWith('ru');
-    const words = { padding: ru ? 'выравнивание' : 'padding' };
+    this.hostShell = new Host(host, {
+      className: 'cv-player cv-layout not-content',
+    });
+    this.root = this.hostShell.root;
+    const words = { padding: strings().padding };
     this.root.innerHTML = trace.records
       .map((record, index) => new RecordView(record, index, words).html())
       .join('');
-    host.append(this.root);
     this.listen();
     this.refresh();
-    if (typeof ResizeObserver !== 'undefined') {
-      this.resize = new ResizeObserver(() => this.arrangeLabels());
-      this.resize.observe(this.root);
-    }
+    this.hostShell.observe({
+      onResize: () => this.arrangeLabels(),
+    });
   }
 
   private listen(): void {
@@ -317,14 +317,15 @@ export class Layout {
   }
 
   refresh(): void {
-    this.root.dataset.cvTheme = themeName();
+    this.hostShell.applyTheme();
+    this.hostShell.syncWidth();
     this.arrangeLabels();
   }
 
   pause(): void {}
 
   disconnect(): void {
-    this.resize?.disconnect();
+    this.hostShell.disconnect();
     document.removeEventListener('keydown', this.escape);
   }
 }

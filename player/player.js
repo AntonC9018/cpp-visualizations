@@ -99,6 +99,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       blank: { "\n": "Print a newline", "	": "Print a tab", " ": "Print a space" },
       convert: "Convert {from} to {to}: {value}",
       clash: "Does not compile: {value} is {from}, {slot} needs {to}",
+      padding: "padding",
       error: "This visualization could not be loaded."
     },
     ru: {
@@ -132,6 +133,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       blank: { "\n": "Вывод перевода строки", "	": "Вывод табуляции", " ": "Вывод пробела" },
       convert: "Преобразование {from} в {to}: {value}",
       clash: "Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}",
+      padding: "выравнивание",
       error: "Не удалось загрузить визуализацию."
     }
   };
@@ -154,6 +156,72 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function icon(name) {
     return `<svg class="cv-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false" fill="currentColor">${ICONS[name]}</svg>`;
+  }
+  class Host {
+    constructor(host, opts) {
+      __publicField(this, "host");
+      __publicField(this, "root");
+      __publicField(this, "observer", null);
+      __publicField(this, "onWindowResize", null);
+      __publicField(this, "lastWidth", 0);
+      this.host = host;
+      const root = document.createElement("div");
+      root.className = opts.className;
+      if (opts.tabIndex !== void 0) root.tabIndex = opts.tabIndex;
+      if (opts.role !== void 0) root.setAttribute("role", opts.role);
+      if (opts.ariaLabel !== void 0) root.setAttribute("aria-label", opts.ariaLabel);
+      this.root = root;
+      host.append(root);
+    }
+    applyTheme() {
+      const t = themeName();
+      this.root.dataset.cvTheme = t;
+      return t;
+    }
+    observe(opts) {
+      const onResize = opts.onResize;
+      if (!onResize) return;
+      this.lastWidth = this.root.clientWidth;
+      const handleResize = () => {
+        const width = this.root.clientWidth;
+        if (width === 0) return;
+        const widthChanged = width !== this.lastWidth;
+        const extraChanged = opts.shouldResize ? opts.shouldResize(width) : false;
+        if (widthChanged || extraChanged) {
+          this.lastWidth = width;
+          onResize();
+        }
+      };
+      if (typeof ResizeObserver !== "undefined") {
+        this.observer = new ResizeObserver(handleResize);
+        this.observer.observe(this.root);
+      }
+      if (opts.listenWindowResize && typeof window !== "undefined") {
+        this.onWindowResize = () => {
+          const width = this.root.clientWidth;
+          if (width === 0) return;
+          const widthChanged = width !== this.lastWidth;
+          const extraChanged = opts.shouldResize ? opts.shouldResize(width) : false;
+          if (widthChanged || extraChanged) {
+            this.lastWidth = width;
+            onResize();
+          }
+        };
+        window.addEventListener("resize", this.onWindowResize);
+      }
+    }
+    syncWidth() {
+      this.lastWidth = this.root.clientWidth;
+    }
+    disconnect() {
+      var _a;
+      (_a = this.observer) == null ? void 0 : _a.disconnect();
+      this.observer = null;
+      if (this.onWindowResize) {
+        window.removeEventListener("resize", this.onWindowResize);
+        this.onWindowResize = null;
+      }
+    }
   }
   const STANDARD = [0.4, 0, 0.2, 1];
   const LINEAR = [0, 0, 1, 1];
@@ -502,7 +570,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "root");
       __publicField(this, "locked", null);
       __publicField(this, "stale", false);
-      __publicField(this, "resize", null);
+      __publicField(this, "hostShell");
       __publicField(this, "escape", (event) => {
         if (event.key !== "Escape") return;
         if (this.locked === null && !this.root.contains(document.activeElement)) return;
@@ -512,18 +580,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       var _a;
       if (trace.format !== 1 || !((_a = trace.records) == null ? void 0 : _a.length)) throw new Error("Invalid layout");
       this.host = host;
-      this.root = document.createElement("div");
-      this.root.className = "cv-player cv-layout not-content";
-      const ru = (document.documentElement.lang || "").startsWith("ru");
-      const words = { padding: ru ? "выравнивание" : "padding" };
+      this.hostShell = new Host(host, {
+        className: "cv-player cv-layout not-content"
+      });
+      this.root = this.hostShell.root;
+      const words = { padding: strings().padding };
       this.root.innerHTML = trace.records.map((record, index) => new RecordView(record, index, words).html()).join("");
-      host.append(this.root);
       this.listen();
       this.refresh();
-      if (typeof ResizeObserver !== "undefined") {
-        this.resize = new ResizeObserver(() => this.arrangeLabels());
-        this.resize.observe(this.root);
-      }
+      this.hostShell.observe({
+        onResize: () => this.arrangeLabels()
+      });
     }
     listen() {
       const keyOf = (event) => {
@@ -595,15 +662,569 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     refresh() {
-      this.root.dataset.cvTheme = themeName();
+      this.hostShell.applyTheme();
+      this.hostShell.syncWidth();
       this.arrangeLabels();
     }
     pause() {
     }
     disconnect() {
-      var _a;
-      (_a = this.resize) == null ? void 0 : _a.disconnect();
+      this.hostShell.disconnect();
       document.removeEventListener("keydown", this.escape);
+    }
+  }
+  function arrayType(spelling) {
+    var _a;
+    const type = spelling.replace(/\b(?:struct|class|enum) /g, "").replace(/^const /, "");
+    const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
+    if (!match) return null;
+    const element = ((_a = arrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
+    const count = Number(match[2]);
+    return { name: `std::array<${element}, ${count}>`, element, count };
+  }
+  function codeName(path) {
+    return path.replaceAll(".[", "[");
+  }
+  const CHAIN_STEP = 0.7;
+  const CHAIN_LEAD = 0.35;
+  function chainOf(name) {
+    const parts = name.split(".");
+    return parts.map((_, i) => parts.slice(0, i + 1).join("."));
+  }
+  function chainDelay(levels) {
+    return levels.length > 1 ? (levels.length - 1) * CHAIN_STEP + CHAIN_LEAD : 0;
+  }
+  function paneLevels(walk, pane2, from) {
+    if (walk.length < 2) return null;
+    const tokens = (level) => codeName(level).match(/\w+|\S/g) ?? [];
+    const spelled = tokens(walk.at(-1));
+    const ends = [];
+    let at = pane2[from] === "&" ? from + 1 : from;
+    let k = 0;
+    for (const level of walk) {
+      for (const count = tokens(level).length; k < count; k++) {
+        while (/[\s()]/.test(pane2[at] ?? "")) at++;
+        if (!pane2.startsWith(spelled[k], at)) return null;
+        at += spelled[k].length;
+      }
+      ends.push(at - from);
+    }
+    return /\w/.test(pane2[at] ?? "") ? null : ends;
+  }
+  const memoryWalk = (levels, at) => walkWindows(levels.length, at + 0.15, CHAIN_LEAD);
+  function walkWindows(count, end, offset = 0) {
+    const start = count > 1 ? offset : 0;
+    return Array.from({ length: count }, (_, k) => [
+      start + k * CHAIN_STEP,
+      k === count - 1 ? end : start + (k + 1) * CHAIN_STEP
+    ]);
+  }
+  const stores = (op) => op.kind === "write" || op.kind === "bind";
+  const walks = (op) => op.kind === "read" || op.kind === "write" || op.kind === "addr";
+  const shortWalks = /* @__PURE__ */ new WeakMap();
+  const walkOf = (op) => shortWalks.get(op) ?? chainOf(op.name);
+  const landing = (op) => memoryWalk(walkOf(op), arrival(op)).at(-1)[0];
+  const opening = /* @__PURE__ */ new WeakSet();
+  const lead = (op) => opening.has(op) ? T.operator : 0;
+  function continuesOperator(steps, i) {
+    var _a, _b;
+    const op = (_a = steps[i]) == null ? void 0 : _a.op;
+    const last = (_b = steps[i - 1]) == null ? void 0 : _b.op;
+    if ((op == null ? void 0 : op.kind) !== "convert" || !op.operator || (last == null ? void 0 : last.kind) !== "convert" || !last.operator || i < 2) return false;
+    const shift = last.operator[0] >= last.span[1] ? steps[i - 1].pane.length - steps[i - 2].pane.length : 0;
+    return op.operator[0] === last.operator[0] + shift;
+  }
+  const departure = (op) => (stores(op) ? T.writeHold : op.kind === "print" ? 0.2 : T.prepare) + (walks(op) ? chainDelay(walkOf(op)) : 0);
+  function stepWalkSeconds(steps, i) {
+    var _a;
+    const op = (_a = steps[i]) == null ? void 0 : _a.op;
+    return op && walks(op) ? chainDelay(walkOf(op)) : 0;
+  }
+  function arrival(op) {
+    if (op.kind === "deref") return T.prepare + T.follow;
+    if (op.kind === "eval" || op.kind === "alias" || op.kind === "convert") return lead(op) + T.evaluate;
+    if (op.kind === "clash") return T.clash;
+    if (op.kind === "print") return 0.9;
+    return departure(op) + T.travel;
+  }
+  function opSeconds(op) {
+    if (op.kind === "deref") return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
+    if (op.kind === "convert") return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+    return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+  }
+  const opensStatement = (steps, i) => i === 0 || !steps[i].op || steps[i - 1].line !== steps[i].line;
+  function statementSteps(steps, i) {
+    let start = i;
+    while (!opensStatement(steps, start)) start--;
+    let end = i;
+    while (end + 1 < steps.length && !opensStatement(steps, end + 1)) end++;
+    return Array.from({ length: end - start + 1 }, (_, k) => start + k);
+  }
+  const copies = (steps, i) => !steps[i].op;
+  const copyBegin = (_steps, i) => i > 0 ? 0.3 : T.copyBegin;
+  function animationSeconds(steps, i) {
+    const step = steps[i];
+    if (step.op) return opSeconds(step.op);
+    return copies(steps, i) ? copyBegin(steps, i) + T.copyTravel + 0.25 : 0;
+  }
+  const stepSeconds = (steps, i) => steps[i].hold + animationSeconds(steps, i);
+  function prepare(trace) {
+    if (!trace || trace.format !== 1) {
+      throw new Error("unsupported trace format " + (trace && trace.format));
+    }
+    const variables = [...trace.variables].sort((a, b) => a.address - b.address);
+    const leaves = [];
+    const groups = [];
+    const tops = [];
+    const struct = (item, name, address, variable, parent) => {
+      const group = {
+        name,
+        label: item.name,
+        type: "type" in item && item.type ? item.type : "",
+        address,
+        size: item.size,
+        color: variable.color,
+        fieldColor: parent ? item.color ?? null : null,
+        top: variable.name,
+        parent,
+        children: [],
+        fields: [],
+        rise: 0
+      };
+      groups.push(group);
+      const itemFields = "fields" in item && item.fields ? item.fields : [];
+      for (const field of itemFields) {
+        const at = address + field.offset;
+        const path = name + "." + field.name;
+        if (field.kind === "struct") {
+          const inner = struct(field, path, at, variable, name);
+          group.rise = Math.max(group.rise, inner.rise + 1);
+          group.children.push(inner);
+        } else {
+          const leaf = {
+            name: path,
+            label: field.name,
+            group: variable.name,
+            address: at,
+            size: field.size,
+            kind: field.kind,
+            color: variable.color,
+            fieldColor: field.color,
+            ...field.floating ? { floating: true } : {}
+          };
+          leaves.push(leaf);
+          group.children.push(leaf);
+        }
+      }
+      group.fields = group.children.map((child) => child.name);
+      return group;
+    };
+    for (const variable of variables) {
+      if (variable.kind === "struct") {
+        tops.push(struct(variable, variable.name, variable.address, variable, null));
+      } else {
+        const leaf = {
+          ...variable,
+          label: variable.name,
+          group: null,
+          children: void 0,
+          fields: void 0
+        };
+        leaves.push(leaf);
+        tops.push(leaf);
+      }
+    }
+    const top = variables.map((variable) => variable.name);
+    const model = {
+      trace,
+      typeColours: typeColours(trace),
+      typed: trace.steps.some((step) => step.types),
+      // Each step's own operation, which its walk is recorded by.
+      steps: trace.steps.map((step) => step.op ? { ...step, op: { ...step.op } } : step),
+      source: trace.source,
+      spans: trace.spans || [],
+      types: trace.types || {},
+      references: trace.references || [],
+      leaves,
+      groups,
+      tops,
+      top,
+      rise: Math.max(0, ...groups.map((group) => group.rise)),
+      reach: []
+    };
+    const continuations = model.steps.map((_, j) => continuation(model, j));
+    recordShortWalks(model, continuations);
+    model.steps.forEach((step, i) => {
+      var _a;
+      if (((_a = step.op) == null ? void 0 : _a.kind) === "convert" && step.op.operator && !continuesOperator(model.steps, i)) opening.add(step.op);
+    });
+    model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
+    return model;
+  }
+  function recordShortWalks(m, continuations) {
+    m.steps.forEach((step, j) => {
+      var _a, _b;
+      const op = step.op;
+      if (!op) return;
+      const next = (_a = m.steps[continuations[j]]) == null ? void 0 : _a.op;
+      if ((op.kind === "deref" || op.kind === "alias") && next && walks(next)) {
+        shortWalks.set(next, chainOf(next.name).slice(chainOf(op.target).length - 1));
+      }
+      if (op.kind === "read" && op.compound) {
+        const write = statementSteps(m.steps, j).find((k) => {
+          var _a2;
+          return k > j && ((_a2 = m.steps[k].op) == null ? void 0 : _a2.kind) === "write";
+        });
+        const written = write === void 0 ? null : m.steps[write].op;
+        if ((written == null ? void 0 : written.kind) === "write" && written.name === op.name) shortWalks.set(written, [op.name]);
+      }
+      if (op.kind === "addr" && ((_b = m.steps[j - 1]) == null ? void 0 : _b.pane[op.span[0]]) !== "&") shortWalks.set(op, [op.name]);
+    });
+  }
+  function typeColours(trace) {
+    const types = new Set(
+      [
+        "int",
+        ...trace.variables.map((variable) => variable.type),
+        ...trace.steps.flatMap((step) => (step.types ?? []).map((part) => part.type))
+      ].filter((type) => Boolean(type))
+    );
+    const colours = /* @__PURE__ */ new Map();
+    const taken = /* @__PURE__ */ new Set();
+    for (const type of types) {
+      let index = type === "int" ? 0 : [...type].reduce((hash, ch) => (hash * 31 + ch.charCodeAt(0)) % 9973, 7) % TYPE_COLOURS;
+      while (taken.has(index) && taken.size < TYPE_COLOURS) index = (index + 1) % TYPE_COLOURS;
+      taken.add(index);
+      colours.set(type, index);
+    }
+    return colours;
+  }
+  function activeVariables(m, i) {
+    const step = m.steps[i];
+    const active = paneVariables(m, step);
+    const op = step.op;
+    for (const name of [op == null ? void 0 : op.name, op == null ? void 0 : op.target, op == null ? void 0 : op.via]) {
+      if (name) active.add(name.split(".")[0]);
+    }
+    return active;
+  }
+  const PANE_NAME = new RegExp(`"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?<!\\w)(?<!(?:\\.|->|::)\\s*)[A-Za-z_]\\w*(\\s*\\{)?`, "g");
+  function paneVariables(m, step) {
+    const named = /* @__PURE__ */ new Set();
+    const refs = step.refs || {};
+    const records = new Set(m.groups.map((group) => group.type));
+    for (const [token, brace] of step.pane.matchAll(PANE_NAME)) {
+      const name = brace ? token.slice(0, -brace.length) : token;
+      if (/^["']/.test(name) || brace && records.has(name)) continue;
+      if (m.top.includes(name)) named.add(name);
+      if (Object.hasOwn(refs, name) && refs[name]) {
+        named.add(name);
+        named.add(refs[name].split(".")[0]);
+      }
+    }
+    return named;
+  }
+  function reached(op) {
+    if (!op) return null;
+    switch (op.kind) {
+      // A read, write or address lights its target as the walk lands on the last level.
+      case "read":
+      case "write":
+      case "addr":
+        return { name: op.name, at: landing(op) };
+      // A binding highlights its storage from the start.
+      case "bind":
+        return { name: op.target, at: 0 };
+      case "deref":
+      case "alias":
+        return { name: op.target, at: arrival(op) - 0.15 };
+      default:
+        return null;
+    }
+  }
+  const topOf = (leaf) => leaf.group ?? leaf.name;
+  const covers = (name, cell) => cell === name || cell.startsWith(name + ".");
+  const addressOfStruct = (m, op) => (op == null ? void 0 : op.kind) === "addr" && m.groups.some((group) => group.name === op.name);
+  function reachedIn(m, j, next) {
+    var _a;
+    const op = m.steps[j].op;
+    if (addressOfStruct(m, op)) return null;
+    const target = reached(op);
+    if (!target || (op == null ? void 0 : op.kind) !== "deref" && (op == null ? void 0 : op.kind) !== "alias") return target;
+    const after = ((_a = m.steps[next]) == null ? void 0 : _a.op) ?? null;
+    if (addressOfStruct(m, after)) return null;
+    const later = reached(after);
+    return later && later.name !== target.name ? null : target;
+  }
+  function continuation(m, j) {
+    var _a;
+    const op = m.steps[j].op;
+    if ((op == null ? void 0 : op.kind) !== "deref" && (op == null ? void 0 : op.kind) !== "alias") return -1;
+    const name = op.target;
+    let at = op.span[0];
+    for (let k = j + 1; k < m.steps.length && !opensStatement(m.steps, k); k++) {
+      const op2 = m.steps[k].op;
+      if (!op2 || !("span" in op2)) continue;
+      const later = (_a = reached(op2)) == null ? void 0 : _a.name;
+      const [from, to] = op2.kind === "write" ? op2.destination : op2.kind === "read" && op2.compound ? [0, op2.span[0]] : op2.span;
+      if (later && covers(name, later) && from <= at && at < to) return k;
+      if (m.steps[k].pane === m.steps[k - 1].pane) continue;
+      const [s, e] = op2.span;
+      if (at >= e) {
+        at += m.steps[k].pane.length - m.steps[k - 1].pane.length;
+      } else if (at >= s) {
+        const spelled = codeName(name);
+        const pane2 = m.steps[k].pane;
+        if (!pane2.startsWith(spelled, s) || /\w/.test(pane2[s + spelled.length] ?? "")) return -1;
+        at = s;
+      }
+    }
+    return -1;
+  }
+  function litAt(m, i) {
+    var _a;
+    const tops = activeVariables(m, i);
+    const names = [];
+    for (const j of statementSteps(m.steps, i)) {
+      const op2 = m.steps[j].op;
+      const name = (_a = m.reach[j]) == null ? void 0 : _a.name;
+      if (j > i || !name) continue;
+      const handsOn = (op2 == null ? void 0 : op2.kind) === "addr" || (op2 == null ? void 0 : op2.kind) === "read" && !op2.compound;
+      if (j === i || !handsOn) names.push(name);
+    }
+    const op = m.steps[i].op;
+    if ((op == null ? void 0 : op.kind) === "deref") names.push(op.via);
+    const shown = new Set(tops);
+    for (const leaf of m.leaves) {
+      if (!tops.has(topOf(leaf))) continue;
+      if (!leaf.group || names.some((name) => covers(name, leaf.name))) shown.add(leaf.name);
+    }
+    for (const group of m.groups) {
+      const taken = addressOfStruct(m, op) && op.name === group.name;
+      const inner = m.leaves.some((leaf) => shown.has(leaf.name) && covers(group.name, leaf.name));
+      if (group.parent && (taken || inner)) shown.add(group.name);
+    }
+    return shown;
+  }
+  function stepFocus(m, i, animate) {
+    const now = litAt(m, i);
+    const begin = /* @__PURE__ */ new Map();
+    if (!animate || i === 0) return { now, before: now, begin };
+    const before = litAt(m, i - 1);
+    const op = m.steps[i].op;
+    const target = m.reach[i] ?? reached(op);
+    if (target) {
+      let visited = null;
+      if (op && walks(op)) {
+        const levels = walkOf(op);
+        const windows = memoryWalk(levels, arrival(op));
+        visited = new Map(levels.map((level, k) => [level, windows[k][0]]));
+      }
+      for (const name of now) {
+        if (!before.has(name) && (covers(name, target.name) || covers(target.name, name))) {
+          begin.set(name, (visited == null ? void 0 : visited.get(name)) ?? target.at);
+        }
+      }
+    }
+    if (op && !opensStatement(m.steps, i)) {
+      const named = paneVariables(m, m.steps[i - 1]);
+      const still = paneVariables(m, m.steps[i]);
+      for (const name of before) {
+        const top = name.split(".")[0];
+        if (!now.has(name) && named.has(top) && !still.has(top)) begin.set(name, arrival(op));
+      }
+    }
+    return { now, before, begin };
+  }
+  class Clock {
+    constructor(hooks) {
+      __publicField(this, "index", 0);
+      __publicField(this, "elapsed", 0);
+      __publicField(this, "duration", 0);
+      __publicField(this, "rate", 1);
+      __publicField(this, "instant", false);
+      __publicField(this, "running", false);
+      __publicField(this, "continuous", false);
+      __publicField(this, "pristine", true);
+      __publicField(this, "animated", false);
+      __publicField(this, "frame", 0);
+      __publicField(this, "last", 0);
+      __publicField(this, "hooks");
+      this.hooks = hooks;
+    }
+    get finished() {
+      return this.elapsed >= this.duration;
+    }
+    settle(index) {
+      this.stop();
+      this.continuous = false;
+      this.index = Math.max(0, Math.min(this.hooks.stepCount() - 1, index));
+      this.elapsed = this.duration = 0;
+      this.animated = false;
+      this.hooks.onRender(this.index, false);
+    }
+    start(index, autoplay = false) {
+      this.stop();
+      this.pristine = false;
+      this.continuous = autoplay;
+      this.index = index;
+      this.elapsed = 0;
+      this.duration = this.instant ? autoplay ? T.instantHold : 0 : this.hooks.stepDuration(index);
+      this.animated = !this.instant;
+      this.hooks.onRender(this.index, this.animated);
+      if (this.duration > 0 || autoplay) this.resume();
+    }
+    speed(choice) {
+      var _a, _b;
+      this.instant = choice === "instant";
+      if (!this.instant) this.rate = Number(choice);
+      (_b = (_a = this.hooks).onSpeedChange) == null ? void 0 : _b.call(_a, this.instant, this.rate);
+      if (!this.instant || !this.animated) return;
+      if (this.running) {
+        this.start(this.index, this.continuous);
+      } else if (!this.finished) {
+        this.animated = false;
+        this.hooks.onRender(this.index, false);
+        this.elapsed = this.duration = 0;
+      }
+    }
+    resume() {
+      this.running = true;
+      this.last = performance.now();
+      this.hooks.onUpdate();
+      if (!this.frame) this.frame = requestAnimationFrame((now) => this.tick(now));
+    }
+    stop() {
+      this.running = false;
+      if (this.frame) cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+    pause() {
+      this.stop();
+      this.hooks.onUpdate();
+    }
+    tick(now) {
+      this.frame = 0;
+      if (!this.running) return;
+      const rate = this.animated ? this.rate : 1;
+      this.elapsed = Math.min(this.duration, this.elapsed + (now - this.last) / 1e3 * rate);
+      this.last = now;
+      if (this.animated) this.hooks.onSeek(this.elapsed);
+      if (this.elapsed < this.duration) {
+        this.frame = requestAnimationFrame((time) => this.tick(time));
+        return;
+      }
+      this.running = false;
+      if (this.continuous && this.index < this.hooks.stepCount() - 1) {
+        this.start(this.index + 1, true);
+      } else {
+        this.continuous = false;
+        this.animated = false;
+        this.hooks.onRender(this.index, false);
+        this.elapsed = this.duration;
+        this.hooks.onUpdate();
+      }
+    }
+    play() {
+      if (this.running) return this.pause();
+      const last = this.hooks.stepCount() - 1;
+      if (this.pristine || this.index === last && this.finished) {
+        this.start(0, true);
+      } else if (this.finished) {
+        this.start(this.index + 1, true);
+      } else {
+        this.continuous = true;
+        this.resume();
+      }
+    }
+    next() {
+      if (this.index < this.hooks.stepCount() - 1) this.start(this.index + 1);
+    }
+    back() {
+      this.pristine = false;
+      this.settle(this.index - 1);
+    }
+    replay() {
+      this.start(this.index);
+    }
+    reset() {
+      this.pristine = true;
+      this.settle(0);
+    }
+    end() {
+      this.pristine = false;
+      this.settle(this.hooks.stepCount() - 1);
+    }
+    jumpToStep(index) {
+      if (index >= 0) {
+        this.pristine = false;
+        this.settle(index);
+      }
+    }
+    inspect(index, seconds = null) {
+      if (seconds === null) return this.settle(index);
+      this.start(index);
+      this.stop();
+      this.continuous = false;
+      if (this.animated) this.hooks.onSeek(seconds);
+      this.elapsed = seconds;
+      this.hooks.onUpdate();
+    }
+  }
+  class Hover {
+    constructor(svg, typeBox, m, getGeometry) {
+      __publicField(this, "svg");
+      __publicField(this, "typeBox");
+      __publicField(this, "shownType", null);
+      __publicField(this, "m");
+      __publicField(this, "getGeometry");
+      this.svg = svg;
+      this.typeBox = typeBox;
+      this.m = m;
+      this.getGeometry = getGeometry;
+      svg.addEventListener("pointermove", (event) => this.handle(event));
+      svg.addEventListener("pointerdown", (event) => this.handle(event));
+      svg.addEventListener("pointerleave", () => this.handle(null));
+    }
+    clear() {
+      this.shownType = null;
+      this.typeBox.hidden = true;
+    }
+    handle(event) {
+      const g = this.getGeometry();
+      const targets = g ? g.typeTargets : [];
+      let hit = null;
+      if (event && targets.length) {
+        const matrix = this.svg.getScreenCTM();
+        if (matrix) {
+          const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+          hit = targets.find(
+            (t) => point.x >= t.x && point.x <= t.x + t.w && point.y >= t.y && point.y <= t.y + t.h
+          ) ?? null;
+        }
+      }
+      this.svg.style.cursor = hit ? "help" : "";
+      if (!hit || !g) {
+        this.typeBox.hidden = true;
+        this.shownType = null;
+        return;
+      }
+      if (this.shownType !== hit) {
+        this.shownType = hit;
+        this.typeBox.innerHTML = "<pre>" + this.m.types[hit.type].split(/(\b[A-Za-z_]\w*\b)/).map((token) => {
+          const field = g.field(token);
+          return field ? `<span style="color:${field.fieldColor}">${esc(token)}</span>` : KEYWORDS.has(token) ? `<span class="cv-type-keyword">${esc(token)}</span>` : esc(token);
+        }).join("") + "</pre>";
+        this.typeBox.hidden = false;
+        const view = this.typeBox.parentElement.getBoundingClientRect();
+        const stage = this.svg.getBoundingClientRect();
+        const scale = stage.width / g.width;
+        const box = this.typeBox;
+        const left = stage.left - view.left + (hit.x + hit.w / 2) * scale - box.offsetWidth / 2;
+        const top = stage.top - view.top + hit.y * scale - box.offsetHeight - 6;
+        box.style.left = `${Math.max(4, Math.min(view.width - box.offsetWidth - 4, left))}px`;
+        box.style.top = `${top >= 4 ? top : stage.top - view.top + (hit.y + hit.h) * scale + 6}px`;
+      }
     }
   }
   function wrapLine(source, columns) {
@@ -1405,369 +2026,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     g.typeTargets = typeTargets(m, g);
     return g;
-  }
-  function arrayType(spelling) {
-    var _a;
-    const type = spelling.replace(/\b(?:struct|class|enum) /g, "").replace(/^const /, "");
-    const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
-    if (!match) return null;
-    const element = ((_a = arrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
-    const count = Number(match[2]);
-    return { name: `std::array<${element}, ${count}>`, element, count };
-  }
-  function codeName(path) {
-    return path.replaceAll(".[", "[");
-  }
-  const CHAIN_STEP = 0.7;
-  const CHAIN_LEAD = 0.35;
-  function chainOf(name) {
-    const parts = name.split(".");
-    return parts.map((_, i) => parts.slice(0, i + 1).join("."));
-  }
-  function chainDelay(levels) {
-    return levels.length > 1 ? (levels.length - 1) * CHAIN_STEP + CHAIN_LEAD : 0;
-  }
-  function paneLevels(walk, pane2, from) {
-    if (walk.length < 2) return null;
-    const tokens = (level) => codeName(level).match(/\w+|\S/g) ?? [];
-    const spelled = tokens(walk.at(-1));
-    const ends = [];
-    let at = pane2[from] === "&" ? from + 1 : from;
-    let k = 0;
-    for (const level of walk) {
-      for (const count = tokens(level).length; k < count; k++) {
-        while (/[\s()]/.test(pane2[at] ?? "")) at++;
-        if (!pane2.startsWith(spelled[k], at)) return null;
-        at += spelled[k].length;
-      }
-      ends.push(at - from);
-    }
-    return /\w/.test(pane2[at] ?? "") ? null : ends;
-  }
-  const memoryWalk = (levels, at) => walkWindows(levels.length, at + 0.15, CHAIN_LEAD);
-  function walkWindows(count, end, offset = 0) {
-    const start = count > 1 ? offset : 0;
-    return Array.from({ length: count }, (_, k) => [
-      start + k * CHAIN_STEP,
-      k === count - 1 ? end : start + (k + 1) * CHAIN_STEP
-    ]);
-  }
-  const stores = (op) => op.kind === "write" || op.kind === "bind";
-  const walks = (op) => op.kind === "read" || op.kind === "write" || op.kind === "addr";
-  const shortWalks = /* @__PURE__ */ new WeakMap();
-  const walkOf = (op) => shortWalks.get(op) ?? chainOf(op.name);
-  const landing = (op) => memoryWalk(walkOf(op), arrival(op)).at(-1)[0];
-  const opening = /* @__PURE__ */ new WeakSet();
-  const lead = (op) => opening.has(op) ? T.operator : 0;
-  function continuesOperator(steps, i) {
-    var _a, _b;
-    const op = (_a = steps[i]) == null ? void 0 : _a.op;
-    const last = (_b = steps[i - 1]) == null ? void 0 : _b.op;
-    if ((op == null ? void 0 : op.kind) !== "convert" || !op.operator || (last == null ? void 0 : last.kind) !== "convert" || !last.operator || i < 2) return false;
-    const shift = last.operator[0] >= last.span[1] ? steps[i - 1].pane.length - steps[i - 2].pane.length : 0;
-    return op.operator[0] === last.operator[0] + shift;
-  }
-  const departure = (op) => (stores(op) ? T.writeHold : op.kind === "print" ? 0.2 : T.prepare) + (walks(op) ? chainDelay(walkOf(op)) : 0);
-  function stepWalkSeconds(steps, i) {
-    var _a;
-    const op = (_a = steps[i]) == null ? void 0 : _a.op;
-    return op && walks(op) ? chainDelay(walkOf(op)) : 0;
-  }
-  function arrival(op) {
-    if (op.kind === "deref") return T.prepare + T.follow;
-    if (op.kind === "eval" || op.kind === "alias" || op.kind === "convert") return lead(op) + T.evaluate;
-    if (op.kind === "clash") return T.clash;
-    if (op.kind === "print") return 0.9;
-    return departure(op) + T.travel;
-  }
-  function opSeconds(op) {
-    if (op.kind === "deref") return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
-    if (op.kind === "convert") return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
-    return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
-  }
-  const opensStatement = (steps, i) => i === 0 || !steps[i].op || steps[i - 1].line !== steps[i].line;
-  function statementSteps(steps, i) {
-    let start = i;
-    while (!opensStatement(steps, start)) start--;
-    let end = i;
-    while (end + 1 < steps.length && !opensStatement(steps, end + 1)) end++;
-    return Array.from({ length: end - start + 1 }, (_, k) => start + k);
-  }
-  const copies = (steps, i) => !steps[i].op;
-  const copyBegin = (_steps, i) => i > 0 ? 0.3 : T.copyBegin;
-  function animationSeconds(steps, i) {
-    const step = steps[i];
-    if (step.op) return opSeconds(step.op);
-    return copies(steps, i) ? copyBegin(steps, i) + T.copyTravel + 0.25 : 0;
-  }
-  const stepSeconds = (steps, i) => steps[i].hold + animationSeconds(steps, i);
-  function prepare(trace) {
-    if (!trace || trace.format !== 1) {
-      throw new Error("unsupported trace format " + (trace && trace.format));
-    }
-    const variables = [...trace.variables].sort((a, b) => a.address - b.address);
-    const leaves = [];
-    const groups = [];
-    const tops = [];
-    const struct = (item, name, address, variable, parent) => {
-      const group = {
-        name,
-        label: item.name,
-        type: "type" in item && item.type ? item.type : "",
-        address,
-        size: item.size,
-        color: variable.color,
-        fieldColor: parent ? item.color ?? null : null,
-        top: variable.name,
-        parent,
-        children: [],
-        fields: [],
-        rise: 0
-      };
-      groups.push(group);
-      const itemFields = "fields" in item && item.fields ? item.fields : [];
-      for (const field of itemFields) {
-        const at = address + field.offset;
-        const path = name + "." + field.name;
-        if (field.kind === "struct") {
-          const inner = struct(field, path, at, variable, name);
-          group.rise = Math.max(group.rise, inner.rise + 1);
-          group.children.push(inner);
-        } else {
-          const leaf = {
-            name: path,
-            label: field.name,
-            group: variable.name,
-            address: at,
-            size: field.size,
-            kind: field.kind,
-            color: variable.color,
-            fieldColor: field.color,
-            ...field.floating ? { floating: true } : {}
-          };
-          leaves.push(leaf);
-          group.children.push(leaf);
-        }
-      }
-      group.fields = group.children.map((child) => child.name);
-      return group;
-    };
-    for (const variable of variables) {
-      if (variable.kind === "struct") {
-        tops.push(struct(variable, variable.name, variable.address, variable, null));
-      } else {
-        const leaf = {
-          ...variable,
-          label: variable.name,
-          group: null,
-          children: void 0,
-          fields: void 0
-        };
-        leaves.push(leaf);
-        tops.push(leaf);
-      }
-    }
-    const top = variables.map((variable) => variable.name);
-    const model = {
-      trace,
-      typeColours: typeColours(trace),
-      typed: trace.steps.some((step) => step.types),
-      // Each step's own operation, which its walk is recorded by.
-      steps: trace.steps.map((step) => step.op ? { ...step, op: { ...step.op } } : step),
-      source: trace.source,
-      spans: trace.spans || [],
-      types: trace.types || {},
-      references: trace.references || [],
-      leaves,
-      groups,
-      tops,
-      top,
-      rise: Math.max(0, ...groups.map((group) => group.rise)),
-      reach: []
-    };
-    const continuations = model.steps.map((_, j) => continuation(model, j));
-    recordShortWalks(model, continuations);
-    model.steps.forEach((step, i) => {
-      var _a;
-      if (((_a = step.op) == null ? void 0 : _a.kind) === "convert" && step.op.operator && !continuesOperator(model.steps, i)) opening.add(step.op);
-    });
-    model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
-    return model;
-  }
-  function recordShortWalks(m, continuations) {
-    m.steps.forEach((step, j) => {
-      var _a, _b;
-      const op = step.op;
-      if (!op) return;
-      const next = (_a = m.steps[continuations[j]]) == null ? void 0 : _a.op;
-      if ((op.kind === "deref" || op.kind === "alias") && next && walks(next)) {
-        shortWalks.set(next, chainOf(next.name).slice(chainOf(op.target).length - 1));
-      }
-      if (op.kind === "read" && op.compound) {
-        const write = statementSteps(m.steps, j).find((k) => {
-          var _a2;
-          return k > j && ((_a2 = m.steps[k].op) == null ? void 0 : _a2.kind) === "write";
-        });
-        const written = write === void 0 ? null : m.steps[write].op;
-        if ((written == null ? void 0 : written.kind) === "write" && written.name === op.name) shortWalks.set(written, [op.name]);
-      }
-      if (op.kind === "addr" && ((_b = m.steps[j - 1]) == null ? void 0 : _b.pane[op.span[0]]) !== "&") shortWalks.set(op, [op.name]);
-    });
-  }
-  function typeColours(trace) {
-    const types = new Set(
-      [
-        "int",
-        ...trace.variables.map((variable) => variable.type),
-        ...trace.steps.flatMap((step) => (step.types ?? []).map((part) => part.type))
-      ].filter((type) => Boolean(type))
-    );
-    const colours = /* @__PURE__ */ new Map();
-    const taken = /* @__PURE__ */ new Set();
-    for (const type of types) {
-      let index = type === "int" ? 0 : [...type].reduce((hash, ch) => (hash * 31 + ch.charCodeAt(0)) % 9973, 7) % TYPE_COLOURS;
-      while (taken.has(index) && taken.size < TYPE_COLOURS) index = (index + 1) % TYPE_COLOURS;
-      taken.add(index);
-      colours.set(type, index);
-    }
-    return colours;
-  }
-  function activeVariables(m, i) {
-    const step = m.steps[i];
-    const active = paneVariables(m, step);
-    const op = step.op;
-    for (const name of [op == null ? void 0 : op.name, op == null ? void 0 : op.target, op == null ? void 0 : op.via]) {
-      if (name) active.add(name.split(".")[0]);
-    }
-    return active;
-  }
-  const PANE_NAME = new RegExp(`"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?<!\\w)(?<!(?:\\.|->|::)\\s*)[A-Za-z_]\\w*(\\s*\\{)?`, "g");
-  function paneVariables(m, step) {
-    const named = /* @__PURE__ */ new Set();
-    const refs = step.refs || {};
-    const records = new Set(m.groups.map((group) => group.type));
-    for (const [token, brace] of step.pane.matchAll(PANE_NAME)) {
-      const name = brace ? token.slice(0, -brace.length) : token;
-      if (/^["']/.test(name) || brace && records.has(name)) continue;
-      if (m.top.includes(name)) named.add(name);
-      if (Object.hasOwn(refs, name) && refs[name]) {
-        named.add(name);
-        named.add(refs[name].split(".")[0]);
-      }
-    }
-    return named;
-  }
-  function reached(op) {
-    if (!op) return null;
-    switch (op.kind) {
-      // A read, write or address lights its target as the walk lands on the last level.
-      case "read":
-      case "write":
-      case "addr":
-        return { name: op.name, at: landing(op) };
-      // A binding highlights its storage from the start.
-      case "bind":
-        return { name: op.target, at: 0 };
-      case "deref":
-      case "alias":
-        return { name: op.target, at: arrival(op) - 0.15 };
-      default:
-        return null;
-    }
-  }
-  const topOf = (leaf) => leaf.group ?? leaf.name;
-  const covers = (name, cell) => cell === name || cell.startsWith(name + ".");
-  const addressOfStruct = (m, op) => (op == null ? void 0 : op.kind) === "addr" && m.groups.some((group) => group.name === op.name);
-  function reachedIn(m, j, next) {
-    var _a;
-    const op = m.steps[j].op;
-    if (addressOfStruct(m, op)) return null;
-    const target = reached(op);
-    if (!target || (op == null ? void 0 : op.kind) !== "deref" && (op == null ? void 0 : op.kind) !== "alias") return target;
-    const after = ((_a = m.steps[next]) == null ? void 0 : _a.op) ?? null;
-    if (addressOfStruct(m, after)) return null;
-    const later = reached(after);
-    return later && later.name !== target.name ? null : target;
-  }
-  function continuation(m, j) {
-    var _a;
-    const op = m.steps[j].op;
-    if ((op == null ? void 0 : op.kind) !== "deref" && (op == null ? void 0 : op.kind) !== "alias") return -1;
-    const name = op.target;
-    let at = op.span[0];
-    for (let k = j + 1; k < m.steps.length && !opensStatement(m.steps, k); k++) {
-      const op2 = m.steps[k].op;
-      if (!op2 || !("span" in op2)) continue;
-      const later = (_a = reached(op2)) == null ? void 0 : _a.name;
-      const [from, to] = op2.kind === "write" ? op2.destination : op2.kind === "read" && op2.compound ? [0, op2.span[0]] : op2.span;
-      if (later && covers(name, later) && from <= at && at < to) return k;
-      if (m.steps[k].pane === m.steps[k - 1].pane) continue;
-      const [s, e] = op2.span;
-      if (at >= e) {
-        at += m.steps[k].pane.length - m.steps[k - 1].pane.length;
-      } else if (at >= s) {
-        const spelled = codeName(name);
-        const pane2 = m.steps[k].pane;
-        if (!pane2.startsWith(spelled, s) || /\w/.test(pane2[s + spelled.length] ?? "")) return -1;
-        at = s;
-      }
-    }
-    return -1;
-  }
-  function litAt(m, i) {
-    var _a;
-    const tops = activeVariables(m, i);
-    const names = [];
-    for (const j of statementSteps(m.steps, i)) {
-      const op2 = m.steps[j].op;
-      const name = (_a = m.reach[j]) == null ? void 0 : _a.name;
-      if (j > i || !name) continue;
-      const handsOn = (op2 == null ? void 0 : op2.kind) === "addr" || (op2 == null ? void 0 : op2.kind) === "read" && !op2.compound;
-      if (j === i || !handsOn) names.push(name);
-    }
-    const op = m.steps[i].op;
-    if ((op == null ? void 0 : op.kind) === "deref") names.push(op.via);
-    const shown = new Set(tops);
-    for (const leaf of m.leaves) {
-      if (!tops.has(topOf(leaf))) continue;
-      if (!leaf.group || names.some((name) => covers(name, leaf.name))) shown.add(leaf.name);
-    }
-    for (const group of m.groups) {
-      const taken = addressOfStruct(m, op) && op.name === group.name;
-      const inner = m.leaves.some((leaf) => shown.has(leaf.name) && covers(group.name, leaf.name));
-      if (group.parent && (taken || inner)) shown.add(group.name);
-    }
-    return shown;
-  }
-  function stepFocus(m, i, animate) {
-    const now = litAt(m, i);
-    const begin = /* @__PURE__ */ new Map();
-    if (!animate || i === 0) return { now, before: now, begin };
-    const before = litAt(m, i - 1);
-    const op = m.steps[i].op;
-    const target = m.reach[i] ?? reached(op);
-    if (target) {
-      let visited = null;
-      if (op && walks(op)) {
-        const levels = walkOf(op);
-        const windows = memoryWalk(levels, arrival(op));
-        visited = new Map(levels.map((level, k) => [level, windows[k][0]]));
-      }
-      for (const name of now) {
-        if (!before.has(name) && (covers(name, target.name) || covers(target.name, name))) {
-          begin.set(name, (visited == null ? void 0 : visited.get(name)) ?? target.at);
-        }
-      }
-    }
-    if (op && !opensStatement(m.steps, i)) {
-      const named = paneVariables(m, m.steps[i - 1]);
-      const still = paneVariables(m, m.steps[i]);
-      for (const name of before) {
-        const top = name.split(".")[0];
-        if (!now.has(name) && named.has(top) && !still.has(top)) begin.set(name, arrival(op));
-      }
-    }
-    return { now, before, begin };
   }
   function inContext(step, span) {
     return Boolean(step.expr) && (span[1] <= step.expr[0] || span[0] >= step.expr[1]);
@@ -4771,161 +5029,62 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (typeof window === "undefined") return {};
     return window.CourseVisualizationConfig ?? {};
   }
-  class Player {
-    constructor(host, trace, layoutConfig = {}) {
+  const escAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  function stageMarkup(m, S) {
+    return `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${escAttr(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines">${lineTargets(m, S)}</g></svg><div class="cv-type" aria-hidden="true" hidden></div></div>`;
+  }
+  class Stage {
+    constructor(host, root, m, S, view, layoutConfig = {}) {
       __publicField(this, "host");
+      __publicField(this, "root");
       __publicField(this, "m");
       __publicField(this, "S");
       __publicField(this, "view");
-      __publicField(this, "index");
-      __publicField(this, "elapsed");
-      __publicField(this, "duration");
-      __publicField(this, "rate");
-      /** Steps jump to their settled state instead of animating. */
-      __publicField(this, "instant");
-      /** Memory's byte order, for a view that draws bytes. */
-      __publicField(this, "littleEndian");
-      __publicField(this, "running");
-      __publicField(this, "continuous");
-      __publicField(this, "pristine");
-      __publicField(this, "animated");
-      __publicField(this, "frame");
-      __publicField(this, "last");
-      __publicField(this, "stale");
-      __publicField(this, "root");
-      __publicField(this, "controls");
       __publicField(this, "svg");
       __publicField(this, "scene");
       __publicField(this, "lines");
-      __publicField(this, "playButton");
-      __publicField(this, "scrub");
-      __publicField(this, "count");
-      __publicField(this, "status");
       __publicField(this, "typeBox");
-      __publicField(this, "stacked");
+      __publicField(this, "P");
+      __publicField(this, "g");
+      __publicField(this, "stacked", null);
       __publicField(this, "layoutConfig");
       __publicField(this, "layoutWidth");
       __publicField(this, "layoutStageHeight");
       __publicField(this, "effectiveMaxScale");
-      __publicField(this, "syncSpeedMenu", null);
-      __publicField(this, "observer", null);
-      __publicField(this, "onWindowResize", null);
-      __publicField(this, "P");
-      __publicField(this, "g");
-      __publicField(this, "shownType");
       this.host = host;
-      this.m = prepare(trace);
-      this.S = strings();
-      this.view = viewOf(this.m);
-      this.layoutConfig = { ...layoutConfig };
-      this.effectiveMaxScale = this.view.sizing.maxScale;
-      this.index = 0;
-      this.elapsed = 0;
-      this.duration = 0;
-      this.rate = 1;
-      this.instant = false;
-      this.littleEndian = true;
-      this.running = false;
-      this.continuous = false;
-      this.pristine = true;
-      this.animated = false;
-      this.frame = 0;
-      this.last = 0;
-      this.stale = false;
-      this.stacked = null;
-      this.shownType = null;
-      this.build();
-      this.theme();
-      this.settle(0);
-    }
-    build() {
-      const S = this.S;
-      const root = document.createElement("div");
-      root.className = "cv-player not-content";
-      root.tabIndex = 0;
-      root.setAttribute("role", "group");
-      root.setAttribute("aria-label", this.m.trace.title || S.stage);
-      const button = (action, label, iconName, extra = "") => `<button type="button" class="cv-button${extra}" data-action="${action}" aria-label="${esc(label)}" title="${esc(label)}">${icon(iconName)}<span class="cv-label">${esc(label)}</span></button>`;
-      const order = (side, label, title) => `<button type="button" class="cv-endian-seg" data-endian-side="${side}" aria-pressed="${side === "le" === this.littleEndian}" title="${esc(title)}">${esc(label)}</button>`;
-      const endianToggle = this.view.byteOrder ? `<div class="cv-endian" role="group" aria-label="${esc(S.byteOrder)}">` + order("le", S.littleEndianShort, S.littleEndian) + order("be", S.bigEndianShort, S.bigEndian) + "</div>" : "";
-      root.innerHTML = `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${esc(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines">${lineTargets(this.m, S)}</g></svg><div class="cv-type" aria-hidden="true" hidden></div></div><div class="cv-controls"><div class="cv-transport">` + button("play", S.play, "play", " cv-primary") + button("back", S.back, "back") + button("next", S.next, "next") + button("replay", S.replay, "replay", " cv-icon-only") + `<select class="cv-speed" aria-label="${esc(S.speed)}" title="${esc(S.speed)}">` + [0.5, 1, 1.5, 2].map((v) => `<option value="${v}"${v === 1 ? " selected" : ""}>${v}×</option>`).join("") + `<option value="instant" title="${esc(S.instant)}" aria-label="${esc(S.instant)}">⚡</option></select>` + endianToggle + button("reset", S.reset, "reset", " cv-reset") + `</div><div class="cv-progress"><input class="cv-scrub" type="range" min="0" max="${this.m.steps.length - 1}" value="0" step="1" aria-label="${esc(S.scrub)}"><span class="cv-count"></span></div></div><div class="cv-status" aria-live="polite"></div>`;
-      this.host.append(root);
       this.root = root;
-      this.controls = root.querySelector(".cv-controls");
+      this.m = m;
+      this.S = S;
+      this.view = view;
+      this.layoutConfig = { ...layoutConfig };
+      this.effectiveMaxScale = view.sizing.maxScale;
       this.svg = root.querySelector(".cv-stage");
       this.scene = root.querySelector(".cv-scene");
       this.lines = [...root.querySelectorAll(".cv-line")];
-      this.playButton = root.querySelector("[data-action=play]");
-      this.scrub = root.querySelector(".cv-scrub");
-      this.count = root.querySelector(".cv-count");
-      this.status = root.querySelector(".cv-status");
-      root.querySelector(".cv-transport").addEventListener("click", (event) => {
-        var _a, _b;
-        const target = (_a = event.target) == null ? void 0 : _a.closest("[data-action]");
-        if (target && target.dataset.action) {
-          this.invokeAction(target.dataset.action);
-        }
-        const side = (_b = event.target) == null ? void 0 : _b.closest("[data-endian-side]");
-        if (side) this.byteOrder(side.dataset.endianSide === "le");
-      });
-      const menu = root.querySelector(".cv-speed");
-      const instant = menu.querySelector("option[value=instant]");
-      const spell = () => {
-        const focused = document.activeElement === menu;
-        instant.textContent = focused && menu.value !== "instant" ? `${S.instant} ⚡` : "⚡";
-      };
-      const syncMenu = () => {
-        const choice = this.instant ? "instant" : String(this.rate);
-        if (menu.value !== choice) menu.value = choice;
-        const label = choice === "instant" ? `${S.speed}: ${S.instant}` : S.speed;
-        menu.title = label;
-        menu.setAttribute("aria-label", label);
-        spell();
-      };
-      this.syncSpeedMenu = syncMenu;
-      menu.addEventListener("focus", spell);
-      menu.addEventListener("blur", spell);
-      menu.addEventListener("change", () => {
-        this.speed(menu.value);
-      });
-      this.scrub.addEventListener("input", () => {
-        this.pristine = false;
-        this.settle(Number(this.scrub.value));
-      });
-      this.svg.addEventListener("click", (event) => {
-        var _a;
-        const line = (_a = event.target) == null ? void 0 : _a.closest("[data-line]");
-        if (line && line.dataset.line !== void 0) {
-          this.line(Number(line.dataset.line));
-        }
-      });
-      root.addEventListener("keydown", (event) => this.key(event));
       this.typeBox = root.querySelector(".cv-type");
-      this.svg.addEventListener("pointermove", (event) => this.hoverType(event));
-      this.svg.addEventListener("pointerdown", (event) => this.hoverType(event));
-      this.svg.addEventListener("pointerleave", () => this.hoverType(null));
-      this.stacked = null;
-      if (window.ResizeObserver) {
-        this.observer = new ResizeObserver(() => {
-          if (this.root.clientWidth !== this.layoutWidth || this.stageHeightBudget(this.root.clientWidth) !== this.layoutStageHeight) {
-            this.refresh();
-          }
-        });
-        this.observer.observe(root);
-      }
-      this.onWindowResize = () => {
-        if (this.root.clientWidth !== this.layoutWidth || this.stageHeightBudget(this.root.clientWidth) !== this.layoutStageHeight) {
-          this.refresh();
-        }
-      };
-      window.addEventListener("resize", this.onWindowResize);
     }
-    /** Update layout parameters at runtime and re-render. */
-    setLayout(config) {
-      this.layoutConfig = { ...this.layoutConfig, ...config };
+    readPalette() {
+      const style = getComputedStyle(this.root);
+      const read = (name) => style.getPropertyValue("--cv-" + name).trim();
+      const P = { outputLabel: this.S.output };
+      for (const name of PALETTE) {
+        const camel = name.replace(/-(\w)/g, (_, ch) => ch.toUpperCase());
+        P[camel] = read(name) || "#808080";
+      }
+      P.vars = Array.from({ length: VARIABLE_COLOURS }, (_, i) => read("var-" + i) || "#808080");
+      P.fields = Array.from({ length: FIELD_COLOURS }, (_, i) => read("field-" + i) || "#808080");
+      P.types = Array.from({ length: TYPE_COLOURS }, (_, i) => read("type-" + i) || "#808080");
+      this.P = P;
+      this.invalidateLayout();
+      return this.P;
+    }
+    invalidateLayout() {
       this.layoutWidth = void 0;
       this.layoutStageHeight = void 0;
-      this.refresh();
+    }
+    setLayout(config) {
+      this.layoutConfig = { ...this.layoutConfig, ...config };
+      this.invalidateLayout();
     }
     resolvedLayoutConfig() {
       return {
@@ -4934,7 +5093,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ...this.layoutConfig
       };
     }
-    stageHeightBudget(width) {
+    stageHeightBudget(width, controls) {
       const cfg = this.resolvedLayoutConfig();
       if (cfg.maxHeight === null || cfg.maxHeight === 0) return null;
       let maxPlayerHeight = null;
@@ -4949,120 +5108,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         maxPlayerHeight = Math.floor(vh * fraction);
       }
       if (maxPlayerHeight === null) return null;
-      const hidden = !this.controls || getComputedStyle(this.controls).display === "none";
-      const controlsH = hidden ? 0 : this.controls.offsetHeight || FALLBACK_CONTROLS_HEIGHT;
+      const hidden = !controls || getComputedStyle(controls).display === "none";
+      const controlsH = hidden ? 0 : controls.offsetHeight || FALLBACK_CONTROLS_HEIGHT;
       return Math.max(200, maxPlayerHeight - controlsH);
     }
-    /** Draw memory in the given byte order. */
-    byteOrder(littleEndian) {
-      if (littleEndian === this.littleEndian) return;
-      this.littleEndian = littleEndian;
-      for (const side of this.root.querySelectorAll("[data-endian-side]")) {
-        side.setAttribute("aria-pressed", String(side.dataset.endianSide === "le" === littleEndian));
-      }
-      this.refresh();
-    }
-    invokeAction(action) {
-      switch (action) {
-        case "play":
-          this.play();
-          break;
-        case "back":
-          this.back();
-          break;
-        case "next":
-          this.next();
-          break;
-        case "replay":
-          this.replay();
-          break;
-        case "reset":
-          this.reset();
-          break;
-        case "end":
-          this.end();
-          break;
-      }
-    }
-    key(event) {
-      const target = event.target;
-      if (!target) return;
-      const lineEl = target.closest("[data-line]");
-      if (lineEl && (event.key === "Enter" || event.key === " ")) {
-        event.preventDefault();
-        this.line(Number(lineEl.dataset.line));
-        return;
-      }
-      if (target.matches("input, select, textarea")) return;
-      const actions = {
-        ArrowLeft: "back",
-        ArrowRight: "next",
-        Home: "reset",
-        End: "end"
-      };
-      if (actions[event.key]) {
-        event.preventDefault();
-        this.invokeAction(actions[event.key]);
-      } else if (event.key === " " && !target.matches("button")) {
-        event.preventDefault();
-        this.play();
-      }
-    }
-    hoverType(event) {
-      const targets = this.g ? this.g.typeTargets : [];
-      let hit = null;
-      if (event && targets.length) {
-        const matrix = this.svg.getScreenCTM();
-        if (matrix) {
-          const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-          hit = targets.find(
-            (t) => point.x >= t.x && point.x <= t.x + t.w && point.y >= t.y && point.y <= t.y + t.h
-          ) ?? null;
-        }
-      }
-      this.svg.style.cursor = hit ? "help" : "";
-      if (!hit) {
-        this.typeBox.hidden = true;
-        this.shownType = null;
-        return;
-      }
-      if (this.shownType !== hit) {
-        this.shownType = hit;
-        this.typeBox.innerHTML = "<pre>" + this.m.types[hit.type].split(/(\b[A-Za-z_]\w*\b)/).map((token) => {
-          const field = this.g.field(token);
-          return field ? `<span style="color:${field.fieldColor}">${esc(token)}</span>` : KEYWORDS.has(token) ? `<span class="cv-type-keyword">${esc(token)}</span>` : esc(token);
-        }).join("") + "</pre>";
-        this.typeBox.hidden = false;
-        const view = this.typeBox.parentElement.getBoundingClientRect();
-        const stage = this.svg.getBoundingClientRect();
-        const scale = stage.width / this.g.width;
-        const box = this.typeBox;
-        const left = stage.left - view.left + (hit.x + hit.w / 2) * scale - box.offsetWidth / 2;
-        const top = stage.top - view.top + hit.y * scale - box.offsetHeight - 6;
-        box.style.left = `${Math.max(4, Math.min(view.width - box.offsetWidth - 4, left))}px`;
-        box.style.top = `${top >= 4 ? top : stage.top - view.top + (hit.y + hit.h) * scale + 6}px`;
-      }
-    }
-    theme() {
-      this.root.dataset.cvTheme = themeName();
-      const style = getComputedStyle(this.root);
-      const read = (name) => style.getPropertyValue("--cv-" + name).trim();
-      const P = { outputLabel: this.S.output };
-      for (const name of PALETTE) {
-        const camel = name.replace(/-(\w)/g, (_, ch) => ch.toUpperCase());
-        P[camel] = read(name) || "#808080";
-      }
-      P.vars = Array.from({ length: VARIABLE_COLOURS }, (_, i) => read("var-" + i) || "#808080");
-      P.fields = Array.from({ length: FIELD_COLOURS }, (_, i) => read("field-" + i) || "#808080");
-      P.types = Array.from({ length: TYPE_COLOURS }, (_, i) => read("type-" + i) || "#808080");
-      this.P = P;
-      this.layoutWidth = void 0;
-      this.layoutStageHeight = void 0;
-    }
-    refresh() {
-      this.theme();
-      this.render(this.animated);
-      if (this.animated) this.seek(this.elapsed);
+    needsResize(width, controls) {
+      return width !== this.layoutWidth || this.stageHeightBudget(width, controls) !== this.layoutStageHeight;
     }
     computeLayout(width, maxStageHeight) {
       var _a;
@@ -5080,8 +5131,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ...cfg.wrapFlushAbove !== void 0 ? { wrapFlushAbove: cfg.wrapFlushAbove } : {}
       };
       const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
-      const sideMaxScale = cfg.maxScale ?? this.view.sizing.maxScale;
-      const stackedMaxScale = cfg.maxScale ?? (narrowContainer ? this.view.sizing.maxScale : this.view.sizing.stackedMaxScale ?? this.view.sizing.maxScale);
+      const sideMaxScale = cfg.maxScale ?? view.sizing.maxScale;
+      const stackedMaxScale = cfg.maxScale ?? (narrowContainer ? view.sizing.maxScale : view.sizing.stackedMaxScale ?? view.sizing.maxScale);
       const buildSide = (squeeze = true) => {
         const opts = { ...commonOpts, maxScale: sideMaxScale };
         if (!squeeze) delete opts.squeezed;
@@ -5092,29 +5143,30 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const g = geometry(this.m, this.P, true, width, {
           ...commonOpts,
           maxScale: stackedMaxScale,
-          ...commonOpts.minBytePx === void 0 && this.view.sizing.minBytePx !== void 0 ? { minBytePx: this.view.sizing.minBytePx } : {}
+          ...commonOpts.minBytePx === void 0 && view.sizing.minBytePx !== void 0 ? { minBytePx: view.sizing.minBytePx } : {}
         });
         return { g, stacked: true, maxScale: stackedMaxScale };
       };
       const mode = cfg.layout ?? "auto";
       if (mode === "stacked") return buildStacked();
       if (mode === "side-by-side") return buildSide();
-      if (width > 0 && width < this.view.sizing.stackBelow) return buildStacked();
+      if (width > 0 && width < view.sizing.stackBelow) return buildStacked();
       if (!baseOpts.flush || width <= 0) return buildSide();
       const side = buildSide(false);
       const sideScale = Math.min(sideMaxScale, width / side.g.width);
       const sideCodePx = CODE_SIZE * sideScale;
       const sideBytePx = side.g.byteWidth * sideScale;
       const minCodePx = cfg.minCodePx ?? DEFAULT_MIN_CODE_PX;
-      const minBytePx = cfg.minBytePx ?? this.view.sizing.minBytePx ?? 26;
+      const minBytePx = cfg.minBytePx ?? view.sizing.minBytePx ?? 26;
       if (sideCodePx >= minCodePx && sideBytePx >= minBytePx) {
         return squeezable.squeezed ? buildSide() : side;
       }
       return buildStacked();
     }
-    render(animate) {
+    render(opts) {
+      var _a;
       const width = this.root.clientWidth;
-      const maxStageHeight = this.stageHeightBudget(width);
+      const maxStageHeight = this.stageHeightBudget(width, opts.controls);
       if (width !== this.layoutWidth || maxStageHeight !== this.layoutStageHeight) {
         const layout = this.computeLayout(width, maxStageHeight);
         this.stacked = layout.stacked;
@@ -5122,28 +5174,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         this.effectiveMaxScale = layout.maxScale;
         this.layoutWidth = width;
         this.layoutStageHeight = maxStageHeight;
-        this.shownType = null;
-        this.typeBox.hidden = true;
+        (_a = opts.onLayoutChange) == null ? void 0 : _a.call(opts);
       }
       const steps = this.m.steps;
-      const step = steps[this.index];
-      const prev = this.index ? steps[this.index - 1] : null;
+      const step = steps[opts.index];
+      const prev = opts.index ? steps[opts.index - 1] : null;
       const g = this.g;
       const c = {
         m: this.m,
         g,
         P: this.P,
         S: this.S,
-        index: this.index,
+        index: opts.index,
         step,
         prev,
-        animate,
-        op: animate ? step.op : null,
-        focus: stepFocus(this.m, this.index, animate),
-        littleEndian: this.littleEndian
+        animate: opts.animate,
+        op: opts.animate ? step.op : null,
+        focus: stepFocus(this.m, opts.index, opts.animate),
+        littleEndian: opts.littleEndian
       };
       const ctx = this.view.resolveContext ? this.view.resolveContext(c) : c;
-      this.animated = animate;
       this.svg.setAttribute("viewBox", `0 0 ${Math.ceil(g.width)} ${Math.ceil(g.height)}`);
       let maxWidth = Math.ceil(g.width * this.effectiveMaxScale);
       if (maxStageHeight !== null && g.height > 0) {
@@ -5155,7 +5205,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       placeLineTargets(g, this.lines);
       this.finishPaths();
       this.seek(0);
-      this.update(describe(ctx));
+      return { description: (this.view.describe ?? describe)(ctx) };
     }
     finishPaths() {
       for (const path of this.scene.querySelectorAll(
@@ -5201,16 +5251,113 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg.pauseAnimations();
       this.svg.setCurrentTime(seconds);
     }
-    update(description) {
-      const last = this.m.steps.length - 1;
-      this.playButton.querySelector(".cv-icon").outerHTML = icon(this.running ? "pause" : "play");
-      const label = this.running ? this.S.pause : this.S.play;
+  }
+  function transportMarkup(S, stepCount, byteOrder, littleEndian) {
+    const button = (action, label, iconName, extra = "") => `<button type="button" class="cv-button${extra}" data-action="${action}" aria-label="${esc(label)}" title="${esc(label)}">${icon(iconName)}<span class="cv-label">${esc(label)}</span></button>`;
+    const order = (side, label, title) => `<button type="button" class="cv-endian-seg" data-endian-side="${side}" aria-pressed="${side === "le" === littleEndian}" title="${esc(title)}">${esc(label)}</button>`;
+    const endianToggle = byteOrder ? `<div class="cv-endian" role="group" aria-label="${esc(S.byteOrder)}">` + order("le", S.littleEndianShort, S.littleEndian) + order("be", S.bigEndianShort, S.bigEndian) + "</div>" : "";
+    return '<div class="cv-controls"><div class="cv-transport">' + button("play", S.play, "play", " cv-primary") + button("back", S.back, "back") + button("next", S.next, "next") + button("replay", S.replay, "replay", " cv-icon-only") + `<select class="cv-speed" aria-label="${esc(S.speed)}" title="${esc(S.speed)}">` + [0.5, 1, 1.5, 2].map((v) => `<option value="${v}"${v === 1 ? " selected" : ""}>${v}×</option>`).join("") + `<option value="instant" title="${esc(S.instant)}" aria-label="${esc(S.instant)}">⚡</option></select>` + endianToggle + button("reset", S.reset, "reset", " cv-reset") + `</div><div class="cv-progress"><input class="cv-scrub" type="range" min="0" max="${stepCount - 1}" value="0" step="1" aria-label="${esc(S.scrub)}"><span class="cv-count"></span></div></div><div class="cv-status" aria-live="polite"></div>`;
+  }
+  class Transport {
+    constructor(opts) {
+      __publicField(this, "root");
+      __publicField(this, "S");
+      __publicField(this, "controls");
+      __publicField(this, "playButton");
+      __publicField(this, "scrub");
+      __publicField(this, "count");
+      __publicField(this, "status");
+      __publicField(this, "menu");
+      __publicField(this, "instantOption");
+      __publicField(this, "handlers");
+      this.root = opts.root;
+      this.S = opts.S;
+      this.handlers = opts.handlers;
+      this.controls = opts.root.querySelector(".cv-controls");
+      this.playButton = opts.root.querySelector("[data-action=play]");
+      this.scrub = opts.root.querySelector(".cv-scrub");
+      this.count = opts.root.querySelector(".cv-count");
+      this.status = opts.root.querySelector(".cv-status");
+      this.menu = opts.root.querySelector(".cv-speed");
+      this.instantOption = this.menu.querySelector("option[value=instant]");
+      opts.root.querySelector(".cv-transport").addEventListener("click", (event) => {
+        var _a, _b;
+        const target = (_a = event.target) == null ? void 0 : _a.closest("[data-action]");
+        if (target && target.dataset.action) {
+          this.handlers.onAction(target.dataset.action);
+        }
+        const side = (_b = event.target) == null ? void 0 : _b.closest("[data-endian-side]");
+        if (side) this.handlers.onByteOrder(side.dataset.endianSide === "le");
+      });
+      this.menu.addEventListener("focus", () => this.spell());
+      this.menu.addEventListener("blur", () => this.spell());
+      this.menu.addEventListener("change", () => {
+        this.handlers.onSpeed(this.menu.value);
+      });
+      this.scrub.addEventListener("input", () => {
+        this.handlers.onScrub(Number(this.scrub.value));
+      });
+      opts.svg.addEventListener("click", (event) => {
+        var _a;
+        const line = (_a = event.target) == null ? void 0 : _a.closest("[data-line]");
+        if (line && line.dataset.line !== void 0) {
+          this.handlers.onLine(Number(line.dataset.line));
+        }
+      });
+      opts.root.addEventListener("keydown", (event) => this.key(event));
+    }
+    // The menu keeps the width of `1.5×`: a word would push the controls onto two rows. So
+    // Instant is a glyph once chosen, and a word to find (and type) while the menu has focus.
+    spell() {
+      const focused = document.activeElement === this.menu;
+      this.instantOption.textContent = focused && this.menu.value !== "instant" ? `${this.S.instant} ⚡` : "⚡";
+    }
+    syncSpeed(instant, rate) {
+      const choice = instant ? "instant" : String(rate);
+      if (this.menu.value !== choice) this.menu.value = choice;
+      const label = choice === "instant" ? `${this.S.speed}: ${this.S.instant}` : this.S.speed;
+      this.menu.title = label;
+      this.menu.setAttribute("aria-label", label);
+      this.spell();
+    }
+    syncByteOrder(littleEndian) {
+      for (const side of this.root.querySelectorAll("[data-endian-side]")) {
+        side.setAttribute("aria-pressed", String(side.dataset.endianSide === "le" === littleEndian));
+      }
+    }
+    key(event) {
+      const target = event.target;
+      if (!target) return;
+      const lineEl = target.closest("[data-line]");
+      if (lineEl && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        this.handlers.onLine(Number(lineEl.dataset.line));
+        return;
+      }
+      if (target.matches("input, select, textarea")) return;
+      const actions = {
+        ArrowLeft: "back",
+        ArrowRight: "next",
+        Home: "reset",
+        End: "end"
+      };
+      if (actions[event.key]) {
+        event.preventDefault();
+        this.handlers.onAction(actions[event.key]);
+      } else if (event.key === " " && !target.matches("button")) {
+        event.preventDefault();
+        this.handlers.onAction("play");
+      }
+    }
+    update(state) {
+      this.playButton.querySelector(".cv-icon").outerHTML = icon(state.running ? "pause" : "play");
+      const label = state.running ? this.S.pause : this.S.play;
       this.playButton.querySelector(".cv-label").textContent = label;
       this.playButton.setAttribute("aria-label", label);
       this.playButton.title = label;
       for (const [action, disabled] of [
-        ["back", this.index === 0],
-        ["next", this.index === last]
+        ["back", state.index === 0],
+        ["next", state.index === state.last]
       ]) {
         const button = this.root.querySelector(`[data-action=${action}]`);
         if (disabled && document.activeElement === button) {
@@ -5218,140 +5365,266 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
         button.disabled = disabled;
       }
-      this.scrub.value = String(this.index);
-      this.count.textContent = `${this.index + 1} / ${last + 1}`;
-      if (description !== void 0 && this.status.textContent !== description) {
-        this.status.textContent = description;
+      this.scrub.value = String(state.index);
+      this.count.textContent = `${state.index + 1} / ${state.last + 1}`;
+      if (state.description !== void 0 && this.status.textContent !== state.description) {
+        this.status.textContent = state.description;
       }
     }
+  }
+  class Player {
+    constructor(host, trace, layoutConfig = {}) {
+      __publicField(this, "host");
+      __publicField(this, "m");
+      __publicField(this, "S");
+      __publicField(this, "view");
+      /** Memory's byte order, for a view that draws bytes. */
+      __publicField(this, "littleEndian", true);
+      __publicField(this, "stale", false);
+      __publicField(this, "hostShell");
+      __publicField(this, "stage");
+      __publicField(this, "transport");
+      __publicField(this, "clock");
+      __publicField(this, "hover");
+      this.host = host;
+      this.m = prepare(trace);
+      this.S = strings();
+      this.view = viewOf(this.m);
+      this.hostShell = new Host(host, {
+        className: "cv-player not-content",
+        tabIndex: 0,
+        role: "group",
+        ariaLabel: this.m.trace.title || this.S.stage
+      });
+      this.hostShell.root.innerHTML = stageMarkup(this.m, this.S) + transportMarkup(this.S, this.m.steps.length, this.view.byteOrder, this.littleEndian);
+      this.stage = new Stage(
+        this.host,
+        this.hostShell.root,
+        this.m,
+        this.S,
+        this.view,
+        layoutConfig
+      );
+      this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.g);
+      this.transport = new Transport({
+        root: this.hostShell.root,
+        svg: this.stage.svg,
+        S: this.S,
+        stepCount: this.m.steps.length,
+        byteOrder: this.view.byteOrder,
+        littleEndian: this.littleEndian,
+        handlers: {
+          onAction: (action) => this.invokeAction(action),
+          onSpeed: (choice) => this.speed(choice),
+          onScrub: (idx) => {
+            this.clock.pristine = false;
+            this.settle(idx);
+          },
+          onByteOrder: (le) => this.byteOrder(le),
+          onLine: (line) => this.line(line)
+        }
+      });
+      this.clock = new Clock({
+        stepCount: () => this.m.steps.length,
+        stepDuration: (idx) => this.view.stepSeconds ? this.view.stepSeconds(this.m, idx) : stepSeconds(this.m.steps, idx),
+        onRender: (_idx, animate) => this.render(animate),
+        onSeek: (seconds) => this.seek(seconds),
+        onUpdate: () => this.update(),
+        onSpeedChange: (instant, rate) => this.transport.syncSpeed(instant, rate)
+      });
+      this.theme();
+      this.settle(0);
+      this.hostShell.observe({
+        onResize: () => this.refresh(),
+        shouldResize: (width) => this.stage.needsResize(width, this.transport.controls),
+        listenWindowResize: true
+      });
+    }
+    get root() {
+      return this.hostShell.root;
+    }
+    get controls() {
+      return this.transport.controls;
+    }
+    get svg() {
+      return this.stage.svg;
+    }
+    get scene() {
+      return this.stage.scene;
+    }
+    get lines() {
+      return this.stage.lines;
+    }
+    get playButton() {
+      return this.transport.playButton;
+    }
+    get scrub() {
+      return this.transport.scrub;
+    }
+    get count() {
+      return this.transport.count;
+    }
+    get status() {
+      return this.transport.status;
+    }
+    get typeBox() {
+      return this.stage.typeBox;
+    }
+    get P() {
+      return this.stage.P;
+    }
+    get g() {
+      return this.stage.g;
+    }
+    get stacked() {
+      return this.stage.stacked;
+    }
+    get layoutConfig() {
+      return this.stage.layoutConfig;
+    }
+    get shownType() {
+      return this.hover.shownType;
+    }
+    get index() {
+      return this.clock.index;
+    }
+    get elapsed() {
+      return this.clock.elapsed;
+    }
+    get duration() {
+      return this.clock.duration;
+    }
+    get rate() {
+      return this.clock.rate;
+    }
+    get instant() {
+      return this.clock.instant;
+    }
+    get running() {
+      return this.clock.running;
+    }
+    get animated() {
+      return this.clock.animated;
+    }
+    get finished() {
+      return this.clock.finished;
+    }
+    invokeAction(action) {
+      switch (action) {
+        case "play":
+          this.play();
+          break;
+        case "back":
+          this.back();
+          break;
+        case "next":
+          this.next();
+          break;
+        case "replay":
+          this.replay();
+          break;
+        case "reset":
+          this.reset();
+          break;
+        case "end":
+          this.end();
+          break;
+      }
+    }
+    /** Update layout parameters at runtime and re-render. */
+    setLayout(config) {
+      this.stage.setLayout(config);
+      this.refresh();
+    }
+    /** Draw memory in the given byte order. */
+    byteOrder(littleEndian) {
+      if (littleEndian === this.littleEndian) return;
+      this.littleEndian = littleEndian;
+      this.transport.syncByteOrder(littleEndian);
+      this.refresh();
+    }
+    theme() {
+      this.hostShell.applyTheme();
+      this.stage.readPalette();
+    }
+    refresh() {
+      this.theme();
+      this.hostShell.syncWidth();
+      this.render(this.clock.animated);
+      if (this.clock.animated) this.seek(this.clock.elapsed);
+    }
+    render(animate) {
+      this.clock.animated = animate;
+      const { description } = this.stage.render({
+        index: this.clock.index,
+        animate,
+        littleEndian: this.littleEndian,
+        controls: this.transport.controls,
+        onLayoutChange: () => this.hover.clear()
+      });
+      this.update(description);
+    }
+    seek(seconds) {
+      this.stage.seek(seconds);
+    }
+    update(description) {
+      this.transport.update({
+        running: this.clock.running,
+        index: this.clock.index,
+        last: this.m.steps.length - 1,
+        description
+      });
+    }
     settle(index) {
-      this.stop();
-      this.continuous = false;
-      this.index = Math.max(0, Math.min(this.m.steps.length - 1, index));
-      this.elapsed = this.duration = 0;
-      this.render(false);
+      this.clock.settle(index);
     }
     start(index, autoplay = false) {
-      this.stop();
-      this.pristine = false;
-      this.continuous = autoplay;
-      this.index = index;
-      this.elapsed = 0;
-      this.duration = this.instant ? autoplay ? T.instantHold : 0 : this.view.stepSeconds ? this.view.stepSeconds(this.m, index) : stepSeconds(this.m.steps, index);
-      this.render(!this.instant);
-      if (this.duration > 0 || autoplay) this.resume();
+      this.clock.start(index, autoplay);
     }
     /**
      * A speed menu choice: a playback rate, or `instant`. A step under way at Instant settles: a
      * running one holds there before the next, a paused one stays paused.
      */
     speed(choice) {
-      var _a;
-      this.instant = choice === "instant";
-      if (!this.instant) this.rate = Number(choice);
-      (_a = this.syncSpeedMenu) == null ? void 0 : _a.call(this);
-      if (!this.instant || !this.animated) return;
-      if (this.running) {
-        this.start(this.index, this.continuous);
-      } else if (!this.finished) {
-        this.render(false);
-        this.elapsed = this.duration = 0;
-      }
+      this.clock.speed(choice);
     }
     resume() {
-      this.running = true;
-      this.last = performance.now();
-      this.update();
-      if (!this.frame) this.frame = requestAnimationFrame((now) => this.tick(now));
+      this.clock.resume();
     }
     stop() {
-      this.running = false;
-      if (this.frame) cancelAnimationFrame(this.frame);
-      this.frame = 0;
+      this.clock.stop();
     }
     pause() {
-      this.stop();
-      this.update();
+      this.clock.pause();
     }
     disconnect() {
-      var _a;
       this.pause();
-      (_a = this.observer) == null ? void 0 : _a.disconnect();
-      this.observer = null;
-      if (this.onWindowResize) {
-        window.removeEventListener("resize", this.onWindowResize);
-        this.onWindowResize = null;
-      }
-    }
-    tick(now) {
-      this.frame = 0;
-      if (!this.running) return;
-      const rate = this.animated ? this.rate : 1;
-      this.elapsed = Math.min(this.duration, this.elapsed + (now - this.last) / 1e3 * rate);
-      this.last = now;
-      if (this.animated) this.seek(this.elapsed);
-      if (this.elapsed < this.duration) {
-        this.frame = requestAnimationFrame((time) => this.tick(time));
-        return;
-      }
-      this.running = false;
-      if (this.continuous && this.index < this.m.steps.length - 1) {
-        this.start(this.index + 1, true);
-      } else {
-        this.continuous = false;
-        this.render(false);
-        this.elapsed = this.duration;
-        this.update();
-      }
-    }
-    get finished() {
-      return this.elapsed >= this.duration;
+      this.hostShell.disconnect();
     }
     play() {
-      if (this.running) return this.pause();
-      const last = this.m.steps.length - 1;
-      if (this.pristine || this.index === last && this.finished) {
-        this.start(0, true);
-      } else if (this.finished) {
-        this.start(this.index + 1, true);
-      } else {
-        this.continuous = true;
-        this.resume();
-      }
+      this.clock.play();
     }
     next() {
-      if (this.index < this.m.steps.length - 1) this.start(this.index + 1);
+      this.clock.next();
     }
     back() {
-      this.pristine = false;
-      this.settle(this.index - 1);
+      this.clock.back();
     }
     replay() {
-      this.start(this.index);
+      this.clock.replay();
     }
     reset() {
-      this.pristine = true;
-      this.settle(0);
+      this.clock.reset();
     }
     end() {
-      this.pristine = false;
-      this.settle(this.m.steps.length - 1);
+      this.clock.end();
     }
     line(line) {
       const index = this.m.steps.findIndex((step) => step.line === line);
-      if (index >= 0) {
-        this.pristine = false;
-        this.settle(index);
-      }
+      this.clock.jumpToStep(index);
     }
     inspect(index, seconds = null) {
-      if (seconds === null) return this.settle(index);
-      this.start(index);
-      this.stop();
-      this.continuous = false;
-      if (this.animated) this.seek(seconds);
-      this.elapsed = seconds;
-      this.update();
+      this.clock.inspect(index, seconds);
     }
     /** The extra 1× time a multi-level storage walk adds to step `index`'s animation. */
     walkSeconds(index) {
