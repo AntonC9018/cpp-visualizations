@@ -75,8 +75,11 @@ export function arrival(op: TraceOperation): number {
   return departure(op) + T.travel;
 }
 
-export const opSeconds = (op: TraceOperation): number =>
-  arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+export function opSeconds(op: TraceOperation): number {
+  if (op.kind === 'deref') return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
+  if (op.kind === 'convert') return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+  return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+}
 
 /**
  * Whether step `i` opens a statement. Each statement opens with a step that has no operation,

@@ -1400,7 +1400,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (op.kind === "print") return 0.9;
     return departure(op) + T.travel;
   }
-  const opSeconds = (op) => arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+  function opSeconds(op) {
+    if (op.kind === "deref") return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
+    if (op.kind === "convert") return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+    return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+  }
   const opensStatement = (steps, i) => i === 0 || !steps[i].op || steps[i - 1].line !== steps[i].line;
   function statementSteps(steps, i) {
     let start = i;
@@ -2952,13 +2956,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const TRAVEL = 0.55;
   const signSeconds = (copies2) => (copies2 - 1) * STAGGER + TRAVEL + 0.7;
   function bitStepSeconds(m, i) {
-    var _a;
     const { steps } = m;
     const step = steps[i];
-    if (((_a = step.op) == null ? void 0 : _a.kind) === "convert" || invertedOperand(steps[i - 1] ?? null, step) !== null) {
+    const op = step.op;
+    if (op && (op.kind === "convert" || invertedOperand(steps[i - 1] ?? null, step) !== null)) {
       const copies2 = signCopies(m, step);
-      const signDone = copies2 > 0 ? arrival(step.op) + signSeconds(copies2) : 0;
-      return step.hold + Math.max(2.1, signDone);
+      const signDone = copies2 > 0 ? arrival(op) + signSeconds(copies2) : 0;
+      return step.hold + Math.max(opSeconds(op), signDone);
     }
     return stepSeconds(steps, i);
   }
@@ -3926,18 +3930,41 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (st && (st.readResult.poisoned || st.bytes.length > 1)) return true;
     return Boolean(sim.storeAfterPoisonRead);
   }
+  const PUN_BYTE_STAGGER = 0.08;
+  const PUN_PULSE_DUR = 0.65;
+  const PUN_TRAIL_FADE = 0.25;
   function punningStepSeconds(m, index) {
+    var _a, _b, _c, _d, _e;
     const step = m.steps[index];
     const op = step.op;
-    if ((op == null ? void 0 : op.kind) === "write" && op.pun) return step.hold + 2.3;
-    if ((op == null ? void 0 : op.kind) === "read" && op.pun) return step.hold + 2.2;
-    if ((op == null ? void 0 : op.kind) === "read") {
+    if (!op) return stepSeconds(m.steps, index);
+    const at = arrival(op);
+    if (op.kind === "write" && op.pun) {
       const sim = simulatePunningTrace(m.trace, index, true);
-      if (sim.activePoisonRead) return step.hold + 2.2;
+      const n = sim.activePun ? sim.activePun.bytes.length : 1;
+      const last = at + Math.max(0, n - 1) * PUN_BYTE_STAGGER;
+      const spillFlashEnd = at + PUN_BYTE_STAGGER + 0.35 + 0.3;
+      return step.hold + Math.max(opSeconds(op), last + PUN_PULSE_DUR, last + PUN_TRAIL_FADE, spillFlashEnd);
     }
-    if ((op == null ? void 0 : op.kind) === "write") {
+    if (op.kind === "read") {
       const sim = simulatePunningTrace(m.trace, index, true);
-      if (usesByteTileStore(sim)) return step.hold + 2.1;
+      const bytes = op.pun ? (_a = sim.activePun) == null ? void 0 : _a.bytes : (_b = sim.activePoisonRead) == null ? void 0 : _b.bytes;
+      if (bytes) {
+        const dep = departure(op);
+        const n = bytes.length;
+        const readStagger = n > 1 ? Math.min(PUN_BYTE_STAGGER, 0.3 / (n - 1)) : 0;
+        const readDur = Math.max(0.45, Math.min(0.85, at - dep - readStagger * Math.max(0, n - 1)));
+        const last = dep + Math.max(0, n - 1) * readStagger + readDur;
+        return step.hold + Math.max(opSeconds(op), last + PUN_TRAIL_FADE, dep + 0.65 + 0.2);
+      }
+    }
+    if (op.kind === "write") {
+      const sim = simulatePunningTrace(m.trace, index, true);
+      if (usesByteTileStore(sim)) {
+        const n = ((_e = ((_c = sim.storeAfterPunRead) == null ? void 0 : _c.bytes) ?? ((_d = sim.storeAfterPoisonRead) == null ? void 0 : _d.bytes)) == null ? void 0 : _e.length) ?? 1;
+        const last = at + Math.max(0, n - 1) * PUN_BYTE_STAGGER;
+        return step.hold + Math.max(opSeconds(op), last + PUN_PULSE_DUR, last + PUN_TRAIL_FADE);
+      }
     }
     return stepSeconds(m.steps, index);
   }

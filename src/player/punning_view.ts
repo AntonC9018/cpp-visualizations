@@ -27,7 +27,7 @@ import {
 } from './byte_memory.ts';
 import { CHAR, EASE, LABEL, T } from './constants.ts';
 import { type PointerLink, links } from './geometry.ts';
-import { type PreparedModel, arrival, copies, departure, stepSeconds } from './model.ts';
+import { type PreparedModel, arrival, copies, departure, opSeconds, stepSeconds } from './model.ts';
 import { type SceneContext, code, dim, output, pane, tether, transfers } from './scene.ts';
 import { fade, hide, rect, round, show, text } from './svg.ts';
 import type { TraceView } from './views.ts';
@@ -182,18 +182,41 @@ function usesByteTileStore(sim: PunningSimState): boolean {
   return Boolean(sim.storeAfterPoisonRead);
 }
 
+const PUN_BYTE_STAGGER = 0.08;
+const PUN_PULSE_DUR = 0.65;
+const PUN_TRAIL_FADE = 0.25;
+
 function punningStepSeconds(m: PreparedModel, index: number): number {
   const step = m.steps[index];
   const op = step.op;
-  if (op?.kind === 'write' && op.pun) return step.hold + 2.3;
-  if (op?.kind === 'read' && op.pun) return step.hold + 2.2;
-  if (op?.kind === 'read') {
+  if (!op) return stepSeconds(m.steps, index);
+  const at = arrival(op);
+  if (op.kind === 'write' && op.pun) {
     const sim = simulatePunningTrace(m.trace, index, true);
-    if (sim.activePoisonRead) return step.hold + 2.2;
+    const n = sim.activePun ? sim.activePun.bytes.length : 1;
+    const last = at + Math.max(0, n - 1) * PUN_BYTE_STAGGER;
+    const spillFlashEnd = at + PUN_BYTE_STAGGER + 0.35 + 0.3;
+    return step.hold + Math.max(opSeconds(op), last + PUN_PULSE_DUR, last + PUN_TRAIL_FADE, spillFlashEnd);
   }
-  if (op?.kind === 'write') {
+  if (op.kind === 'read') {
     const sim = simulatePunningTrace(m.trace, index, true);
-    if (usesByteTileStore(sim)) return step.hold + 2.1;
+    const bytes = op.pun ? sim.activePun?.bytes : sim.activePoisonRead?.bytes;
+    if (bytes) {
+      const dep = departure(op);
+      const n = bytes.length;
+      const readStagger = n > 1 ? Math.min(PUN_BYTE_STAGGER, 0.3 / (n - 1)) : 0;
+      const readDur = Math.max(0.45, Math.min(0.85, at - dep - readStagger * Math.max(0, n - 1)));
+      const last = dep + Math.max(0, n - 1) * readStagger + readDur;
+      return step.hold + Math.max(opSeconds(op), last + PUN_TRAIL_FADE, dep + 0.65 + 0.2);
+    }
+  }
+  if (op.kind === 'write') {
+    const sim = simulatePunningTrace(m.trace, index, true);
+    if (usesByteTileStore(sim)) {
+      const n = (sim.storeAfterPunRead?.bytes ?? sim.storeAfterPoisonRead?.bytes)?.length ?? 1;
+      const last = at + Math.max(0, n - 1) * PUN_BYTE_STAGGER;
+      return step.hold + Math.max(opSeconds(op), last + PUN_PULSE_DUR, last + PUN_TRAIL_FADE);
+    }
   }
   return stepSeconds(m.steps, index);
 }
