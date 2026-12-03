@@ -9,7 +9,7 @@ import {
 } from '../src/core/punning.ts';
 import { FormatError, type ExecutionTrace, validate } from '../src/core/trace_format.ts';
 import { trace as traceSource } from '../src/node/tracing.ts';
-import { colorPoisonHexInSvg } from '../src/player/byte_memory.ts';
+import { colorPoisonHexInSvg } from '../src/player/parts/byte_memory.ts';
 
 test('punning write into alignment padding updates target and keeps neighbor intact', () => {
   const trace = traceSource(

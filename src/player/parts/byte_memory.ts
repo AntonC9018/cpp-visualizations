@@ -4,12 +4,12 @@
 // address ruler, hatched `??` alignment padding, variable cells with centered value headers above
 // hex byte cells, per-byte pulse animation, LSB→MSB byte-order arrows, optional corruption/poison
 // hazard styling, and transient full-height read/write highlights.
-import { type ByteValue, hexByte, paddingRuns } from '../core/bytes.ts';
-import { CHAR, LABEL, type Palette } from './constants.ts';
-import type { FlushRow, Geometry, PlacedLeaf } from './geometry.ts';
-import { arrival } from './model.ts';
-import { type SceneContext, dim, typeColour, typeLabel } from './scene.ts';
-import { esc, fade, hide, pulse, rect, round, show, text } from './svg.ts';
+import { type ByteValue, hexByte, paddingRuns } from '../../core/bytes.ts';
+import { CHAR, LABEL, type Palette } from '../constants.ts';
+import type { FlushRow, Geometry, PlacedLeaf } from '../geometry.ts';
+import { arrival } from '../model.ts';
+import { type SceneContext, dim, typeColour, typeLabel } from './focus.ts';
+import { esc, fade, hide, pulse, rect, round, show, text } from '../svg.ts';
 
 export const BYTE_CELL_HEIGHT = 88;
 export const BYTE_CELL_MAX_HEIGHT = 108;

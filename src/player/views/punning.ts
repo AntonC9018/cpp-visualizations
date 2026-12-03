@@ -1,6 +1,6 @@
 // The pointer-punning view (`punning` traces): byte-accurate memory strip with HUD scope reticle,
 // out-of-bounds UB caliper and hazard hatch, bidirectional byte-tile flights, and live LE/BE switch.
-import { hexByte } from '../core/bytes.ts';
+import { hexByte } from '../../core/bytes.ts';
 import {
   type ActivePunPointer,
   type PaneReadReplacement,
@@ -8,8 +8,8 @@ import {
   punningMinEndAddress,
   punningUbRanges,
   simulatePunningTrace,
-} from '../core/punning.ts';
-import type { Span, TraceStep, TypedPart } from '../core/trace_format.ts';
+} from '../../core/punning.ts';
+import type { Span, TraceStep, TypedPart } from '../../core/trace_format.ts';
 import {
   BYTE_CELL_HEIGHT,
   BYTE_CELL_MAX_HEIGHT,
@@ -24,13 +24,19 @@ import {
   scaledAt,
   transientReadHighlight,
   transientWriteHighlight,
-} from './byte_memory.ts';
-import { CHAR, EASE, LABEL, T } from './constants.ts';
-import { type PointerLink, links } from './geometry.ts';
-import { type PreparedModel, arrival, copies, departure, opSeconds, stepSeconds } from './model.ts';
-import { type SceneContext, code, dim, output, pane, tether, transfers } from './scene.ts';
-import { fade, hide, rect, round, show, text } from './svg.ts';
-import type { TraceView } from './views.ts';
+} from '../parts/byte_memory.ts';
+import { flight as emitFlight } from '../anim/flight.ts';
+import { STANDARD, animateTransform } from '../anim/track.ts';
+import { CHAR, LABEL } from '../constants.ts';
+import { type PreparedModel, arrival, copies, departure, opSeconds, stepSeconds } from '../model.ts';
+import { code, tether } from '../parts/code_panel.ts';
+import { transfers } from '../parts/flights.ts';
+import type { SceneContext } from '../parts/focus.ts';
+import { routedArrows } from '../parts/links.ts';
+import { output } from '../parts/output.ts';
+import { pane } from '../parts/pane.ts';
+import { fade, hide, rect, round, show, text } from '../svg.ts';
+import type { TraceView } from './index.ts';
 
 function pill(
   cx: number,
@@ -335,8 +341,14 @@ function punReticle(
       wrapped =
         `<g opacity="0">${fade(0, 1, 0.14, lockBegin)}` +
         `<g transform="translate(${round(cx)} ${round(cy)})"><g>` +
-        `<animateTransform attributeName="transform" type="scale" values="1.28;0.96;1" keyTimes="0;0.74;1" ` +
-        `calcMode="spline" keySplines="0.2 0 0.2 1;0.4 0 0.2 1" begin="${round(lockBegin)}s" dur="0.46s" fill="freeze"/>` +
+        animateTransform({
+          type: 'scale',
+          values: [1.28, 0.96, 1],
+          times: [0, 0.74, 1],
+          ease: [[0.2, 0, 0.2, 1], STANDARD],
+          begin: lockBegin,
+          dur: 0.46,
+        }) +
         `<g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
     } else if (isDeref) {
       wrapped = scaledAt(cx, cy, inner, at - 0.18);
@@ -347,7 +359,7 @@ function punReticle(
 }
 
 // ============================================================================================
-// CLEAN OVERHEAD POINTER ARCS (ALL LIFTED CLEAR OF THE PER-BYTE ADDRESS RULER)
+// CLEAN OVERHEAD POINTER ARCS (DELEGATED TO SHARED parts/links.ts)
 // ============================================================================================
 
 function punningArrows(
@@ -356,151 +368,23 @@ function punningArrows(
   posOf: (addr: number) => { x: number; y: number },
   byteW: number
 ): string {
-  const { g, P, step, prev, op, animate } = c;
+  const { op } = c;
   const punNames = new Set(sim.punPointers.map(p => p.ptrName));
-  const at = op ? arrival(op) : 0;
-
-  const assignCrossTracks = (list: PointerLink[]): Map<PointerLink, number> => {
-    const cross = list
-      .filter(l => Math.abs(l.from.y - posOf(l.to.address).y) >= 1)
-      .sort((a, b) => a.from.address - b.from.address || a.to.address - b.to.address);
-    const tracks = new Map<PointerLink, number>();
-    cross.forEach((l, i) => tracks.set(l, i));
-    return tracks;
-  };
-
-  const arcGeom = (
-    l: PointerLink,
-    isPun: boolean,
-    crossTrack: number
-  ): { d: string; hx: number; hy: number } => {
-    const toPos = posOf(l.to.address);
-    const ex = isPun ? toPos.x + byteW * 0.5 : l.head[0];
-    const ey = toPos.y - 26;
-    if (Math.abs(l.from.y - toPos.y) < 1) {
-      const sx = l.from.x + l.from.w / 2;
-      const sy = l.from.y - 2;
-      const apex = toPos.y - 92 - l.level * 36;
-      return {
-        d: `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(apex)}, ${round(ex)} ${round(apex)}, ${round(ex)} ${round(ey - 8)}`,
-        hx: ex,
-        hy: ey,
-      };
-    }
-    // Cross-row pointer: each cross-row link gets its own left-margin track and overhead lane,
-    // clearing any source-row siblings by exiting upward into the inter-row channel first.
-    const gx = Math.max(10, g.memX - 24 - crossTrack * 14);
-    const topY = toPos.y - 54 - crossTrack * 18;
-    const hasLeftSibling = l.from.x > g.memX + 1;
-    if (!hasLeftSibling && l.from.y > toPos.y) {
-      const sx = l.from.x;
-      const sy = l.from.y + l.from.h * 0.5;
-      const r = Math.min(18, Math.max(6, sx - gx), Math.max(6, (sy - topY) / 2));
-      const er = Math.min(16, Math.max(6, (ex - gx) / 2));
-      return {
-        d:
-          `M ${round(sx)} ${round(sy)} ` +
-          `Q ${round(gx)} ${round(sy)}, ${round(gx)} ${round(sy - r)} ` +
-          `L ${round(gx)} ${round(topY + r)} ` +
-          `Q ${round(gx)} ${round(topY)}, ${round(gx + r)} ${round(topY)} ` +
-          `L ${round(ex - er)} ${round(topY)} ` +
-          `Q ${round(ex)} ${round(topY)}, ${round(ex)} ${round(ey - 8)}`,
-        hx: ex,
-        hy: ey,
-      };
-    }
-    const sx = l.from.x + l.from.w / 2;
-    const sy = l.from.y - 2;
-    const laneY = l.from.y - 34 - crossTrack * 14;
-    const dir = topY < laneY ? -1 : 1;
-    const r = Math.min(12, Math.abs(topY - laneY) / 2, Math.max(4, (sx - gx) / 2));
-    const er = Math.min(16, Math.max(6, (ex - gx) / 2));
-    return {
-      d:
-        `M ${round(sx)} ${round(sy)} ` +
-        `L ${round(sx)} ${round(laneY + 8)} ` +
-        `Q ${round(sx)} ${round(laneY)}, ${round(sx - 8)} ${round(laneY)} ` +
-        `L ${round(gx + r)} ${round(laneY)} ` +
-        `Q ${round(gx)} ${round(laneY)}, ${round(gx)} ${round(laneY + dir * r)} ` +
-        `L ${round(gx)} ${round(topY - dir * r)} ` +
-        `Q ${round(gx)} ${round(topY)}, ${round(gx + r)} ${round(topY)} ` +
-        `L ${round(ex - er)} ${round(topY)} ` +
-        `Q ${round(ex)} ${round(topY)}, ${round(ex)} ${round(ey - 8)}`,
-      hx: ex,
-      hy: ey,
-    };
-  };
-
-  const arcFor = (
-    l: PointerLink,
-    isPun: boolean,
-    crossTrack: number,
-    opts: { grow?: number | null; fadeOut?: number | null; keepBright?: boolean } = {}
-  ): string => {
-    const col = l.from.color;
-    const { d, hx, hy } = arcGeom(l, isPun, crossTrack);
-    const grow = opts.grow != null ? ` data-grow="${round(opts.grow)}"` : '';
-    const head = `<path d="M -10 -6 L 0 0 L -10 6 Z" fill="${col}" transform="translate(${round(hx)} ${round(hy)}) rotate(90)"/>`;
-    const body =
-      '<g>' +
-      (opts.fadeOut != null ? fade(1, 0, 0.3, opts.fadeOut) : '') +
-      `<path d="${d}" fill="none" stroke="${P.bg}" stroke-width="9"${grow}/>` +
-      `<path d="${d}" fill="none" stroke="${col}" stroke-width="2.6"${grow}/>` +
-      (opts.grow != null ? `<g opacity="0">${fade(0, 1, 0.15, opts.grow + 0.47)}${head}</g>` : head) +
-      '</g>';
-    return opts.keepBright ? body : dim(c, l.from.name, body);
-  };
-
   const activeArcPtrs = new Set<string>();
   if (sim.activePun) activeArcPtrs.add(sim.activePun.pun.via);
   if (sim.storeAfterPunRead) activeArcPtrs.add(sim.storeAfterPunRead.pun.via);
   if (op?.kind === 'write' && punNames.has(op.name)) activeArcPtrs.add(op.name);
   if (op?.kind === 'deref' && punNames.has(op.via)) activeArcPtrs.add(op.via);
-
-  const now = links(g, step);
-  const nowTracks = assignCrossTracks(now);
-  const writesPtr =
-    animate && op?.kind === 'write' && g.cellsOf(op.name).some(l => l.kind === 'ptr');
-  if (writesPtr && prev) {
-    const prevPunNames = new Set(
-      simulatePunningTrace(c.m.trace, Math.max(0, c.index - 1), c.littleEndian).punPointers.map(p => p.ptrName)
-    );
-    const changed = new Set(g.cellsOf(op.name).map(l => l.name));
-    const prevLinks = links(g, prev);
-    const prevTracks = assignCrossTracks(prevLinks);
-    let out = '';
-    for (const l of prevLinks) {
-      const isOutgoing = changed.has(l.from.name);
-      const isPun = isOutgoing ? prevPunNames.has(l.from.name) : punNames.has(l.from.name);
-      out += arcFor(l, isPun, prevTracks.get(l) ?? 0, {
-        ...(isOutgoing ? { fadeOut: at } : {}),
-        keepBright: activeArcPtrs.has(l.from.name),
-      });
-    }
-    for (const l of now) {
-      if (changed.has(l.from.name)) {
-        out += arcFor(l, punNames.has(l.from.name), nowTracks.get(l) ?? 0, {
-          grow: at + 0.08,
-          keepBright: activeArcPtrs.has(l.from.name),
-        });
-      }
-    }
-    return out;
-  }
-
-  let out = now
-    .map(l => arcFor(l, punNames.has(l.from.name), nowTracks.get(l) ?? 0, { keepBright: activeArcPtrs.has(l.from.name) }))
-    .join('');
-  if (animate && op?.kind === 'deref') {
-    const l = now.find(link => link.from.name === op.via);
-    if (l) {
-      const isPun = punNames.has(l.from.name);
-      const { d } = arcGeom(l, isPun, nowTracks.get(l) ?? 0);
-      const pulsePath = `<path d="${d}" fill="none" stroke="${l.from.color}" stroke-width="7" stroke-linecap="round" data-follow="${T.prepare}"/>`;
-      out += isPun ? pulsePath : dim(c, l.from.name, pulsePath);
-    }
-  }
-  return out;
+  return routedArrows(c, {
+    posOf,
+    byteW,
+    punNames,
+    prevPunNames: () =>
+      new Set(
+        simulatePunningTrace(c.m.trace, Math.max(0, c.index - 1), c.littleEndian).punPointers.map(p => p.ptrName)
+      ),
+    activeArcPtrs,
+  });
 }
 
 // ============================================================================================
@@ -845,61 +729,84 @@ function punningScene(c: SceneContext): string {
         rect(tx, stripY, tileW, tileH, fill, stroke, 5, 2) +
         text(tx + tileW / 2, stripY + 20, label, 15.5, stroke, 'middle');
 
-      if (animate && stripSource.mode === 'read') {
-        const sp = posOf(addr);
-        const sx = sp.x + byteW / 2;
-        const sy = sp.y + byteRowOffset;
-        const ex = tx + tileW / 2;
-        const ey = stripY + tileH / 2;
+      const tileFlight = (
+        sx: number,
+        sy: number,
+        ex: number,
+        ey: number,
+        begin: number,
+        dur: number,
+        end: number,
+        col: string,
+        dataMemEnd: 'start' | 'end'
+      ): string => {
         const midY = (sy + ey) / 2;
         const path = `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(midY)}, ${round(ex)} ${round(midY)}, ${round(ex)} ${round(ey)}`;
+        return emitFlight({
+          path,
+          begin,
+          dur,
+          end,
+          fadeIn: 0.1,
+          hideAt: end + 0.05,
+          dataMemEnd,
+          token: rect(-20, -14, 40, 28, P.panel, col, 6, 2) + text(0, 6, label, 15, col, 'middle'),
+          trail: { color: col, width: 2.4, opacity: 0.5, fadeIn: 0.2, fadeOut: 0.25, fadeOutAt: end },
+        });
+      };
+
+      if (animate && stripSource.mode === 'read') {
+        const sp = posOf(addr);
         const begin = dep + k * readStagger;
         const end = begin + readDur;
         const flyCol = isOobSlot || bval === '?' ? P.error : P.read;
         wb += `<g opacity="0">${show(end)}${tileMarkup}</g>`;
-        flight +=
-          `<g opacity="0">${fade(0, 0.5, 0.2, begin)}${fade(0.5, 0, 0.25, end)}<path data-mem-end="start" d="${path}" fill="none" stroke="${flyCol}" stroke-width="2.4"/></g>` +
-          `<g opacity="0">${fade(0, 1, 0.1, begin)}${hide(end + 0.05)}` +
-          rect(-20, -14, 40, 28, P.panel, flyCol, 6, 2) +
-          text(0, 6, label, 15, flyCol, 'middle') +
-          `<animateMotion data-mem-end="start" begin="${round(begin)}s" dur="${round(readDur)}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+        flight += tileFlight(
+          sp.x + byteW / 2,
+          sp.y + byteRowOffset,
+          tx + tileW / 2,
+          stripY + tileH / 2,
+          begin,
+          readDur,
+          end,
+          flyCol,
+          'start'
+        );
       } else {
         wb += tileMarkup;
         if (animate && stripSource.mode === 'write') {
           const ep = posOf(addr);
-          const sx = tx + tileW / 2;
-          const sy = stripY;
-          const ex = ep.x + byteW / 2;
-          const ey = ep.y + byteRowOffset;
-          const midY = (sy + ey) / 2;
-          const path = `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(midY)}, ${round(ex)} ${round(midY)}, ${round(ex)} ${round(ey)}`;
           const dur = 0.85;
           const end = at + k * 0.08;
           const begin = Math.max(0.2, end - dur);
           const flyCol = isOobSlot ? P.error : P.write;
-          flight +=
-            `<g opacity="0">${fade(0, 0.5, 0.2, begin)}${fade(0.5, 0, 0.25, end)}<path data-mem-end="end" d="${path}" fill="none" stroke="${flyCol}" stroke-width="2.4"/></g>` +
-            `<g opacity="0">${fade(0, 1, 0.1, begin)}${hide(end + 0.05)}` +
-            rect(-20, -14, 40, 28, P.panel, flyCol, 6, 2) +
-            text(0, 6, label, 15, flyCol, 'middle') +
-            `<animateMotion data-mem-end="end" begin="${round(begin)}s" dur="${dur}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+          flight += tileFlight(
+            tx + tileW / 2,
+            stripY,
+            ep.x + byteW / 2,
+            ep.y + byteRowOffset,
+            begin,
+            dur,
+            end,
+            flyCol,
+            'end'
+          );
         } else if (animate && stripSource.mode === 'store' && stripSource.destVar) {
           const ep = posOf(stripSource.destVar.address + k);
-          const sx = tx + tileW / 2;
-          const sy = stripY;
-          const ex = ep.x + byteW / 2;
-          const ey = ep.y + byteRowOffset;
-          const midY = (sy + ey) / 2;
-          const path = `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(midY)}, ${round(ex)} ${round(midY)}, ${round(ex)} ${round(ey)}`;
           const dur = 0.85;
           const end = at + k * 0.08;
           const begin = Math.max(0.2, end - dur);
-          flight +=
-            `<g opacity="0">${fade(0, 0.5, 0.2, begin)}${fade(0.5, 0, 0.25, end)}<path data-mem-end="end" d="${path}" fill="none" stroke="${stroke}" stroke-width="2.4"/></g>` +
-            `<g opacity="0">${fade(0, 1, 0.1, begin)}${hide(end + 0.05)}` +
-            rect(-20, -14, 40, 28, P.panel, stroke, 6, 2) +
-            text(0, 6, label, 15, stroke, 'middle') +
-            `<animateMotion data-mem-end="end" begin="${round(begin)}s" dur="${dur}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+          flight += tileFlight(
+            tx + tileW / 2,
+            stripY,
+            ep.x + byteW / 2,
+            ep.y + byteRowOffset,
+            begin,
+            dur,
+            end,
+            stroke,
+            'end'
+          );
         }
       }
     }
@@ -957,10 +864,12 @@ export const PUNNING_VIEW: TraceView = {
       minEndAddress: punningMinEndAddress(m.trace),
     };
   },
-  stackBelow: 600,
-  maxScale: 0.72,
-  stackedMaxScale: 0.62,
-  minBytePx: 26,
+  sizing: {
+    stackBelow: 600,
+    maxScale: 0.72,
+    stackedMaxScale: 0.62,
+    minBytePx: 26,
+  },
   byteOrder: true,
   resolveContext(c) {
     const sim = simulatePunningTrace(c.m.trace, c.index, c.littleEndian);

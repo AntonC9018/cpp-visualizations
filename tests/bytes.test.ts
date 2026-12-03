@@ -11,7 +11,7 @@ import {
   toBytesMSB,
 } from '../src/core/bytes.ts';
 import type { ExecutionTrace } from '../src/core/trace_format.ts';
-import { BYTE_CELL_HEIGHT, BYTE_CELL_MAX_HEIGHT, byteCellMetrics } from '../src/player/byte_memory.ts';
+import { BYTE_CELL_HEIGHT, BYTE_CELL_MAX_HEIGHT, byteCellMetrics } from '../src/player/parts/byte_memory.ts';
 import type { Palette } from '../src/player/constants.ts';
 import { geometry } from '../src/player/geometry.ts';
 import { prepare } from '../src/player/model.ts';

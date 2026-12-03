@@ -5,9 +5,9 @@
 // byte. The pane adds a workbench under the expression: the value's bits above their hex, most
 // significant bit left. Narrowing strikes out the dropped bytes; widening a signed value carries
 // its sign bit along arcs into the new bytes, and widening an unsigned one fades in zeros.
-import { type ByteValue, encodeBytes, hexByte, toBytesMSB } from '../core/bytes.ts';
-import { type ExecutionTrace, convertOperand } from '../core/trace_format.ts';
-import { type Integer, integerLiteral, integerSpelled } from '../core/integers.ts';
+import { type ByteValue, encodeBytes, hexByte, toBytesMSB } from '../../core/bytes.ts';
+import { type ExecutionTrace, convertOperand } from '../../core/trace_format.ts';
+import { type Integer, integerLiteral, integerSpelled } from '../../core/integers.ts';
 import {
   BYTE_CELL_HEIGHT,
   BYTE_CELL_MAX_HEIGHT,
@@ -16,21 +16,19 @@ import {
   hatchDefs,
   renderByteMemory,
   scaledAt,
-} from './byte_memory.ts';
-import { CHAR, EASE, T } from './constants.ts';
-import { type PreparedModel, arrival, copies, copyBegin, opSeconds, stepSeconds } from './model.ts';
-import {
-  type SceneContext,
-  arrows,
-  code,
-  output,
-  pane,
-  tether,
-  transfers,
-  typeColour,
-} from './scene.ts';
-import { fade, hide, rect, round, show, text } from './svg.ts';
-import type { TraceView } from './views.ts';
+} from '../parts/byte_memory.ts';
+import { flight } from '../anim/flight.ts';
+import { animateTransform } from '../anim/track.ts';
+import { CHAR, T } from '../constants.ts';
+import { type PreparedModel, arrival, copies, copyBegin, opSeconds, stepSeconds } from '../model.ts';
+import { code, tether } from '../parts/code_panel.ts';
+import { transfers } from '../parts/flights.ts';
+import { type SceneContext, typeColour } from '../parts/focus.ts';
+import { arrows } from '../parts/links.ts';
+import { output } from '../parts/output.ts';
+import { pane } from '../parts/pane.ts';
+import { fade, hide, rect, round, show, text } from '../svg.ts';
+import type { TraceView } from './index.ts';
 
 /** The integer type of a spelling; a valid bits trace types every part with an integer. */
 function integerOf(m: PreparedModel, spelling: string | undefined): Integer {
@@ -428,7 +426,7 @@ function workbenchInner(c: SceneContext): string {
         '</g>';
       out += animate
         ? `<g>${hide(at)}${drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g>` +
-          `<g opacity="0">${show(at)}<animateTransform attributeName="transform" type="translate" from="0 -6" to="0 0" begin="${round(at)}s" dur="0.32s" fill="freeze"/>${dropped}</g>`
+          `<g opacity="0">${show(at)}${animateTransform({ type: 'translate', from: '0 -6', to: '0 0', begin: at, dur: 0.32, ease: null })}${dropped}</g>`
         : dropped;
     });
     const cutX = slotX(keep - 1) - wb.byteGap / 2;
@@ -505,12 +503,15 @@ function workbenchInner(c: SceneContext): string {
         `M ${round(msbX)} ${round(startY)} Q ${round(ctrlX)} ${round(ctrlY)}, ${round(x)} ${round(y)}`;
       arcs += `<path d="${path(ex, ey)}" fill="none" stroke="${ext.stroke}" stroke-width="2.2" stroke-linecap="round" data-grow="${round(begin)}"/>`;
       arcs += `<g opacity="0">${show(land - 0.06)}${arrowheadAt(tipX, tipY, dx, dy, ext.stroke)}</g>`;
-      arcs +=
-        `<g opacity="0">${show(begin)}${hide(land + 0.04)}` +
-        `<circle r="10" fill="${ext.fill}" stroke="${ext.stroke}" stroke-width="1.6"/>` +
-        text(0, 5, String(act.signBit), 15, ext.stroke, 'middle') +
-        `<animateMotion begin="${round(begin)}s" dur="${TRAVEL}s" path="${path(tipX, tipY)}" keyPoints="0;1" ${EASE} fill="freeze"/>` +
-        '</g>';
+      arcs += flight({
+        path: path(tipX, tipY),
+        begin,
+        dur: TRAVEL,
+        hideAt: land + 0.04,
+        token:
+          `<circle r="10" fill="${ext.fill}" stroke="${ext.stroke}" stroke-width="1.6"/>` +
+          text(0, 5, String(act.signBit), 15, ext.stroke, 'middle'),
+      });
       out += `<g opacity="0">${show(land)}${scaledAt(tipX, yBits, copy, land)}</g>`;
     }
     if (arcs) out += `<g>${fade(1, 0, 0.32, doneAt + 0.35)}${arcs}</g>`;
@@ -554,11 +555,13 @@ export const BITS_VIEW: TraceView = {
       flush: true,
     };
   },
-  minSqueeze: 0.5,
-  stackBelow: 600,
-  maxScale: 0.78,
-  stackedMaxScale: 0.62,
-  minBytePx: 30,
+  sizing: {
+    minSqueeze: 0.5,
+    stackBelow: 600,
+    maxScale: 0.78,
+    stackedMaxScale: 0.62,
+    minBytePx: 30,
+  },
   byteOrder: true,
   scene: bitsScene,
   stepSeconds: bitStepSeconds,

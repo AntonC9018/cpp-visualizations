@@ -1,0 +1,111 @@
+// Code panel, active-line stripe, tether to the evaluation pane, and interactive line targets.
+import { CODE_CHAR, CODE_GUTTER, CODE_SIZE, type PlayerStrings } from '../constants.ts';
+import type { Geometry } from '../geometry.ts';
+import type { PreparedModel } from '../model.ts';
+import { animateAttr, animated, esc, format, rect, round, text } from '../svg.ts';
+import type { SceneContext } from './focus.ts';
+import { colored } from './pane.ts';
+
+export function code(c: SceneContext, oldLine: number | null): string {
+  const { m, g, P, step, op } = c;
+  const x = g.code.x;
+  let out = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
+  const boxes = (line: number): [number, number, number, number][] => {
+    const source = m.source[line];
+    const span = m.spans[line] || [0, source.replace(/;\s*$/, '').length];
+    const rows = g.codeRows[line];
+    const wrapped = rows.length > 1;
+    return rows.flatMap(row => {
+      const start = Math.max(span[0], row.start);
+      const end = Math.min(span[1], row.end);
+      if (start >= end) return [];
+      return [[
+        x + CODE_GUTTER + (row.indent + start - row.start) * CODE_CHAR - 3,
+        row.y - (wrapped ? 24 : 30),
+        (end - start) * CODE_CHAR + 6,
+        wrapped ? 31 : 40,
+      ]];
+    });
+  };
+  const y = g.lineY(step.line);
+  const spans = boxes(step.line);
+  const stripeColour = op?.kind === 'clash' ? P.error : op?.kind === 'write' ? P.write : P.read;
+  const continuationHeight = g.codeRows[step.line].at(-1)!.y - y;
+  let stripe = rect(x + 8, y - 32, 4, 44 + continuationHeight, stripeColour, 'none', 0);
+  let highlight = spans
+    .map(([bx, by, bw, bh]) => rect(bx, by, bw, bh, P.highlight, 'none', 6))
+    .join('');
+  if (oldLine !== null) {
+    const prev = boxes(oldLine);
+    stripe = animated(stripe, animateAttr('y', g.lineY(oldLine) - 32, y - 32));
+    if (prev.length === 1 && spans.length === 1) {
+      const [ox, oy, ow, oh] = prev[0];
+      const [nx, ny, nw, nh] = spans[0];
+      highlight = animated(
+        highlight,
+        animateAttr('x', ox, nx) +
+          animateAttr('y', oy, ny) +
+          animateAttr('width', ow, nw) +
+          animateAttr('height', oh, nh)
+      );
+    }
+  }
+  out += stripe + highlight;
+  m.source.forEach((source, i) => {
+    out += text(x + 22, g.lineY(i), i + 1, 18, P.muted);
+    const definition = /^\s*struct\b/.test(source);
+    for (const row of g.codeRows[i]) {
+      out += colored(
+        c,
+        x + CODE_GUTTER + row.indent * CODE_CHAR,
+        row.y,
+        source.slice(row.start, row.end),
+        CODE_SIZE,
+        definition,
+        /(?:\.|->)\s*$/.test(source.slice(0, row.start))
+      );
+    }
+  });
+  for (const t of g.typeTargets) {
+    if (t.underline) {
+      out +=
+        `<path d="M ${round(t.x + 1)} ${round(t.y + t.h - 1)} h ${round(t.w - 2)}" ` +
+        `stroke="${P.muted}" stroke-width="1.6" stroke-dasharray="1.5 3.5" stroke-linecap="round" opacity="0.6"/>`;
+    }
+  }
+  return out;
+}
+
+export function tether(c: SceneContext, oldLine: number | null): string {
+  const { g, P, step } = c;
+  const right = g.code.x + g.code.w;
+  const mid = g.pane.y + g.pane.h / 2;
+  const path = (line: number): string =>
+    g.stacked
+      ? `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 18)} V ${mid} H ${round(g.pane.x + g.pane.w)}`
+      : `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 28)} V ${mid} H ${round(g.pane.x)}`;
+  const d = path(step.line);
+  return animated(
+    `<path d="${d}" fill="none" stroke="${P.tether}" stroke-width="2"/>`,
+    oldLine !== null ? animateAttr('d', path(oldLine), d) : ''
+  );
+}
+
+export function lineTargets(m: PreparedModel, S: PlayerStrings): string {
+  return m.source
+    .map(
+      (source, i) =>
+        `<rect class="cv-line" data-line="${i}" tabindex="0" role="button" ` +
+        `aria-label="${esc(format(S.jump, { line: i + 1, code: source }))}" rx="6" height="48"/>`
+    )
+    .join('');
+}
+
+export function placeLineTargets(g: Geometry, targets: Element[]): void {
+  targets.forEach((target, i) => {
+    target.setAttribute('x', String(g.code.x + 12));
+    target.setAttribute('y', String(g.lineY(i) - 34));
+    target.setAttribute('width', String(round(g.code.w - 24)));
+    target.setAttribute('height', String(48 + g.codeRows[i].at(-1)!.y - g.lineY(i)));
+  });
+}
