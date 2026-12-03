@@ -1,5 +1,5 @@
-// PROTOTYPE ONLY (issue #92): interactive shell, real .cv-player chrome, and ?variant=A|B|C switcher.
-// Plan: Three radically different variants of function execution & stack frames, switchable via ?variant=.
+// PROTOTYPE ONLY (issue #92, iteration 2): interactive shell, real .cv-player chrome,
+// hover/focus tooltips for bookkeeping slivers & alignment cut-outs, and flush/original spacing toggle.
 
 import {
   FIELD_COLOURS,
@@ -16,16 +16,16 @@ import {
 import { esc } from './svg.ts';
 import { type FnScenario, SCENARIOS } from './fn_proto_scenarios.ts';
 import {
-  VARIANTS,
-  type VariantId,
-  renderVariant,
+  type CellSpacingMode,
+  type TooltipData,
+  renderUnified,
   stepDuration,
-} from './fn_proto_variants.ts';
+} from './fn_proto_renderer.ts';
 
 class ProtoPlayer {
   host: HTMLElement;
   scenario: FnScenario;
-  variant: VariantId;
+  spacing: CellSpacingMode;
   index: number;
   elapsed = 0;
   duration = 0;
@@ -38,27 +38,22 @@ class ProtoPlayer {
   last = 0;
   P!: Palette;
   root!: HTMLDivElement;
+  viewEl!: HTMLDivElement;
   svg!: SVGSVGElement;
   sceneG!: SVGGElement;
   linesG!: SVGGElement;
+  tipEl!: HTMLDivElement;
   playBtn!: HTMLButtonElement;
   scrub!: HTMLInputElement;
   countEl!: HTMLSpanElement;
   captionEl!: HTMLDivElement;
-  onIndexChange?: (idx: number) => void;
+  tooltips: Record<string, TooltipData> = {};
 
-  constructor(
-    host: HTMLElement,
-    scenario: FnScenario,
-    variant: VariantId,
-    initialIndex = 0,
-    onIndexChange?: (idx: number) => void
-  ) {
+  constructor(host: HTMLElement, scenario: FnScenario, spacing: CellSpacingMode, initialIndex = 0) {
     this.host = host;
     this.scenario = scenario;
-    this.variant = variant;
+    this.spacing = spacing;
     this.index = Math.max(0, Math.min(scenario.steps.length - 1, initialIndex));
-    this.onIndexChange = onIndexChange;
     this.build();
     this.readPalette();
     this.settle(this.index);
@@ -80,8 +75,10 @@ class ProtoPlayer {
     root.innerHTML =
       '<div class="cv-view">' +
       '<svg class="cv-stage" role="group" xmlns="http://www.w3.org/2000/svg">' +
-      '<g class="cv-scene" aria-hidden="true"></g>' +
-      '<g class="cv-lines"></g></svg></div>' +
+      '<g class="cv-scene"></g>' +
+      '<g class="cv-lines"></g></svg>' +
+      '<div class="proto-tooltip" hidden role="tooltip"></div>' +
+      '</div>' +
       '<div class="proto-caption" aria-live="polite"></div>' +
       '<div class="cv-controls"><div class="cv-transport">' +
       button('play', S.play, 'play', ' cv-primary') +
@@ -101,9 +98,11 @@ class ProtoPlayer {
 
     this.host.append(root);
     this.root = root;
+    this.viewEl = root.querySelector('.cv-view') as HTMLDivElement;
     this.svg = root.querySelector('.cv-stage') as SVGSVGElement;
     this.sceneG = root.querySelector('.cv-scene') as SVGGElement;
     this.linesG = root.querySelector('.cv-lines') as SVGGElement;
+    this.tipEl = root.querySelector('.proto-tooltip') as HTMLDivElement;
     this.playBtn = root.querySelector('[data-action=play]') as HTMLButtonElement;
     this.scrub = root.querySelector('.cv-scrub') as HTMLInputElement;
     this.countEl = root.querySelector('.cv-count') as HTMLSpanElement;
@@ -155,6 +154,27 @@ class ProtoPlayer {
       }
     });
 
+    // Hover & focus tooltip handlers for bookkeeping slivers and alignment cut-outs.
+    const showFor = (target: Element | null): void => {
+      const hit = target?.closest('[data-tip-id]') as Element | null;
+      const tipId = hit?.getAttribute('data-tip-id');
+      if (!hit || !tipId || !this.tooltips[tipId]) {
+        this.hideTooltip();
+        return;
+      }
+      this.showTooltip(this.tooltips[tipId], hit);
+    };
+    this.svg.addEventListener('pointerover', ev => showFor(ev.target as Element | null));
+    this.svg.addEventListener('pointerout', ev => {
+      const related = ev.relatedTarget as Element | null;
+      if (!related?.closest('[data-tip-id]')) this.hideTooltip();
+    });
+    this.svg.addEventListener('focusin', ev => showFor(ev.target as Element | null));
+    this.svg.addEventListener('focusout', ev => {
+      const related = ev.relatedTarget as Element | null;
+      if (!related?.closest('[data-tip-id]')) this.hideTooltip();
+    });
+
     root.addEventListener('keydown', ev => {
       const target = ev.target as Element | null;
       if (!target || target.matches('input, select, textarea')) return;
@@ -170,8 +190,42 @@ class ProtoPlayer {
       } else if (ev.key === 'Home') {
         ev.preventDefault();
         this.reset();
+      } else if (ev.key === 'Escape') {
+        this.hideTooltip();
       }
     });
+  }
+
+  showTooltip(data: TooltipData, anchor: Element): void {
+    const rows = data.entries
+      .map(
+        e =>
+          `<div class="proto-tip-row"><span class="proto-tip-range">${esc(e.range)}</span>` +
+          `<strong class="proto-tip-lbl">${esc(e.label)}</strong>` +
+          `<span class="proto-tip-det">${esc(e.detail)}</span></div>`
+      )
+      .join('');
+    const foot = data.footnote ? `<div class="proto-tip-foot">${esc(data.footnote)}</div>` : '';
+    this.tipEl.innerHTML = `<div class="proto-tip-title">${esc(data.title)}</div>${rows}${foot}`;
+    this.tipEl.hidden = false;
+
+    const viewRect = this.viewEl.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const tipW = this.tipEl.offsetWidth;
+    const tipH = this.tipEl.offsetHeight;
+
+    let left = anchorRect.left - viewRect.left + anchorRect.width / 2 - tipW / 2;
+    left = Math.max(10, Math.min(viewRect.width - tipW - 10, left));
+    let top = anchorRect.bottom - viewRect.top + 10;
+    if (top + tipH > viewRect.height - 8) {
+      top = Math.max(8, anchorRect.top - viewRect.top - tipH - 10);
+    }
+    this.tipEl.style.left = `${Math.round(left)}px`;
+    this.tipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  hideTooltip(): void {
+    this.tipEl.hidden = true;
   }
 
   readPalette(): void {
@@ -189,6 +243,12 @@ class ProtoPlayer {
     this.P = P as unknown as Palette;
   }
 
+  setSpacing(spacing: CellSpacingMode): void {
+    this.spacing = spacing;
+    this.render(this.animated);
+    if (this.animated) this.seek(this.elapsed);
+  }
+
   refreshTheme(): void {
     this.readPalette();
     this.render(this.animated);
@@ -196,13 +256,16 @@ class ProtoPlayer {
   }
 
   render(animate: boolean): void {
-    const res = renderVariant(this.variant, {
+    this.hideTooltip();
+    const res = renderUnified({
       scenario: this.scenario,
       stepIndex: this.index,
       P: this.P,
       animate,
+      spacing: this.spacing,
     });
     this.animated = animate;
+    this.tooltips = res.tooltips;
     this.svg.setAttribute('viewBox', `0 0 ${Math.ceil(res.width)} ${Math.ceil(res.height)}`);
     this.svg.style.maxWidth = `min(100%, ${Math.ceil(res.width * 0.72)}px)`;
     this.sceneG.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + res.svg;
@@ -225,7 +288,7 @@ class ProtoPlayer {
       const length = path.getTotalLength();
       const grow = path.dataset.grow !== undefined;
       const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-      const dur = grow ? 0.55 : T.follow;
+      const dur = grow ? 0.52 : T.follow;
       path.setAttribute('stroke-dasharray', `${length} ${length}`);
       path.setAttribute('stroke-dashoffset', String(length));
       const add = (attrs: Record<string, string | number>): void => {
@@ -278,7 +341,6 @@ class ProtoPlayer {
     this.scrub.value = String(this.index);
     this.countEl.textContent = `${this.index + 1} / ${last + 1}`;
     this.captionEl.textContent = this.scenario.steps[this.index].caption;
-    this.onIndexChange?.(this.index);
   }
 
   settle(idx: number): void {
@@ -351,14 +413,14 @@ class ProtoPlayer {
   }
 
   next(): void {
-    if (this.index < this.scenario.steps.length - 1) {
-      this.playStep(this.index + 1, false);
-    }
+    if (this.index < this.scenario.steps.length - 1) this.playStep(this.index + 1, false);
   }
 
   back(): void {
-    this.stop();
-    if (this.index > 0) this.settle(this.index - 1);
+    if (this.index > 0) {
+      this.stop();
+      this.settle(this.index - 1);
+    }
   }
 
   replay(): void {
@@ -371,128 +433,63 @@ class ProtoPlayer {
   }
 
   jumpToLine(line: number): void {
-    this.stop();
-    const steps = this.scenario.steps;
-    const after = steps.findIndex((s, i) => i > this.index && s.line === line);
-    const target = after >= 0 ? after : steps.findIndex(s => s.line === line);
-    if (target >= 0) this.settle(target);
-  }
-
-  destroy(): void {
-    this.stop();
-    this.root.remove();
+    const idx = this.scenario.steps.findIndex((s, i) => i > this.index && s.line === line);
+    const target = idx >= 0 ? idx : this.scenario.steps.findIndex(s => s.line === line);
+    if (target >= 0) {
+      this.stop();
+      this.settle(target);
+    }
   }
 }
 
 // ============================================================================
-// Page boot + ?variant=A|B|C floating switcher (preserves step indices!)
+// Page bootstrap + spacing & theme controls
 // ============================================================================
 
-const savedStepByScenario = new Map<string, number>();
-let activePlayers: ProtoPlayer[] = [];
-let currentVariant: VariantId = 'A';
-
-function readVariantFromUrl(): VariantId {
-  const raw = (new URLSearchParams(location.search).get('variant') || 'A').toUpperCase();
-  if (raw === 'B' || raw === 'C') return raw;
-  return 'A';
+function parseSpacing(): CellSpacingMode {
+  const raw = new URLSearchParams(location.search).get('spacing');
+  return raw === 'original' ? 'original' : 'flush';
 }
 
-function writeVariantToUrl(v: VariantId): void {
+const sectionsEl = document.getElementById('sections')!;
+const spacingBtn = document.getElementById('spacing') as HTMLButtonElement;
+const themeBtn = document.getElementById('theme') as HTMLButtonElement;
+
+let spacingMode: CellSpacingMode = parseSpacing();
+const players: ProtoPlayer[] = [];
+
+for (const sc of SCENARIOS) {
+  const sec = document.createElement('section');
+  sec.className = 'scenario';
+  const h2 = document.createElement('h2');
+  h2.textContent = sc.title;
+  const note = document.createElement('p');
+  note.className = 'note';
+  note.textContent = sc.note;
+  const box = document.createElement('div');
+  box.className = 'course-visualization';
+  sec.append(h2, note, box);
+  sectionsEl.append(sec);
+  players.push(new ProtoPlayer(box, sc, spacingMode, 0));
+}
+
+function syncSpacingBtn(): void {
+  spacingBtn.textContent =
+    spacingMode === 'flush' ? 'cells: flush (inset)' : 'cells: original GAP (10.5)';
+}
+syncSpacingBtn();
+
+spacingBtn.addEventListener('click', () => {
+  spacingMode = spacingMode === 'flush' ? 'original' : 'flush';
   const url = new URL(location.href);
-  url.searchParams.set('variant', v);
-  history.replaceState(null, '', url.toString());
-}
+  url.searchParams.set('spacing', spacingMode);
+  history.replaceState(null, '', url);
+  syncSpacingBtn();
+  for (const p of players) p.setSpacing(spacingMode);
+});
 
-function mountVariant(v: VariantId, updateUrl = true): void {
-  currentVariant = v;
-  if (updateUrl) writeVariantToUrl(v);
-
-  for (const p of activePlayers) p.destroy();
-  activePlayers = [];
-
-  const meta = VARIANTS.find(m => m.id === v) ?? VARIANTS[0];
-  const labelEl = document.getElementById('label');
-  if (labelEl) labelEl.textContent = meta.shortLabel;
-
-  const aboutEl = document.getElementById('about');
-  if (aboutEl) {
-    aboutEl.innerHTML =
-      `<p><strong>Variant ${esc(meta.id)} — ${esc(meta.name)}</strong>: ${esc(meta.summary)}</p>` +
-      '<ul>' +
-      meta.decisions.map(d => `<li>${esc(d)}</li>`).join('') +
-      '</ul>';
-  }
-
-  const sections = document.getElementById('sections');
-  if (!sections) return;
-  sections.innerHTML = '';
-
-  for (const sc of SCENARIOS) {
-    const sec = document.createElement('section');
-    sec.className = 'scenario';
-    sec.innerHTML = `<h2>${esc(sc.title)}</h2><p class="note">${esc(sc.note)}</p><div class="course-visualization"></div>`;
-    sections.append(sec);
-    const host = sec.querySelector('.course-visualization') as HTMLElement;
-    const savedIdx = savedStepByScenario.get(sc.id) ?? 0;
-    const player = new ProtoPlayer(host, sc, v, savedIdx, idx => {
-      savedStepByScenario.set(sc.id, idx);
-    });
-    activePlayers.push(player);
-  }
-}
-
-function cycleVariant(delta: number): void {
-  const ids = VARIANTS.map(v => v.id);
-  const idx = ids.indexOf(currentVariant);
-  const next = ids[(idx + delta + ids.length) % ids.length];
-  mountVariant(next);
-}
-
-function boot(): void {
-  const initial = readVariantFromUrl();
-  mountVariant(initial, false);
-
-  document.getElementById('prev')?.addEventListener('click', () => cycleVariant(-1));
-  document.getElementById('next')?.addEventListener('click', () => cycleVariant(1));
-  document.getElementById('theme')?.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = next;
-    for (const p of activePlayers) p.refreshTheme();
-  });
-
-  window.addEventListener('keydown', ev => {
-    const target = ev.target as Element | null;
-    if (target?.matches('input, select, textarea, [contenteditable]')) return;
-    if (ev.key === '[') {
-      ev.preventDefault();
-      cycleVariant(-1);
-      return;
-    }
-    if (ev.key === ']') {
-      ev.preventDefault();
-      cycleVariant(1);
-      return;
-    }
-    // Don't steal ArrowLeft / ArrowRight when a player itself has focus!
-    if (target?.closest('.cv-player')) return;
-    if (ev.key === 'ArrowLeft') {
-      ev.preventDefault();
-      cycleVariant(-1);
-    } else if (ev.key === 'ArrowRight') {
-      ev.preventDefault();
-      cycleVariant(1);
-    } else if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-      const upper = ev.key.toUpperCase();
-      if (upper === 'A' || upper === 'B' || upper === 'C') {
-        mountVariant(upper as VariantId);
-      }
-    }
-  });
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot);
-} else {
-  boot();
-}
+themeBtn.addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  for (const p of players) p.refreshTheme();
+});
