@@ -24,66 +24,41 @@
   }
   .proto-tip-target { cursor: help; outline: none; }
   .proto-tip-target:hover .proto-sliver-box,
-  .proto-tip-target:focus-visible .proto-sliver-box,
-  .proto-tip-target:hover .proto-cutout-box,
-  .proto-tip-target:focus-visible .proto-cutout-box {
+  .proto-tip-target:focus-visible .proto-sliver-box {
     stroke: var(--cv-read);
-    stroke-width: 2.2;
+    stroke-width: 1.8;
   }
   .proto-tooltip {
     position: absolute;
     z-index: 10;
     pointer-events: none;
-    max-width: 340px;
-    padding: 0.55rem 0.75rem;
+    padding: 0.4rem 0.65rem;
     border: 1px solid var(--cv-border);
-    border-radius: 8px;
+    border-radius: 5px;
     background: var(--cv-panel);
     color: var(--cv-fg);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
-    font: 0.8rem/1.45 system-ui, -apple-system, sans-serif;
-  }
-  .proto-tooltip[hidden] { display: none; }
-  .proto-tip-title {
-    font-weight: 700;
-    margin-bottom: 0.35rem;
-    color: var(--cv-read);
-    font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace;
-    font-size: 0.78rem;
-  }
-  .proto-tip-row {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.1rem 0.55rem;
-    margin-top: 0.3rem;
-    padding-top: 0.3rem;
-    border-top: 1px solid var(--cv-border);
-  }
-  .proto-tip-range {
-    font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace;
-    font-size: 0.74rem;
-    color: var(--cv-muted);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+    font: 0.78rem/1.5 'DejaVu Sans Mono', Menlo, Consolas, monospace;
     white-space: nowrap;
   }
-  .proto-tip-lbl { font-size: 0.79rem; color: var(--cv-fg); }
-  .proto-tip-det { grid-column: 1 / -1; color: var(--cv-subtle); font-size: 0.76rem; }
-  .proto-tip-foot {
-    margin-top: 0.4rem;
-    padding-top: 0.35rem;
-    border-top: 1px solid var(--cv-border);
-    color: var(--cv-muted);
-    font-size: 0.73rem;
-    font-style: italic;
+  .proto-tooltip[hidden] { display: none; }
+  .proto-tip-line {
+    display: flex;
+    gap: 0.9rem;
+    align-items: baseline;
   }
+  .proto-tip-line + .proto-tip-line { margin-top: 0.15rem; }
+  .proto-tip-range { color: var(--cv-muted); }
+  .proto-tip-lbl { color: var(--cv-fg); }
   #bar {
     position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20;
-    display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px;
     background: #fff200; color: #111; box-shadow: 0 6px 24px rgba(0, 0, 0, .45);
-    font: 600 13.5px system-ui, sans-serif; white-space: nowrap; max-width: calc(100vw - 16px);
+    font: 600 13px system-ui, sans-serif; white-space: nowrap; max-width: calc(100vw - 16px);
   }
   #bar button {
     font: inherit; color: #fff200; background: #111; border: 0;
-    border-radius: 999px; padding: 4px 12px; cursor: pointer;
+    border-radius: 999px; padding: 4px 10px; cursor: pointer;
   }
   #bar button:hover { opacity: .88; }
 </style>
@@ -92,16 +67,18 @@
 <main>
   <h1>PROTOTYPE · Function execution &amp; stack frames (#92)</h1>
   <p class="note">
-    Unified candidate (iteration 2): pre-dimmed memory cells, flush regular variables with inset inner borders
-    (broken by struct frames &amp; marked alignment cut-outs), hoverable 16 B call-bookkeeping slivers between frames,
-    frames without <code>()</code>, single-motion pane→parameter argument flights, animated shrinking striped
-    caller panes tethered to paused lines, hollow <code>int&amp;</code> pills with tangent-aligned arrowheads,
-    plus struct passing and stack reuse / garbage reads.
+    Iteration 3: uncalled frames never appear early; 2-step allocation (params first, then locals enlarge the frame);
+    animated jump arc + function-name highlight in code; tidy stacked frames with sharp borders
+    (cycle <code>brackets</code> / <code>spine</code> / <code>header</code>); dashed real cells with addresses for
+    <code>int&amp;</code>; original <code>scene.ts</code> struct look with atomic init &amp; pass; ghosted
+    uninitialized/reused cells with <code>⚠ UB</code> on read; and minimal hover bookkeeping notes.
   </p>
   <div id="sections"></div>
 </main>
 <nav id="bar" aria-label="Prototype controls">
-  <span>Function execution (#92)</span>
+  <span>#92</span>
+  <button id="frames" type="button"></button>
+  <button id="style" type="button"></button>
   <button id="spacing" type="button"></button>
   <button id="theme" type="button">theme</button>
 </nav>

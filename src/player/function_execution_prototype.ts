@@ -1,5 +1,5 @@
-// PROTOTYPE ONLY (issue #92, iteration 2): interactive shell, real .cv-player chrome,
-// hover/focus tooltips for bookkeeping slivers & alignment cut-outs, and flush/original spacing toggle.
+// PROTOTYPE ONLY (issue #92, iteration 3): interactive shell with stacked/horizontal frame toggle,
+// sharp frame decoration switcher (brackets / spine / header), flush/GAP toggle, and clean bookkeeping tooltips.
 
 import {
   FIELD_COLOURS,
@@ -17,15 +17,23 @@ import { esc } from './svg.ts';
 import { type FnScenario, SCENARIOS } from './fn_proto_scenarios.ts';
 import {
   type CellSpacingMode,
+  type FrameDecorationStyle,
+  type StackLayoutMode,
   type TooltipData,
   renderUnified,
   stepDuration,
 } from './fn_proto_renderer.ts';
 
+interface ProtoOptions {
+  spacing: CellSpacingMode;
+  stackLayout: StackLayoutMode;
+  frameStyle: FrameDecorationStyle;
+}
+
 class ProtoPlayer {
   host: HTMLElement;
   scenario: FnScenario;
-  spacing: CellSpacingMode;
+  opts: ProtoOptions;
   index: number;
   elapsed = 0;
   duration = 0;
@@ -49,10 +57,10 @@ class ProtoPlayer {
   captionEl!: HTMLDivElement;
   tooltips: Record<string, TooltipData> = {};
 
-  constructor(host: HTMLElement, scenario: FnScenario, spacing: CellSpacingMode, initialIndex = 0) {
+  constructor(host: HTMLElement, scenario: FnScenario, opts: ProtoOptions, initialIndex = 0) {
     this.host = host;
     this.scenario = scenario;
-    this.spacing = spacing;
+    this.opts = { ...opts };
     this.index = Math.max(0, Math.min(scenario.steps.length - 1, initialIndex));
     this.build();
     this.readPalette();
@@ -154,7 +162,6 @@ class ProtoPlayer {
       }
     });
 
-    // Hover & focus tooltip handlers for bookkeeping slivers and alignment cut-outs.
     const showFor = (target: Element | null): void => {
       const hit = target?.closest('[data-tip-id]') as Element | null;
       const tipId = hit?.getAttribute('data-tip-id');
@@ -197,16 +204,13 @@ class ProtoPlayer {
   }
 
   showTooltip(data: TooltipData, anchor: Element): void {
-    const rows = data.entries
+    this.tipEl.innerHTML = data.entries
       .map(
         e =>
-          `<div class="proto-tip-row"><span class="proto-tip-range">${esc(e.range)}</span>` +
-          `<strong class="proto-tip-lbl">${esc(e.label)}</strong>` +
-          `<span class="proto-tip-det">${esc(e.detail)}</span></div>`
+          `<div class="proto-tip-line"><span class="proto-tip-range">${esc(e.range)}</span>` +
+          `<span class="proto-tip-lbl">${esc(e.label)}</span></div>`
       )
       .join('');
-    const foot = data.footnote ? `<div class="proto-tip-foot">${esc(data.footnote)}</div>` : '';
-    this.tipEl.innerHTML = `<div class="proto-tip-title">${esc(data.title)}</div>${rows}${foot}`;
     this.tipEl.hidden = false;
 
     const viewRect = this.viewEl.getBoundingClientRect();
@@ -216,9 +220,9 @@ class ProtoPlayer {
 
     let left = anchorRect.left - viewRect.left + anchorRect.width / 2 - tipW / 2;
     left = Math.max(10, Math.min(viewRect.width - tipW - 10, left));
-    let top = anchorRect.bottom - viewRect.top + 10;
+    let top = anchorRect.bottom - viewRect.top + 8;
     if (top + tipH > viewRect.height - 8) {
-      top = Math.max(8, anchorRect.top - viewRect.top - tipH - 10);
+      top = Math.max(8, anchorRect.top - viewRect.top - tipH - 8);
     }
     this.tipEl.style.left = `${Math.round(left)}px`;
     this.tipEl.style.top = `${Math.round(top)}px`;
@@ -243,8 +247,8 @@ class ProtoPlayer {
     this.P = P as unknown as Palette;
   }
 
-  setSpacing(spacing: CellSpacingMode): void {
-    this.spacing = spacing;
+  updateOptions(opts: ProtoOptions): void {
+    this.opts = { ...opts };
     this.render(this.animated);
     if (this.animated) this.seek(this.elapsed);
   }
@@ -262,7 +266,9 @@ class ProtoPlayer {
       stepIndex: this.index,
       P: this.P,
       animate,
-      spacing: this.spacing,
+      spacing: this.opts.spacing,
+      stackLayout: this.opts.stackLayout,
+      frameStyle: this.opts.frameStyle,
     });
     this.animated = animate;
     this.tooltips = res.tooltips;
@@ -288,7 +294,7 @@ class ProtoPlayer {
       const length = path.getTotalLength();
       const grow = path.dataset.grow !== undefined;
       const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-      const dur = grow ? 0.52 : T.follow;
+      const dur = grow ? 0.48 : T.follow;
       path.setAttribute('stroke-dasharray', `${length} ${length}`);
       path.setAttribute('stroke-dashoffset', String(length));
       const add = (attrs: Record<string, string | number>): void => {
@@ -443,19 +449,29 @@ class ProtoPlayer {
 }
 
 // ============================================================================
-// Page bootstrap + spacing & theme controls
+// Page bootstrap + live switches (stack layout, sharp frame style, cell spacing, theme)
 // ============================================================================
 
-function parseSpacing(): CellSpacingMode {
-  const raw = new URLSearchParams(location.search).get('spacing');
-  return raw === 'original' ? 'original' : 'flush';
-}
+const params = new URLSearchParams(location.search);
+const opts: ProtoOptions = {
+  spacing: params.get('spacing') === 'original' ? 'original' : 'flush',
+  stackLayout: params.get('frames') === 'horizontal' ? 'horizontal' : 'stacked',
+  frameStyle:
+    params.get('style') === 'spine'
+      ? 'spine'
+      : params.get('style') === 'header'
+        ? 'header'
+        : 'brackets',
+};
+
+const FRAME_STYLES: FrameDecorationStyle[] = ['brackets', 'spine', 'header'];
 
 const sectionsEl = document.getElementById('sections')!;
+const framesBtn = document.getElementById('frames') as HTMLButtonElement;
+const styleBtn = document.getElementById('style') as HTMLButtonElement;
 const spacingBtn = document.getElementById('spacing') as HTMLButtonElement;
 const themeBtn = document.getElementById('theme') as HTMLButtonElement;
 
-let spacingMode: CellSpacingMode = parseSpacing();
 const players: ProtoPlayer[] = [];
 
 for (const sc of SCENARIOS) {
@@ -470,22 +486,40 @@ for (const sc of SCENARIOS) {
   box.className = 'course-visualization';
   sec.append(h2, note, box);
   sectionsEl.append(sec);
-  players.push(new ProtoPlayer(box, sc, spacingMode, 0));
+  players.push(new ProtoPlayer(box, sc, opts, 0));
 }
 
-function syncSpacingBtn(): void {
-  spacingBtn.textContent =
-    spacingMode === 'flush' ? 'cells: flush (inset)' : 'cells: original GAP (10.5)';
+function syncBar(): void {
+  framesBtn.textContent = `frames: ${opts.stackLayout}`;
+  styleBtn.textContent = `frame: ${opts.frameStyle}`;
+  spacingBtn.textContent = opts.spacing === 'flush' ? 'cells: flush' : 'cells: GAP';
+  const url = new URL(location.href);
+  url.searchParams.set('frames', opts.stackLayout);
+  url.searchParams.set('style', opts.frameStyle);
+  url.searchParams.set('spacing', opts.spacing);
+  history.replaceState(null, '', url);
 }
-syncSpacingBtn();
+syncBar();
+
+function applyAll(): void {
+  syncBar();
+  for (const p of players) p.updateOptions(opts);
+}
+
+framesBtn.addEventListener('click', () => {
+  opts.stackLayout = opts.stackLayout === 'stacked' ? 'horizontal' : 'stacked';
+  applyAll();
+});
+
+styleBtn.addEventListener('click', () => {
+  const next = (FRAME_STYLES.indexOf(opts.frameStyle) + 1) % FRAME_STYLES.length;
+  opts.frameStyle = FRAME_STYLES[next];
+  applyAll();
+});
 
 spacingBtn.addEventListener('click', () => {
-  spacingMode = spacingMode === 'flush' ? 'original' : 'flush';
-  const url = new URL(location.href);
-  url.searchParams.set('spacing', spacingMode);
-  history.replaceState(null, '', url);
-  syncSpacingBtn();
-  for (const p of players) p.setSpacing(spacingMode);
+  opts.spacing = opts.spacing === 'flush' ? 'original' : 'flush';
+  applyAll();
 });
 
 themeBtn.addEventListener('click', () => {

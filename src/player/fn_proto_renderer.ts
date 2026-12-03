@@ -1,10 +1,12 @@
-// PROTOTYPE ONLY (issue #92, iteration 2): unified function-execution SVG renderer.
-// - Pre-rendered dimmed memory (no slow pop-in), flush regular cells with inset borders,
-//   struct frames that break cell pairing, marked hoverable alignment cut-outs,
-//   hoverable call-bookkeeping slivers between stack frames (addresses bumped +16 B),
-//   Variant C frame boxes without (), hollow int& pills without "alias"/"ref" text +
-//   tangent-aligned arrowheads, single-motion pane->param argument flights, and
-//   animated shrinking suspended caller panes with animated striped borders & dimmed tethers.
+// PROTOTYPE ONLY (issue #92, iteration 3): refined unified function-execution renderer.
+// - Uncalled frames do not appear ahead of time; 2-step allocation (params, then locals enlarge frame).
+// - Apparent function call jump (gutter jump arc + header function-name flash + code-to-pane slide).
+// - Tidy stacked frames (vertical stack default, horizontal toggleable) & tight stacked caller panes.
+// - Sharp-bordered stack frames (rx=0) with 3 switchable decorations (brackets / spine / header).
+// - References (int&) as real 8-byte dashed cells with addresses + dashed tangent-aligned arrows.
+// - Original scene.ts struct frames & plain dashed padding gaps (no extra text), atomic struct steps.
+// - Clean uninitialized/reused memory styling (muted italic ghost values + crisp ⚠ UB on read).
+// - Minimalist bookkeeping sliver and ultra-clean 2-row hover note.
 
 import {
   CELL,
@@ -38,6 +40,7 @@ import {
   text,
 } from './svg.ts';
 import type {
+  BookkeepingEntry,
   BookkeepingSliver,
   FnScenario,
   FnStep,
@@ -48,18 +51,12 @@ import type {
 } from './fn_proto_scenarios.ts';
 
 export type CellSpacingMode = 'flush' | 'original';
-
-export interface TooltipEntry {
-  range: string;
-  label: string;
-  detail: string;
-}
+export type StackLayoutMode = 'stacked' | 'horizontal';
+export type FrameDecorationStyle = 'brackets' | 'spine' | 'header';
 
 export interface TooltipData {
   id: string;
-  title: string;
-  entries: TooltipEntry[];
-  footnote?: string;
+  entries: BookkeepingEntry[];
 }
 
 export interface RenderInput {
@@ -68,6 +65,8 @@ export interface RenderInput {
   P: Palette;
   animate: boolean;
   spacing: CellSpacingMode;
+  stackLayout: StackLayoutMode;
+  frameStyle: FrameDecorationStyle;
 }
 
 export interface RenderResult {
@@ -84,10 +83,11 @@ const FN_KEYWORDS = new Set([...KEYWORDS, 'void', 'return', 'char']);
 const PANE_SIZE = 27;
 const PANE_CHAR = PANE_SIZE * CHAR;
 const SUSP_SCALE = 0.72;
-const SUSP_H = 50;
-const SUSP_GAP = 10;
-const ACTIVE_PANE_H = 78;
-const SLIVER_W = 24;
+const SUSP_H = 44;
+const SUSP_GAP = 2; // Tidy tight stack!
+const ACTIVE_PANE_H = 74;
+const SLIVER_H = 12;
+const SLIVER_W = 14;
 const STRUCT_BREAK = FRAME.side + FRAME.stroke + 4;
 
 function slotColor(P: Palette, def: SlotDef): string {
@@ -107,28 +107,28 @@ export function stepDuration(step: FnStep): number {
   switch (op.kind) {
     case 'copy':
       return T.copyBegin + T.copyTravel + 0.15;
+    case 'alloc_params':
+      return 0.75;
     case 'read':
     case 'addr':
       return T.prepare + T.travel + T.settle;
     case 'eval':
-      return 1.1;
+      return 1.05;
     case 'write':
       return T.prepare + T.travel + T.writeHold * 0.7;
     case 'pass_arg':
-      return T.prepare + T.travel + 0.4;
+      return T.prepare + T.travel + 0.35;
     case 'enter':
-      return 0.95;
-    case 'claim_uninit':
-      return 0.85;
+      return 1.1;
     case 'alias':
     case 'deref':
       return T.prepare + T.follow + 0.5;
     case 'return_eval':
       return T.prepare + T.travel + 0.45;
     case 'return_sub':
-      return 1.5;
+      return 1.45;
     case 'teardown':
-      return 1.05;
+      return 1.0;
   }
 }
 
@@ -266,7 +266,7 @@ function flyingPill(
 }
 
 // ============================================================================
-// Tangent-aligned curved arrows (arrowheads align to the arrow curve!)
+// Tangent-aligned curved arrows (arrowheads always align to the arrow curve!)
 // ============================================================================
 
 function drawTangentArrow(
@@ -289,7 +289,6 @@ function drawTangentArrow(
     fadeOutAt?: number | null;
   } = {}
 ): string {
-  // Compute exact tangent vector at t = 1 of the cubic Bezier: (ex - c2x, ey - c2y).
   let dx = ex - c2x;
   let dy = ey - c2y;
   if (Math.hypot(dx, dy) < 1e-3) {
@@ -301,7 +300,6 @@ function drawTangentArrow(
   const uy = dy / len;
   const angle = Math.atan2(dy, dx) * (180 / Math.PI);
 
-  // Pull the line endpoint back slightly along the tangent so the stroke never pokes past the tip.
   const lx = ex - ux * 5;
   const ly = ey - uy * 5;
   const d = `M ${round(sx)} ${round(sy)} C ${round(c1x)} ${round(c1y)}, ${round(c2x)} ${round(c2y)}, ${round(lx)} ${round(ly)}`;
@@ -331,12 +329,12 @@ function drawTangentArrow(
 }
 
 // ============================================================================
-// Code Panel
+// Code Panel with Prominent Function-Call Jump Arc & Function-Name Flash
 // ============================================================================
 
 function codePanelWidth(scenario: FnScenario): number {
   const maxChars = Math.max(...scenario.source.map(s => s.length));
-  return Math.max(380, Math.ceil(CODE_GUTTER + 14 + maxChars * CODE_CHAR + 30));
+  return Math.max(390, Math.ceil(CODE_GUTTER + 22 + maxChars * CODE_CHAR + 32));
 }
 
 function renderCodePanel(
@@ -350,12 +348,14 @@ function renderCodePanel(
   w: number,
   h: number
 ): { markup: string; lineYs: number[] } {
-  const gutterExtra = 12;
+  const gutterExtra = 18;
   const topPad = 48;
   const lineYs = scenario.source.map((_, i) => y + topPad + i * LINE);
   let out = rect(x, y, w, h, P.panel, 'none', 8);
 
-  // Paused caller lines (dimmed highlight + subtle gutter marker).
+  const op = animate ? step.op : null;
+
+  // Paused caller lines (dimmed highlight + gutter marker).
   const pausedFrames = step.frames.filter(f => f.status === 'paused' && f.pausedLine !== undefined);
   for (const pf of pausedFrames) {
     const py = lineYs[pf.pausedLine!];
@@ -368,6 +368,70 @@ function renderCodePanel(
     out += rect(x + 8, py - 30, 4, 40, P.tether, 'none', 0);
   }
 
+  // Active callee function header highlight & call-jump arc!
+  const activeFrame = step.frames.find(f => f.id === step.activeFrameId);
+  const enteringNow = op?.kind === 'enter';
+
+  // Draw persistent subtle call-jump arcs for every active caller -> callee pair,
+  // and a bright animated jump arrow + function-name flash on `enter`!
+  const liveChain = step.frames.filter(f => f.status === 'paused' || f.status === 'active');
+  for (let i = 0; i < liveChain.length - 1; i++) {
+    const caller = liveChain[i];
+    const callee = liveChain[i + 1];
+    if (caller.pausedLine === undefined) continue;
+    const isLatestJump = enteringNow && op.frameId === callee.id;
+    const fromY = lineYs[caller.pausedLine] - 10;
+    const toHeaderY = lineYs[callee.headerLine] - 10;
+    const anchorX = x + 22;
+    const bulgeX = x - 14 - i * 8;
+
+    // Highlight the callee's function name on its header line (`int add(...)`)!
+    const hdrLine = scenario.source[callee.headerLine];
+    const fnIdx = hdrLine.indexOf(callee.fnName);
+    if (fnIdx >= 0) {
+      const fnX = x + CODE_GUTTER + gutterExtra + fnIdx * CODE_CHAR - 4;
+      const fnW = callee.fnName.length * CODE_CHAR + 8;
+      const fnY = lineYs[callee.headerLine] - 28;
+      if (isLatestJump) {
+        // Bright flash on the target function name when jumping!
+        out +=
+          `<g opacity="0">${fade(0, 1, 0.16, 0.08)}${fade(1, 0.38, 0.35, 0.72)}` +
+          rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 2) +
+          `</g>`;
+      } else {
+        out += `<g opacity="0.35">${rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 1.5)}</g>`;
+      }
+    }
+
+    // Highlight the caller's function call name at the call site too on enter!
+    if (isLatestJump) {
+      const callLine = scenario.source[caller.pausedLine];
+      const cIdx = callLine.indexOf(callee.fnName);
+      if (cIdx >= 0) {
+        const cx = x + CODE_GUTTER + gutterExtra + cIdx * CODE_CHAR - 4;
+        const cw = callee.fnName.length * CODE_CHAR + 8;
+        const cy = lineYs[caller.pausedLine] - 28;
+        out +=
+          `<g opacity="0">${fade(0, 1, 0.15, 0)}${fade(1, 0, 0.3, 0.6)}` +
+          rect(cx, cy, cw, 36, P.readFill, P.read, 5, 2) +
+          `</g>`;
+      }
+    }
+
+    // Curved jump arc in the left margin from caller call line -> callee header line!
+    const c1x = bulgeX;
+    const c1y = fromY;
+    const c2x = bulgeX;
+    const c2y = toHeaderY;
+    out += drawTangentArrow(anchorX, fromY, c1x, c1y, c2x, c2y, anchorX + 2, toHeaderY, P.read, P, {
+      dashed: !isLatestJump,
+      dimmed: !isLatestJump && callee.id !== step.activeFrameId,
+      strokeWidth: isLatestJump ? 2.6 : 1.8,
+      growAt: isLatestJump ? 0.04 : null,
+      followAt: isLatestJump ? 0.08 : null,
+    });
+  }
+
   // Active line stripe + highlight.
   const curY = lineYs[step.line];
   const srcLine = scenario.source[step.line];
@@ -378,16 +442,23 @@ function renderCodePanel(
   const stripeColor =
     step.op?.kind === 'write'
       ? P.write
-      : step.op?.kind === 'return_eval' || step.op?.kind === 'return_sub'
-        ? P.vars[4]
-        : step.op?.kind === 'teardown'
-          ? P.muted
-          : P.read;
+      : step.op?.kind === 'read' && step.op.ub
+        ? P.error
+        : step.op?.kind === 'return_eval' || step.op?.kind === 'return_sub'
+          ? P.vars[4]
+          : step.op?.kind === 'teardown'
+            ? P.muted
+            : P.read;
 
   const lineChanged = animate && prev !== null && prev.line !== step.line;
   let stripe = rect(x + 8, curY - 30, 4, 42, stripeColor, 'none', 0);
   let hl = rect(hlX, curY - 29, hlW, 38, P.highlight, 'none', 6);
-  if (lineChanged && prev) {
+  if (enteringNow && activeFrame) {
+    // On enter, step highlight visibly down from the function header line into the first statement!
+    const hdrY = lineYs[activeFrame.headerLine];
+    stripe = animated(stripe, animateAttr('y', hdrY - 30, curY - 30, 0.35, 0.38));
+    hl = `<g opacity="0">${fade(0, 1, 0.25, 0.45)}${hl}</g>`;
+  } else if (lineChanged && prev) {
     const oldY = lineYs[prev.line];
     const oldLine = scenario.source[prev.line];
     const oldTrim = oldLine.trimStart();
@@ -407,7 +478,7 @@ function renderCodePanel(
   // Source lines.
   scenario.source.forEach((line, i) => {
     const scope = scenario.lineScopes[i];
-    out += text(x + 22 + gutterExtra, lineYs[i], i + 1, 18, P.muted);
+    out += text(x + 28 + gutterExtra - 6, lineYs[i], i + 1, 18, P.muted);
     out += renderColoredText(
       x + CODE_GUTTER + gutterExtra,
       lineYs[i],
@@ -424,40 +495,24 @@ function renderCodePanel(
 }
 
 // ============================================================================
-// Physical Stack Layout (flush regular vars, struct breaks, cut-outs, slivers)
+// Frame & Cell Layout (supports stacked vertical AND horizontal modes)
 // ============================================================================
 
 interface PlacedCell {
-  physId: string;
-  col: number;
-  address: number;
-  size: number;
+  slotId: string;
+  def: SlotDef;
   x: number;
   y: number;
   w: number;
   h: number;
-  /** True if this slot is a hollow reference pill rather than a memory cell. */
-  isRef: boolean;
 }
 
-interface PlacedCutout {
-  id: string;
+interface PlacedGap {
   x: number;
   y: number;
   w: number;
   h: number;
-  startAddress: number;
-  size: number;
   frameId: string;
-  reason: string;
-}
-
-interface PlacedSliver {
-  sliver: BookkeepingSliver;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
 }
 
 interface PlacedStruct {
@@ -468,41 +523,216 @@ interface PlacedStruct {
   h: number;
 }
 
+interface PlacedFrameBox {
+  frame: FrameSnapshot;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  paramsW: number;
+  fullW: number;
+}
+
 function cellWidthFor(def: SlotDef): number {
-  if (def.kind === 'ref') return Math.max(102, Math.ceil(def.name.length * 20 * CHAR + 34));
   if (def.size === 1) return Math.max(58, Math.ceil(def.label.length * 20 * CHAR + 20));
-  if (def.size === 8) return Math.max(100, Math.ceil(def.label.length * 21 * CHAR + 24));
+  if (def.size === 8) return Math.max(96, Math.ceil(def.label.length * 21 * CHAR + 24));
   return Math.max(82, Math.ceil(def.label.length * 21 * CHAR + 22));
 }
 
-function isSlotTargeted(step: FnStep, slotId: string): boolean {
+function frameSlotsFor(scenario: FnScenario, frameId: string, phase: 'params' | 'full'): SlotDef[] {
+  return scenario.slotOrder
+    .map(id => scenario.slotDefs[id])
+    .filter(d => d.frameId === frameId && (phase === 'full' || d.isParam));
+}
+
+function measureFrameSlots(
+  slots: SlotDef[],
+  regularGap: number,
+  padX: number
+): {
+  relCells: Map<string, { rx: number; w: number }>;
+  relGaps: Array<{ rx: number; w: number }>;
+  width: number;
+} {
+  const relCells = new Map<string, { rx: number; w: number }>();
+  const relGaps: Array<{ rx: number; w: number }> = [];
+  let cx = padX;
+  let prevStructId: string | undefined;
+  let prevEndAddr: number | null = null;
+
+  slots.forEach((d, idx) => {
+    const sameStruct = Boolean(d.structId && d.structId === prevStructId);
+    if (idx > 0) {
+      if (sameStruct) {
+        if (prevEndAddr !== null && d.address > prevEndAddr) {
+          const padBytes = d.address - prevEndAddr;
+          const gw = Math.max(24, padBytes * 10);
+          relGaps.push({ rx: cx, w: gw });
+          cx += gw;
+        }
+      } else {
+        cx += prevStructId || d.structId ? STRUCT_BREAK : regularGap;
+      }
+    } else if (d.structId) {
+      cx += FRAME.side + 2;
+    }
+
+    const w = cellWidthFor(d);
+    relCells.set(d.id, { rx: cx, w });
+    cx += w;
+    prevStructId = d.structId;
+    prevEndAddr = d.address + d.size;
+  });
+
+  if (prevStructId) cx += FRAME.side + 2;
+  return { relCells, relGaps, width: Math.max(114, cx + padX) };
+}
+
+function isSlotTargeted(step: FnStep, slotId: string, scenario: FnScenario): boolean {
   const op = step.op;
   if (!op) return false;
-  if (op.kind === 'read' || op.kind === 'write' || op.kind === 'addr' || op.kind === 'claim_uninit') {
-    return op.slotId === slotId;
+  const def = scenario.slotDefs[slotId];
+  const matchesId = (target: string): boolean =>
+    target === slotId || Boolean(def?.structId && target === def.structId);
+  if (op.kind === 'read' || op.kind === 'write' || op.kind === 'addr') {
+    return matchesId(op.slotId);
   }
   if (op.kind === 'pass_arg') {
-    return op.arg.paramId === slotId || op.arg.targetSlotId === slotId;
+    return matchesId(op.arg.destId) || (op.arg.targetSlotId ? matchesId(op.arg.targetSlotId) : false);
   }
-  if (op.kind === 'alias') return op.refSlotId === slotId || op.targetSlotId === slotId;
-  if (op.kind === 'deref') return op.ptrSlotId === slotId || op.targetSlotId === slotId;
-  if (op.kind === 'return_eval') return op.readSlotId === slotId;
+  if (op.kind === 'alias') return matchesId(op.refSlotId) || matchesId(op.targetSlotId);
+  if (op.kind === 'deref') return matchesId(op.ptrSlotId) || matchesId(op.targetSlotId);
+  if (op.kind === 'return_eval') return op.readSlotId ? matchesId(op.readSlotId) : false;
   return false;
 }
 
-function slotHighlightColor(op: FnStepOp | null, slotId: string, P: Palette): string | null {
+function slotHighlightColor(op: FnStepOp | null, slotId: string, scenario: FnScenario, P: Palette): string | null {
   if (!op) return null;
-  if ((op.kind === 'read' || op.kind === 'addr') && op.slotId === slotId) {
-    return op.kind === 'read' && op.garbage ? P.error : P.read;
-  }
-  if (op.kind === 'write' && op.slotId === slotId) return P.write;
-  if (op.kind === 'pass_arg' && op.arg.paramId === slotId) return P.write;
-  if (op.kind === 'pass_arg' && op.arg.targetSlotId === slotId) return P.fg;
-  if (op.kind === 'deref' && op.targetSlotId === slotId) return P.fg;
-  if (op.kind === 'alias' && op.targetSlotId === slotId) return P.fg;
-  if (op.kind === 'return_eval' && op.readSlotId === slotId) return P.read;
-  if (op.kind === 'claim_uninit' && op.slotId === slotId) return P.write;
+  const def = scenario.slotDefs[slotId];
+  const matches = (target: string): boolean =>
+    target === slotId || Boolean(def?.structId && target === def.structId);
+  if (op.kind === 'read' && matches(op.slotId)) return op.ub ? P.error : P.read;
+  if (op.kind === 'addr' && matches(op.slotId)) return P.read;
+  if (op.kind === 'write' && matches(op.slotId)) return P.write;
+  if (op.kind === 'pass_arg' && matches(op.arg.destId)) return P.write;
+  if (op.kind === 'pass_arg' && op.arg.targetSlotId && matches(op.arg.targetSlotId)) return P.fg;
+  if (op.kind === 'deref' && matches(op.targetSlotId)) return P.fg;
+  if (op.kind === 'alias' && matches(op.targetSlotId)) return P.fg;
+  if (op.kind === 'return_eval' && op.readSlotId && matches(op.readSlotId)) return P.read;
   return null;
+}
+
+// ============================================================================
+// Sharp Stack Frame Decoration Renderer (rx = 0, 3 switchable styles)
+// ============================================================================
+
+function renderSharpStackFrame(
+  fb: PlacedFrameBox,
+  prevW: number | null,
+  style: FrameDecorationStyle,
+  P: Palette,
+  animate: boolean,
+  op: FnStepOp | null
+): string {
+  const { frame, x, y, w, h } = fb;
+  const active = frame.status === 'active';
+  const dead = frame.status === 'dead';
+  const stroke = active ? P.read : dead ? P.deadStroke : P.tether;
+  const dash = dead ? ' stroke-dasharray="6 4"' : '';
+  const tabLabel = frame.fnName; // No () after function name!
+  const tabW = Math.max(58, tabLabel.length * 16 * CHAR + 20);
+  const tabH = 22;
+
+  const enlarging = animate && op?.kind === 'enter' && op.frameId === frame.id && prevW !== null && prevW !== w;
+  const opening = animate && ((op?.kind === 'alloc_params' && op.frameId === frame.id) || (op?.kind === 'enter' && op.frameId === frame.id && prevW === null));
+  const tearing = animate && op?.kind === 'teardown' && op.frameId === frame.id;
+
+  const wAnim = (fromW: number, toW: number): string =>
+    enlarging ? animateAttr('width', fromW, toW, 0.45, 0.08) : '';
+  const xAnim = (fromX: number, toX: number): string =>
+    enlarging ? animateAttr('x', fromX, toX, 0.45, 0.08) : '';
+
+  const startW = enlarging && prevW !== null ? prevW : w;
+  let box = '';
+
+  if (style === 'brackets') {
+    // Style 1: Sharp thin outer border + crisp L-brackets at all 4 sharp corners + flush sharp top-left tab!
+    const fill = dead ? P.deadFill : active ? P.panel : 'none';
+    const fillOp = dead ? '0.65' : active ? '0.35' : '0';
+    box +=
+      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
+      `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 1.8 : 1.3}"${dash}>` +
+      wAnim(startW, w) +
+      `</rect>`;
+
+    // Left corner L-brackets (top-left & bottom-left)
+    const arm = 12;
+    const bw = active ? 3.2 : 2.2;
+    box +=
+      `<path d="M ${round(x)} ${round(y + arm)} V ${round(y)} H ${round(x + arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>` +
+      `<path d="M ${round(x)} ${round(y + h - arm)} V ${round(y + h)} H ${round(x + arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>`;
+    // Right corner L-brackets (move smoothly right when frame enlarges!)
+    const rightBrackets =
+      `<path d="M ${round(-arm)} 0 H 0 V ${round(arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>` +
+      `<path d="M ${round(-arm)} ${round(h)} H 0 V ${round(h - arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>`;
+    if (enlarging && prevW !== null) {
+      box +=
+        `<g transform="translate(${round(x + startW)} ${round(y)})">` +
+        `<animateTransform attributeName="transform" type="translate" from="${round(x + startW)} ${round(y)}" to="${round(x + w)} ${round(y)}" dur="0.45s" begin="0.08s" ${EASE} fill="freeze"/>` +
+        rightBrackets +
+        `</g>`;
+    } else {
+      box += `<g transform="translate(${round(x + w)} ${round(y)})">${rightBrackets}</g>`;
+    }
+
+    // Sharp top-left flush tab (`rx=0`)
+    box +=
+      `<rect x="${round(x)}" y="${round(y - tabH)}" width="${round(tabW)}" height="${tabH}" rx="0" ` +
+      `fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` +
+      text(x + tabW / 2, y - 6, tabLabel, 15, active ? P.bg : dead ? P.grey : P.muted, 'middle');
+  } else if (style === 'spine') {
+    // Style 2: Sharp frame + bold 5px left vertical spine accent + sharp top-left tab!
+    const fill = dead ? P.deadFill : active ? P.panel : 'none';
+    const fillOp = dead ? '0.65' : active ? '0.32' : '0';
+    box +=
+      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
+      `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 1.8 : 1.4}"${dash}>` +
+      wAnim(startW, w) +
+      `</rect>` +
+      `<rect x="${round(x)}" y="${round(y)}" width="5" height="${round(h)}" rx="0" fill="${stroke}"/>` +
+      `<rect x="${round(x)}" y="${round(y - tabH)}" width="${round(tabW)}" height="${tabH}" rx="0" ` +
+      `fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` +
+      text(x + tabW / 2, y - 6, tabLabel, 15, active ? P.bg : dead ? P.grey : P.muted, 'middle');
+  } else {
+    // Style 3: Sharp full-width header bar frame!
+    const fill = dead ? P.deadFill : active ? P.panel : 'none';
+    const fillOp = dead ? '0.65' : active ? '0.28' : '0';
+    const barH = 22;
+    box +=
+      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
+      `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 2 : 1.4}"${dash}>` +
+      wAnim(startW, w) +
+      `</rect>` +
+      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${barH}" rx="0" ` +
+      `fill="${active ? P.readFill : P.panel}" stroke="${stroke}" stroke-width="1.4">` +
+      wAnim(startW, w) +
+      `</rect>` +
+      `<rect x="${round(x)}" y="${round(y)}" width="4" height="${barH}" rx="0" fill="${stroke}"/>` +
+      text(x + 12, y + 16, tabLabel, 15, active ? P.read : dead ? P.grey : P.muted) +
+      // Small right-side corner tick
+      `<rect x="${round(x + startW - 6)}" y="${round(y + 8)}" width="2" height="6" fill="${stroke}" opacity="0.6">${xAnim(x + startW - 6, x + w - 6)}</rect>`;
+  }
+
+  if (opening) {
+    return `<g opacity="0">${fade(0, 1, 0.35, 0.05)}${box}</g>`;
+  }
+  if (tearing) {
+    return `<g opacity="1">${fade(1, 0.45, 0.45, 0.15)}${box}</g>`;
+  }
+  if (dead) {
+    return `<g opacity="0.48">${box}</g>`;
+  }
+  return box;
 }
 
 // ============================================================================
@@ -510,207 +740,225 @@ function slotHighlightColor(op: FnStepOp | null, slotId: string, P: Palette): st
 // ============================================================================
 
 export function renderUnified(input: RenderInput): RenderResult {
-  const { scenario, stepIndex, P, animate, spacing } = input;
+  const { scenario, stepIndex, P, animate, spacing, stackLayout, frameStyle } = input;
   const step = scenario.steps[stepIndex];
   const prev = stepIndex > 0 ? scenario.steps[stepIndex - 1] : null;
   const op = animate ? step.op : null;
   const uid = scenario.id;
 
   const tooltips: Record<string, TooltipData> = {};
+  const regularGap = spacing === 'flush' ? 0 : GAP;
+  const padX = 14;
 
-  const codeX = MARGIN;
+  const codeX = MARGIN + 22; // Room on left margin for prominent call-jump arcs!
   const codeW = codePanelWidth(scenario);
-  const tetherChannelW = 58;
+  const tetherChannelW = 54;
   const rightX = codeX + codeW + tetherChannelW;
 
+  const hasStruct = Object.keys(scenario.structs).length > 0;
   const hasArc = scenario.slotOrder.some(
     id => scenario.slotDefs[id].kind === 'ptr' || scenario.slotDefs[id].kind === 'ref'
   );
-  const hasStruct = Object.keys(scenario.structs).length > 0;
-  const frameTopY = hasArc ? 112 : 58;
-  const cellY = frameTopY + (hasStruct ? 68 : 48);
-  const frameH = CELL + (hasStruct ? 132 : 84);
+  const headerInside = frameStyle === 'header';
 
-  // Lay out physical columns, structs, alignment cut-outs, and inter-frame bookkeeping slivers.
-  const placedPhys = new Map<string, PlacedCell>();
+  // Compute max depths and frame dimensions across ALL steps so stage height stays rock-steady!
+  const maxDepth = Math.max(...scenario.steps.flatMap(st => st.frames.map(f => f.depth)));
+  const maxPausedDepth = Math.max(1, ...scenario.steps.map(st => st.frames.filter(f => f.status === 'paused').length));
+
+  // Frame height depends on whether structs exist and whether header bar sits inside or as a top tab.
+  const cellOffsetInFrame = (headerInside ? 26 : 6) + (hasStruct ? 54 : 36);
+  const frameH = cellOffsetInFrame + CELL + (hasStruct ? 68 : 38);
+  const tabClearance = headerInside ? 8 : 26;
+
+  // Measure every frame's full width & params width across the entire scenario.
+  const allFrameIds = Array.from(new Set(scenario.steps.flatMap(st => st.frames.map(f => f.id))));
+  const frameMetrics = new Map<
+    string,
+    {
+      params: ReturnType<typeof measureFrameSlots>;
+      full: ReturnType<typeof measureFrameSlots>;
+    }
+  >();
+  for (const fid of allFrameIds) {
+    const pSlots = frameSlotsFor(scenario, fid, 'params');
+    const fSlots = frameSlotsFor(scenario, fid, 'full');
+    frameMetrics.set(fid, {
+      params: measureFrameSlots(pSlots.length ? pSlots : fSlots, regularGap, padX),
+      full: measureFrameSlots(fSlots, regularGap, padX),
+    });
+  }
+
+  // Compute max width per depth (for horizontal column placement & overall stage width).
+  const maxWidthByDepth = new Map<number, number>();
+  for (const st of scenario.steps) {
+    for (const f of st.frames) {
+      const m = frameMetrics.get(f.id)!;
+      maxWidthByDepth.set(f.depth, Math.max(maxWidthByDepth.get(f.depth) ?? 0, m.full.width));
+    }
+  }
+
+  const placedFrames: PlacedFrameBox[] = [];
+  const placedCells = new Map<string, PlacedCell>();
+  const placedGaps: PlacedGap[] = [];
   const placedStructs = new Map<string, PlacedStruct>();
-  const placedCutouts: PlacedCutout[] = [];
-  const placedSlivers: PlacedSliver[] = [];
-  const frameBoundsByFrameId = new Map<string, { x: number; y: number; w: number; h: number }>();
+  const placedSlivers: Array<{ sliver: BookkeepingSliver; x: number; y: number; w: number; h: number; horizontal: boolean }> = [];
 
-  const regularGap = spacing === 'flush' ? 0 : GAP;
+  let memBottomY = 0;
+  let memRightX = rightX + 460;
 
-  let cursorX = rightX;
-  for (const colDef of scenario.frameColumns) {
-    // Inter-frame bookkeeping sliver before this column?
-    const sliver = scenario.slivers.find(s => s.beforeFrameCol === colDef.col);
-    if (sliver) {
-      cursorX += 8;
-      placedSlivers.push({ sliver, x: cursorX, y: cellY, w: SLIVER_W, h: CELL });
-      const prevColFrame = step.frames.find(f => f.col === colDef.col - 1);
-      const dynamicLine = prevColFrame?.pausedLine !== undefined ? prevColFrame.pausedLine + 1 : null;
-      tooltips[sliver.id] = {
-        id: sliver.id,
-        title: sliver.title,
-        entries: sliver.entries.map(e => ({
-          range: `${sliver.startAddress + e.offset}–${sliver.startAddress + e.offset + e.size - 1} (${e.size} B)`,
-          label: e.label,
-          detail:
-            dynamicLine !== null && e.label === 'Return address'
-              ? `Instruction address to resume ${prevColFrame!.fnName} (line ${dynamicLine})`
-              : e.detail,
-        })),
-        footnote: 'Managed automatically by the call; not directly named in C++.',
-      };
-      cursorX += SLIVER_W + 8;
-    }
+  if (stackLayout === 'stacked') {
+    // VERTICALLY STACKED FRAMES — tidy directly on top of each other!
+    const topY = MARGIN + tabClearance;
+    const rowStep = frameH + SLIVER_H + tabClearance;
 
-    // Collect distinct physical slots in this column, sorted by address.
-    const colSlotsAll = scenario.slotOrder
-      .map(id => scenario.slotDefs[id])
-      .filter(d => colDef.frameIds.includes(d.frameId));
-
-    const physOrder: SlotDef[] = [];
-    const seenPhys = new Set<string>();
-    for (const d of colSlotsAll) {
-      if (!seenPhys.has(d.physId)) {
-        seenPhys.add(d.physId);
-        physOrder.push(d);
-      }
-    }
-
-    const padX = 14;
-    const colStartX = cursorX;
-    let cx = colStartX + padX;
-    let prevStructId: string | undefined;
-    let prevEndAddr: number | null = null;
-
-    physOrder.forEach((d, idx) => {
-      const sameStruct = Boolean(d.structId && d.structId === prevStructId);
-      if (idx > 0) {
-        if (sameStruct) {
-          // Inside a struct: check for alignment padding cut-out between fields.
-          if (prevEndAddr !== null && d.address > prevEndAddr) {
-            const padBytes = d.address - prevEndAddr;
-            const cutW = Math.max(28, padBytes * 12);
-            const cutId = `cut-${uid}-${d.structId}-${prevEndAddr}`;
-            placedCutouts.push({
-              id: cutId,
-              x: cx,
-              y: cellY,
-              w: cutW,
-              h: CELL,
-              startAddress: prevEndAddr,
-              size: padBytes,
-              frameId: d.frameId,
-              reason: `Alignment padding before ${d.type} ${d.label}`,
-            });
-            tooltips[cutId] = {
-              id: cutId,
-              title: `Alignment padding (${prevEndAddr}–${d.address - 1}, ${padBytes} B)`,
-              entries: [
-                {
-                  range: `${prevEndAddr}–${d.address - 1} (${padBytes} B)`,
-                  label: 'Unused padding',
-                  detail: `Inserted so ${d.type} ${d.label} starts at ${d.size}-byte aligned address ${d.address}`,
-                },
-              ],
-            };
-            cx += cutW;
-          }
-        } else {
-          // Top-level boundary between items inside a frame:
-          // Structs break flush cell pairing so their outer frame clears adjacent cells.
-          if (prevStructId || d.structId) {
-            cx += STRUCT_BREAK;
-          } else {
-            cx += regularGap;
-          }
-        }
-      } else if (d.structId) {
-        cx += FRAME.side + 2;
-      }
-
-      // Compute width as max across all slots sharing this physId (so reuse names fit).
-      const sharers = colSlotsAll.filter(s => s.physId === d.physId);
-      const w = Math.max(...sharers.map(cellWidthFor));
-      placedPhys.set(d.physId, {
-        physId: d.physId,
-        col: colDef.col,
-        address: d.address,
-        size: d.size,
-        x: cx,
-        y: cellY,
-        w,
-        h: CELL,
-        isRef: d.kind === 'ref',
-      });
-      cx += w;
-      prevStructId = d.structId;
-      prevEndAddr = d.address + d.size;
-    });
-
-    if (prevStructId) cx += FRAME.side + 2;
-    const colRightX = cx + padX;
-
-    // Compute per-frame bounding box for every frameId that can live in this column!
-    // (In Scenario 7, `seed` wraps just `84`, while `peek` expands to wrap `84, 88, 92`!)
-    for (const fid of colDef.frameIds) {
-      const fSlots = colSlotsAll.filter(d => d.frameId === fid);
-      const boxes = fSlots.map(d => placedPhys.get(d.physId)!);
-      const minX = Math.min(...boxes.map(b => b.x)) - padX - (fSlots[0]?.structId ? FRAME.side + 2 : 0);
-      const maxX = Math.max(...boxes.map(b => b.x + b.w)) + padX + (fSlots[fSlots.length - 1]?.structId ? FRAME.side + 2 : 0);
-      const tabLabel = scenario.steps[0]?.frames.find(f => f.id === fid)?.fnName ?? fid;
-      const tabW = Math.max(58, tabLabel.length * 16 * CHAR + 20);
-      const hasOutgoingArc = fSlots.some(d => d.kind === 'ptr' || d.kind === 'ref');
-      const minWForArc = hasOutgoingArc ? tabW + 46 : 108;
-      frameBoundsByFrameId.set(fid, {
-        x: minX,
-        y: frameTopY,
-        w: Math.max(minWForArc, maxX - minX),
+    for (const f of step.frames) {
+      const fy = topY + f.depth * rowStep;
+      const metrics = frameMetrics.get(f.id)!;
+      const activeMeasure = f.phase === 'params' ? metrics.params : metrics.full;
+      const fb: PlacedFrameBox = {
+        frame: f,
+        x: rightX,
+        y: fy,
+        w: activeMeasure.width,
         h: frameH,
-      });
+        paramsW: metrics.params.width,
+        fullW: metrics.full.width,
+      };
+      placedFrames.push(fb);
+
+      // Place cells & struct padding gaps inside this frame!
+      const cellY = fy + cellOffsetInFrame;
+      const visibleSlots = frameSlotsFor(scenario, f.id, f.phase);
+      for (const d of visibleSlots) {
+        const rel = activeMeasure.relCells.get(d.id)!;
+        placedCells.set(d.id, { slotId: d.id, def: d, x: rightX + rel.rx, y: cellY, w: rel.w, h: CELL });
+      }
+      for (const g of activeMeasure.relGaps) {
+        placedGaps.push({ x: rightX + g.rx, y: cellY, w: g.w, h: CELL, frameId: f.id });
+      }
+
+      // Slim horizontal bookkeeping sliver directly between depth-1 and depth!
+      if (f.depth > 0) {
+        const sliver = scenario.slivers.find(s => s.beforeDepth === f.depth);
+        if (sliver) {
+          const prevDepthFrame = placedFrames.find(pf => pf.frame.depth === f.depth - 1);
+          const sliverW = Math.min(prevDepthFrame?.w ?? fb.w, fb.w);
+          const sliverY = fy - tabClearance - SLIVER_H + (tabClearance > 10 ? 2 : 0);
+          placedSlivers.push({ sliver, x: rightX, y: sliverY, w: sliverW, h: SLIVER_H, horizontal: true });
+          const caller = step.frames.find(cf => cf.depth === f.depth - 1);
+          const dynamicLine = caller?.pausedLine !== undefined ? caller.pausedLine + 1 : null;
+          tooltips[sliver.id] = {
+            id: sliver.id,
+            entries: sliver.entries.map(e => ({
+              range: e.range,
+              label:
+                dynamicLine !== null && e.label.startsWith('return address')
+                  ? `return address (${caller!.fnName}:${dynamicLine})`
+                  : e.label,
+            })),
+          };
+        }
+      }
     }
 
-    cursorX = colRightX;
+    const widestRow = Math.max(460, ...Array.from(maxWidthByDepth.values())) + (hasArc ? 58 : 0);
+    memRightX = rightX + widestRow;
+    memBottomY = topY + (maxDepth + 1) * frameH + maxDepth * (SLIVER_H + tabClearance);
+  } else {
+    // HORIZONTAL FRAMES — each depth owns its own clean horizontal slot (NEVER obstructing other memory!)
+    const frameTopY = hasArc ? 114 : MARGIN + tabClearance;
+    const colStartX = new Map<number, number>();
+    let cx = rightX;
+    for (let d = 0; d <= maxDepth; d++) {
+      if (d > 0) cx += 6 + SLIVER_W + 6;
+      colStartX.set(d, cx);
+      cx += maxWidthByDepth.get(d) ?? 120;
+    }
+    memRightX = Math.max(rightX + 520, cx);
+    memBottomY = frameTopY + frameH;
+
+    for (const f of step.frames) {
+      const fx = colStartX.get(f.depth)!;
+      const metrics = frameMetrics.get(f.id)!;
+      const activeMeasure = f.phase === 'params' ? metrics.params : metrics.full;
+      const fb: PlacedFrameBox = {
+        frame: f,
+        x: fx,
+        y: frameTopY,
+        w: activeMeasure.width,
+        h: frameH,
+        paramsW: metrics.params.width,
+        fullW: metrics.full.width,
+      };
+      placedFrames.push(fb);
+
+      const cellY = frameTopY + cellOffsetInFrame;
+      const visibleSlots = frameSlotsFor(scenario, f.id, f.phase);
+      for (const d of visibleSlots) {
+        const rel = activeMeasure.relCells.get(d.id)!;
+        placedCells.set(d.id, { slotId: d.id, def: d, x: fx + rel.rx, y: cellY, w: rel.w, h: CELL });
+      }
+      for (const g of activeMeasure.relGaps) {
+        placedGaps.push({ x: fx + g.rx, y: cellY, w: g.w, h: CELL, frameId: f.id });
+      }
+
+      if (f.depth > 0) {
+        const sliver = scenario.slivers.find(s => s.beforeDepth === f.depth);
+        if (sliver) {
+          const sx = fx - 6 - SLIVER_W;
+          placedSlivers.push({ sliver, x: sx, y: cellY, w: SLIVER_W, h: CELL, horizontal: false });
+          const caller = step.frames.find(cf => cf.depth === f.depth - 1);
+          const dynamicLine = caller?.pausedLine !== undefined ? caller.pausedLine + 1 : null;
+          tooltips[sliver.id] = {
+            id: sliver.id,
+            entries: sliver.entries.map(e => ({
+              range: e.range,
+              label:
+                dynamicLine !== null && e.label.startsWith('return address')
+                  ? `return address (${caller!.fnName}:${dynamicLine})`
+                  : e.label,
+            })),
+          };
+        }
+      }
+    }
   }
 
-  // Place struct bounding boxes around their field cells.
+  // Place struct frames for any struct whose fields are currently placed.
   for (const s of Object.values(scenario.structs)) {
-    const fCells = s.fieldIds.map(id => placedPhys.get(scenario.slotDefs[id].physId)!);
-    const minX = Math.min(...fCells.map(c => c.x));
-    const maxX = Math.max(...fCells.map(c => c.x + c.w));
-    placedStructs.set(s.id, {
-      def: s,
-      x: minX,
-      y: cellY,
-      w: maxX - minX,
-      h: CELL,
-    });
+    const fCells = s.fieldIds.map(id => placedCells.get(id)).filter(Boolean) as PlacedCell[];
+    if (fCells.length === s.fieldIds.length) {
+      const minX = Math.min(...fCells.map(c => c.x));
+      const maxX = Math.max(...fCells.map(c => c.x + c.w));
+      placedStructs.set(s.id, { def: s, x: minX, y: fCells[0].y, w: maxX - minX, h: CELL });
+    }
   }
 
-  const slotCell = (slotId: string): PlacedCell | undefined => {
-    const def = scenario.slotDefs[slotId];
-    return def ? placedPhys.get(def.physId) : undefined;
-  };
+  const rightW = Math.max(480, memRightX - rightX);
 
-  const rightW = Math.max(540, cursorX - rightX);
+  // Tidy stacked suspended execution panes directly perched on top of the active execution pane!
+  const paneStackTopY = memBottomY + 24;
+  const activePaneY = paneStackTopY + maxPausedDepth * (SUSP_H + SUSP_GAP);
+  const pausedCallers = step.frames.filter(f => f.status === 'paused' && f.pausedPane && f.pausedLine !== undefined);
+  const prevPausedCallers = prev
+    ? prev.frames.filter(f => f.status === 'paused' && f.pausedPane && f.pausedLine !== undefined)
+    : [];
 
-  // Reserve vertical space for suspended caller panes + active execution pane below memory.
-  const maxPausedDepth = scenario.id === 'nested' ? 2 : 1;
-  const suspTopY = frameTopY + frameH + 26;
-  const suspW = Math.round(rightW * 0.80);
-  const slotY = (idx: number): number => suspTopY + idx * (SUSP_H + SUSP_GAP);
-  const activePaneY = suspTopY + maxPausedDepth * (SUSP_H + SUSP_GAP) + 12;
+  // Anchor paused callers RIGHT ABOVE the active pane (bottom-aligned to activePaneY!) so they stack
+  // tidily directly on top of the active execution pane with zero gap!
+  const suspSlotY = (idx: number, total: number): number =>
+    activePaneY - (total - idx) * (SUSP_H + SUSP_GAP);
+  const suspSlotW = (idx: number, total: number): number =>
+    Math.round(rightW * (0.88 - (total - 1 - idx) * 0.06));
+
   const rightBottom = activePaneY + ACTIVE_PANE_H + 22;
-
   const codeH = Math.max(scenario.source.length * LINE + 38, rightBottom - MARGIN);
   const height = Math.max(MARGIN + codeH + MARGIN, rightBottom + MARGIN);
   const width = rightX + rightW + MARGIN;
 
-  // SVG <defs> for animated diagonal-striped border, alignment cut-out hatch, and bookkeeping sliver stripes.
+  // SVG <defs>: animated 45° diagonal stripe border, subtle uninitialized static wash, sleek sliver tint.
   const stripeId = `cv-stripe-${uid}`;
-  const hatchId = `cv-hatch-${uid}`;
+  const uninitPatId = `cv-uninit-${uid}`;
   const sliverPatId = `cv-sliver-${uid}`;
   const stripeAnim =
     animate && op?.kind === 'enter'
@@ -724,40 +972,32 @@ export function renderUnified(input: RenderInput): RenderResult {
     `<rect width="12" height="12" fill="${P.panel}"/>` +
     `<rect width="5" height="12" fill="${P.tether}" opacity="0.85"/>` +
     `</pattern>` +
-    `<pattern id="${hatchId}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">` +
-    `<line x1="0" y1="0" x2="0" y2="9" stroke="${P.gapStroke}" stroke-width="2.5" opacity="0.65"/>` +
+    `<pattern id="${uninitPatId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">` +
+    `<line x1="0" y1="0" x2="0" y2="8" stroke="${P.muted}" stroke-width="1.6" opacity="0.22"/>` +
     `</pattern>` +
     `<pattern id="${sliverPatId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
     `<rect width="8" height="8" fill="${P.deadFill}"/>` +
-    `<line x1="0" y1="0" x2="0" y2="8" stroke="${P.gapStroke}" stroke-width="2.2" opacity="0.85"/>` +
+    `<line x1="0" y1="0" x2="0" y2="8" stroke="${P.gapStroke}" stroke-width="1.8" opacity="0.7"/>` +
     `</pattern>` +
     `</defs>`;
 
-  // 1. Code Panel
+  // 1. Code Panel (with prominent call jump arc & header flash!)
   const codeRendered = renderCodePanel(scenario, step, prev, P, animate, codeX, MARGIN, codeW, codeH);
   out += codeRendered.markup;
 
-  // 2. Tethers (dimmed tethers for paused callers + bright tether for active pane!)
-  const pausedCallers = step.frames.filter(f => f.status === 'paused' && f.pausedPane && f.pausedLine !== undefined);
-  const prevPausedCallers = prev
-    ? prev.frames.filter(f => f.status === 'paused' && f.pausedPane && f.pausedLine !== undefined)
-    : [];
-
-  const activeTetherX = codeX + codeW + tetherChannelW - 18;
-  const pausedLaneX = (idx: number): number => codeX + codeW + 14 + idx * 11;
+  // 2. Tethers (dimmed tethers to paused stacked panes + active tether to active pane)
+  const activeTetherX = codeX + codeW + tetherChannelW - 14;
+  const pausedLaneX = (idx: number): number => codeX + codeW + 14 + idx * 10;
   const makeTetherPath = (line: number, laneX: number, targetY: number): string =>
     `M ${round(codeX + codeW + 4)} ${round(codeRendered.lineYs[line] - 10)} H ${round(laneX)} V ${round(targetY)} H ${round(rightX)}`;
-
   const activeMidY = activePaneY + ACTIVE_PANE_H / 2;
 
-  // Draw dimmed tethers for paused callers.
   pausedCallers.forEach((pf, idx) => {
     const lane = pausedLaneX(idx);
-    const targetY = slotY(idx) + SUSP_H / 2;
+    const targetY = suspSlotY(idx, pausedCallers.length) + SUSP_H / 2;
     const dNow = makeTetherPath(pf.pausedLine!, lane, targetY);
     const justEntered = animate && op?.kind === 'enter' && pf.id === op.callerFrameId;
     if (justEntered) {
-      // Animate tether smoothly from active pane up to its shrunk suspended slot, dimming along the way!
       const dFrom = makeTetherPath(pf.pausedLine!, activeTetherX, activeMidY);
       out +=
         `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2" opacity="1">` +
@@ -769,7 +1009,6 @@ export function renderUnified(input: RenderInput): RenderResult {
     }
   });
 
-  // Draw active tether (animating cleanly on line move, enter, or return_sub / void teardown!).
   const activeD = makeTetherPath(step.line, activeTetherX, activeMidY);
   const returningCallerFrame =
     animate && (op?.kind === 'return_sub' || op?.kind === 'teardown') && prev
@@ -778,15 +1017,15 @@ export function renderUnified(input: RenderInput): RenderResult {
 
   if (animate && op?.kind === 'enter') {
     out +=
-      `<g opacity="0">${fade(0, 1, 0.3, 0.28)}` +
+      `<g opacity="0">${fade(0, 1, 0.3, 0.35)}` +
       `<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>` +
       `</g>`;
   } else if (returningCallerFrame) {
-    const prevIdx = prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id);
-    const fromLane = pausedLaneX(Math.max(0, prevIdx));
-    const fromY = slotY(Math.max(0, prevIdx)) + SUSP_H / 2;
+    const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
+    const fromLane = pausedLaneX(prevIdx);
+    const fromY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
     const dFrom = makeTetherPath(returningCallerFrame.pausedLine!, fromLane, fromY);
-    const beginAt = op?.kind === 'return_sub' ? 0.85 : 0.15;
+    const beginAt = op?.kind === 'return_sub' ? 0.82 : 0.12;
     out +=
       `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2.2" opacity="0.42">` +
       animateAttr('d', dFrom, activeD, 0.45, beginAt) +
@@ -802,97 +1041,44 @@ export function renderUnified(input: RenderInput): RenderResult {
     out += `<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`;
   }
 
-  // 3. Inter-frame bookkeeping slivers (hoverable!)
+  // 3. Sleek minimalist bookkeeping slivers (clean hoverable seam, zero text clutter!)
   for (const ps of placedSlivers) {
-    const nextFrame = step.frames.find(f => f.col === ps.sliver.beforeFrameCol);
-    const isLit = nextFrame && (nextFrame.status === 'active' || nextFrame.status === 'paused');
-    const sliverOpacity = isLit ? 0.92 : 0.48;
     const cx = ps.x + ps.w / 2;
     const cy = ps.y + ps.h / 2;
+    const dots = ps.horizontal
+      ? `<circle cx="${round(cx - 7)}" cy="${round(cy)}" r="1.4" fill="${P.muted}"/>` +
+        `<circle cx="${round(cx)}" cy="${round(cy)}" r="1.4" fill="${P.muted}"/>` +
+        `<circle cx="${round(cx + 7)}" cy="${round(cy)}" r="1.4" fill="${P.muted}"/>`
+      : `<circle cx="${round(cx)}" cy="${round(cy - 7)}" r="1.4" fill="${P.muted}"/>` +
+        `<circle cx="${round(cx)}" cy="${round(cy)}" r="1.4" fill="${P.muted}"/>` +
+        `<circle cx="${round(cx)}" cy="${round(cy + 7)}" r="1.4" fill="${P.muted}"/>`;
     out +=
-      `<g class="proto-tip-target" data-tip-id="${esc(ps.sliver.id)}" tabindex="0" role="button" ` +
-      `aria-label="${esc(ps.sliver.title)}" opacity="${sliverOpacity}">` +
-      // Subtle vertical guide ticks above/below sliver
-      `<line x1="${round(cx)}" y1="${round(frameTopY + 12)}" x2="${round(cx)}" y2="${round(ps.y - 20)}" stroke="${P.gapStroke}" stroke-width="1" stroke-dasharray="3 4"/>` +
-      `<line x1="${round(cx)}" y1="${round(ps.y + ps.h + 6)}" x2="${round(cx)}" y2="${round(frameTopY + frameH - 8)}" stroke="${P.gapStroke}" stroke-width="1" stroke-dasharray="3 4"/>` +
-      // Address bump caption above sliver
-      text(cx, ps.y - 10, `+${ps.sliver.size}`, 12, P.grey, 'middle') +
-      // Narrow striped sliver body
-      `<rect class="proto-sliver-box" x="${round(ps.x)}" y="${round(ps.y)}" width="${round(ps.w)}" height="${round(ps.h)}" rx="3" ` +
-      `fill="url(#${sliverPatId})" stroke="${P.gapStroke}" stroke-width="1.5" stroke-dasharray="4 3"/>` +
-      // Subtle 3-dot affordance indicating hoverable hidden details
-      `<circle cx="${round(cx)}" cy="${round(cy - 8)}" r="1.8" fill="${P.muted}"/>` +
-      `<circle cx="${round(cx)}" cy="${round(cy)}" r="1.8" fill="${P.muted}"/>` +
-      `<circle cx="${round(cx)}" cy="${round(cy + 8)}" r="1.8" fill="${P.muted}"/>` +
-      // Expanded transparent hit box so it's easy to hover
-      `<rect x="${round(ps.x - 5)}" y="${round(ps.y - 22)}" width="${round(ps.w + 10)}" height="${round(ps.h + 32)}" fill="transparent"/>` +
+      `<g class="proto-tip-target" data-tip-id="${esc(ps.sliver.id)}" tabindex="0" role="button" aria-label="Call bookkeeping memory" opacity="0.82">` +
+      `<rect class="proto-sliver-box" x="${round(ps.x)}" y="${round(ps.y)}" width="${round(ps.w)}" height="${round(ps.h)}" rx="0" ` +
+      `fill="url(#${sliverPatId})" stroke="${P.gapStroke}" stroke-width="1"/>` +
+      dots +
+      `<rect x="${round(ps.x - 4)}" y="${round(ps.y - 4)}" width="${round(ps.w + 8)}" height="${round(ps.h + 8)}" fill="transparent"/>` +
       `</g>`;
   }
 
-  // 4. Stack Frame Containers (Variant C style, NO `()` after function name!)
-  for (const f of step.frames) {
-    const fr = frameBoundsByFrameId.get(f.id);
-    if (!fr) continue;
-    const prevF = prev?.frames.find(pf => pf.col === f.col);
-    const prevFr = prevF ? frameBoundsByFrameId.get(prevF.id) : undefined;
-
-    const active = f.status === 'active';
-    const unused = f.status === 'unused';
-    const dead = f.status === 'dead';
-    const stroke = active ? P.read : unused || dead ? P.deadStroke : P.tether;
-    const dash = unused || dead ? ' stroke-dasharray="6 5"' : '';
-    const tabLabel = f.fnName; // No () after function name!
-    const tabW = Math.max(58, tabLabel.length * 16 * CHAR + 20);
-
-    const widthChanged = animate && prevFr && prevFr.w !== fr.w;
-    let frameRect =
-      `<rect x="${round(fr.x)}" y="${round(fr.y)}" width="${round(fr.w)}" height="${round(fr.h)}" rx="9" ` +
-      `fill="${dead || unused ? P.deadFill : 'none'}" stroke="${stroke}" stroke-width="${active ? 2.5 : 1.8}"${dash}/>`;
-    if (widthChanged && prevFr) {
-      frameRect = animated(frameRect, animateAttr('width', prevFr.w, fr.w, 0.4));
-    }
-
-    let box =
-      frameRect +
-      `<rect x="${round(fr.x + 10)}" y="${round(fr.y - 13)}" width="${round(tabW)}" height="24" rx="6" ` +
-      `fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` +
-      text(
-        fr.x + 10 + tabW / 2,
-        fr.y + 4,
-        tabLabel,
-        15,
-        active ? P.bg : unused || dead ? P.grey : P.muted,
-        'middle'
-      );
-
-    const tearing = animate && op?.kind === 'teardown' && op.frameId === f.id;
-    if (tearing) {
-      box = `<g opacity="1">${fade(1, 0.45, 0.45, 0.15)}${box}</g>`;
-    } else if (unused || dead) {
-      box = `<g opacity="0.45">${box}</g>`;
-    }
-    out += box;
+  // 4. Sharp Stack Frame Containers (with smooth width enlargement on locals allocation!)
+  for (const fb of placedFrames) {
+    const prevFrame = prev?.frames.find(pf => pf.id === fb.frame.id);
+    const prevW = prevFrame ? (prevFrame.phase === 'params' ? fb.paramsW : fb.fullW) : null;
+    out += renderSharpStackFrame(fb, prevW, frameStyle, P, animate, op);
   }
 
-  // 5. Marked alignment padding cut-outs (hoverable!)
-  for (const cut of placedCutouts) {
-    const ownerFrame = step.frames.find(f => f.id === cut.frameId);
-    const frameOn = ownerFrame && (ownerFrame.status === 'active' || ownerFrame.status === 'paused');
-    const opVal = frameOn ? 0.9 : 0.45;
-    const cx = cut.x + cut.w / 2;
-    const cy = cut.y + cut.h / 2;
-    out +=
-      `<g class="proto-tip-target" data-tip-id="${esc(cut.id)}" tabindex="0" role="button" ` +
-      `aria-label="${esc(cut.reason)}" opacity="${opVal}">` +
-      `<rect class="proto-cutout-box" x="${round(cut.x + 1.5)}" y="${round(cut.y + 1.5)}" ` +
-      `width="${round(cut.w - 3)}" height="${round(cut.h - 3)}" fill="url(#${hatchId})" ` +
-      `stroke="${P.gapStroke}" stroke-width="1.5" stroke-dasharray="5 4"/>` +
-      text(cx, cy + 5, `${cut.size}B`, 12, P.grey, 'middle') +
-      `<rect x="${round(cut.x)}" y="${round(cut.y)}" width="${round(cut.w)}" height="${round(cut.h)}" fill="transparent"/>` +
-      `</g>`;
+  // 5. Original `scene.ts` alignment padding gaps inside structs (plain empty dashed rect — NO "3B" text!)
+  for (const gap of placedGaps) {
+    const owner = step.frames.find(f => f.id === gap.frameId);
+    const dimGap = owner && owner.status !== 'active';
+    const markup =
+      `<rect x="${round(gap.x + 3)}" y="${round(gap.y + 3)}" width="${round(gap.w - 6)}" height="${round(gap.h - 6)}" ` +
+      `fill="none" stroke="${P.gapStroke}" stroke-width="1.5" stroke-dasharray="5 5"/>`;
+    out += dimGap ? `<g opacity="${DIM}">${markup}</g>` : markup;
   }
 
-  // 6. Struct frames (around their field cells, breaking regular cell pairing!)
+  // 6. Original `scene.ts` struct frames (rounded rx=6, hugging cells, struct name below frame!)
   for (const ps of placedStructs.values()) {
     const f = step.frames.find(fr => fr.id === ps.def.frameId);
     if (!f) continue;
@@ -906,20 +1092,18 @@ export function renderUnified(input: RenderInput): RenderResult {
       w: ps.w + 2 * FRAME.side,
       h: ps.h + 62,
     };
-    const isDimmed = f.status === 'paused' && !ps.def.fieldIds.some(id => isSlotTargeted(step, id));
+    const isDimmed = f.status === 'paused' && !ps.def.fieldIds.some(id => isSlotTargeted(step, id, scenario));
     const tearing = animate && op?.kind === 'teardown' && op.frameId === ps.def.frameId;
+    const writeStruct =
+      animate &&
+      ((op?.kind === 'write' && op.slotId === ps.def.id) ||
+        (op?.kind === 'pass_arg' && op.arg.destId === ps.def.id));
+    const writeAt = T.prepare + T.travel;
 
     let markup =
       rect(frameBox.x, frameBox.y, frameBox.w, frameBox.h, 'none', col, 6, FRAME.stroke) +
       (!anyDead
-        ? text(
-            ps.x + ps.w / 2,
-            frameBox.y + frameBox.h + 24,
-            ps.def.name,
-            20,
-            anyLive ? col : P.grey,
-            'middle'
-          )
+        ? text(ps.x + ps.w / 2, frameBox.y + frameBox.h + 24, ps.def.name, 20, anyLive ? col : P.grey, 'middle')
         : '');
 
     if (tearing) {
@@ -928,126 +1112,83 @@ export function renderUnified(input: RenderInput): RenderResult {
         `<g opacity="1">${fade(1, 0, 0.35, 0.1)}` +
         text(ps.x + ps.w / 2, frameBox.y + frameBox.h + 24, ps.def.name, 20, col, 'middle') +
         `</g>`;
+    } else if (writeStruct) {
+      const hlCol = P.write;
+      markup +=
+        `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.25, writeAt + 0.35)}` +
+        rect(frameBox.x + 3, frameBox.y + 3, frameBox.w - 6, frameBox.h - 6, 'none', hlCol, 6, 3) +
+        `</g>`;
     }
-    if (!anyLive && !anyDead) {
-      markup = `<g opacity="${DIM}">${markup}</g>`;
-    } else if (isDimmed || anyDead) {
+    if ((!anyLive && !anyDead) || isDimmed || anyDead) {
       markup = `<g opacity="${DIM}">${markup}</g>`;
     }
     out += markup;
   }
 
-  // 7. Physical Memory Cells & Reference Pills (all rendered from step 0; dimmed until used!)
-  // Map each physical slot to whichever SlotDef currently owns it (from the active frame in that column).
-  for (const phys of placedPhys.values()) {
-    const colFrame = step.frames.find(f => f.col === phys.col);
-    const owningDef = colFrame
-      ? Object.values(scenario.slotDefs).find(d => d.physId === phys.physId && d.frameId === colFrame.id)
-      : undefined;
+  // 7. Memory Cells (flush inset borders; dashed 8-byte cell for int& with address; ghosted uninit cells!)
+  for (const cell of placedCells.values()) {
+    const def = cell.def;
+    const snap = step.slots[def.id];
+    const prevSnap = prev?.slots[def.id];
+    const frame = step.frames.find(f => f.id === def.frameId)!;
+    const prevFrame = prev?.frames.find(f => f.id === def.frameId);
+    const justAllocatedLocal =
+      animate &&
+      op?.kind === 'enter' &&
+      op.frameId === def.frameId &&
+      !def.isParam &&
+      (!prevFrame || prevFrame.phase === 'params');
+    const justAllocatedParam = animate && op?.kind === 'alloc_params' && op.frameId === def.frameId && def.isParam;
 
-    if (!owningDef) {
-      // Unclaimed stack memory slot (e.g. addresses 88, 92 while `seed` only uses 84):
-      // drawn dimmed as unused memory so nothing pops in later!
-      out +=
-        `<g opacity="${DIM}">` +
-        text(phys.x + 3, phys.y - 10, phys.address, 15, P.grey) +
-        rect(phys.x, phys.y, phys.w, phys.h, P.deadFill, 'none', 0) +
-        rect(phys.x + 1.5, phys.y + 1.5, phys.w - 3, phys.h - 3, 'none', P.deadStroke, 0, 3) +
-        `</g>`;
-      continue;
-    }
-
-    const snap = step.slots[owningDef.id];
-    const prevSnap = prev?.slots[owningDef.id];
     const isUnused = snap.state === 'unused';
+    const isUninit = snap.state === 'uninit';
     const isDead = snap.state === 'dead';
     const isLive = snap.state === 'live';
-    const col = slotColor(P, owningDef);
+    const isRef = def.kind === 'ref';
+    const col = slotColor(P, def);
 
-    // Reference parameter (`int&`): hollow rounded pill with ONLY its name (no "alias"/"ref" text)!
-    if (owningDef.kind === 'ref') {
-      const pillCx = phys.x + phys.w / 2;
-      const pillCy = phys.y + phys.h / 2;
-      const binding = animate && op?.kind === 'pass_arg' && op.arg.paramId === owningDef.id;
-      const aliasing = animate && op?.kind === 'alias' && op.refSlotId === owningDef.id;
-      const tearing = animate && op?.kind === 'teardown' && op.frameId === owningDef.frameId;
-
-      const pillStroke = isLive ? col : P.deadStroke;
-      const pillTextCol = isLive ? col : P.grey;
-      let pill =
-        `<rect x="${round(phys.x + 4)}" y="${round(pillCy - 22)}" width="${round(phys.w - 8)}" height="44" rx="22" ` +
-        `fill="${P.bg}" stroke="${pillStroke}" stroke-width="${isLive ? 2.5 : 2}"${isUnused || isDead ? ' stroke-dasharray="5 4"' : ''}/>` +
-        text(pillCx, pillCy + 7, owningDef.name, 20, pillTextCol, 'middle');
-
-      if (aliasing) {
-        pill +=
-          `<g opacity="0">${fade(0, 0.45, 0.2)}${fade(0.45, 0, 0.4, 0.85)}` +
-          `<rect x="${round(phys.x + 4)}" y="${round(pillCy - 22)}" width="${round(phys.w - 8)}" height="44" rx="22" fill="${col}"/>` +
-          `</g>`;
-      }
-      if (binding) {
-        pill =
-          `<g opacity="${DIM}">${hide(0.25)}${rect(phys.x + 4, pillCy - 22, phys.w - 8, 44, P.bg, P.deadStroke, 22, 2)}` +
-          text(pillCx, pillCy + 7, owningDef.name, 20, P.grey, 'middle') +
-          `</g><g opacity="0">${show(0.25)}${pill}</g>`;
-      } else if (tearing) {
-        pill = `<g opacity="1">${fade(1, 0.4, 0.45, 0.15)}${pill}</g>`;
-      } else if (isUnused || isDead) {
-        pill = `<g opacity="${DIM}">${pill}</g>`;
-      }
-      out += pill;
-      continue;
-    }
-
-    // Standard memory cell (with inset 3px border inside `[x, x+w]`!)
     const isWriting =
       animate &&
-      ((op?.kind === 'write' && op.slotId === owningDef.id) ||
-        (op?.kind === 'pass_arg' && op.arg.paramId === owningDef.id));
-    const isTearing = animate && op?.kind === 'teardown' && op.frameId === owningDef.frameId;
-    const isClaimingUninit = animate && op?.kind === 'claim_uninit' && op.slotId === owningDef.id;
-    const isEnteringReuse =
-      animate && op?.kind === 'enter' && op.frameId === owningDef.frameId && Boolean(snap.reusedFrom);
+      ((op?.kind === 'write' && (op.slotId === def.id || (def.structId && op.slotId === def.structId))) ||
+        (op?.kind === 'pass_arg' && (op.arg.destId === def.id || (def.structId && op.arg.destId === def.structId))));
+    const isTearing = animate && op?.kind === 'teardown' && op.frameId === def.frameId;
     const writeAt = T.prepare + T.travel;
 
-    const framePaused = colFrame?.status === 'paused' && !isSlotTargeted(step, owningDef.id);
-    const strokeCol = isLive ? (snap.garbage ? P.write : col) : P.deadStroke;
-    const fillCol = isLive ? P.panel : P.deadFill;
-    const addrCol = isLive ? P.muted : P.grey;
-    const nameCol = isLive ? col : P.grey;
+    const framePaused = frame.status === 'paused' && !isSlotTargeted(step, def.id, scenario);
+    const strokeCol = isLive || isUninit ? col : P.deadStroke;
+    const fillCol = isLive || isUninit ? P.panel : P.deadFill;
+    const addrCol = isLive || isUninit ? P.muted : P.grey;
+    const nameCol = isLive || isUninit ? col : P.grey;
 
-    let cellMarkup = '';
-    // Address label
-    cellMarkup += text(phys.x + 3, phys.y - 10, phys.address, 15, addrCol);
+    let cellMarkup = text(cell.x + 3, cell.y - 10, def.address, 15, addrCol);
 
-    // Cell fill + inset 3px inner border (border completely INSIDE cell bounds!)
     const drawBox = (fill: string, stroke: string, dashed = false): string =>
-      rect(phys.x, phys.y, phys.w, phys.h, fill, 'none', 0) +
-      `<rect x="${round(phys.x + 1.5)}" y="${round(phys.y + 1.5)}" width="${round(phys.w - 3)}" height="${round(phys.h - 3)}" ` +
+      rect(cell.x, cell.y, cell.w, cell.h, fill, 'none', 0) +
+      `<rect x="${round(cell.x + 1.5)}" y="${round(cell.y + 1.5)}" width="${round(cell.w - 3)}" height="${round(cell.h - 3)}" ` +
       `fill="none" stroke="${stroke}" stroke-width="3"${dashed ? ' stroke-dasharray="6 4"' : ''}/>`;
 
     if (isWriting && prevSnap?.state === 'unused') {
-      // Cell stays dimmed until flying value arrives, then lights up!
-      cellMarkup += `<g>${hide(writeAt)}${drawBox(P.deadFill, P.deadStroke)}</g>`;
-      cellMarkup += `<g opacity="0">${show(writeAt)}${drawBox(P.panel, col)}</g>`;
+      cellMarkup += `<g>${hide(writeAt)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
+      cellMarkup += `<g opacity="0">${show(writeAt)}${drawBox(P.panel, col, isRef)}</g>`;
     } else {
-      cellMarkup += drawBox(fillCol, strokeCol, Boolean(isLive && snap.garbage));
+      cellMarkup += drawBox(fillCol, strokeCol, isRef);
     }
 
-    // Subtle amber warning wash inside uninitialized / reused-garbage cells
-    if (isLive && snap.garbage) {
-      cellMarkup += `<rect x="${round(phys.x + 3)}" y="${round(phys.y + 3)}" width="${round(phys.w - 6)}" height="${round(phys.h - 6)}" fill="${P.write}" opacity="0.1"/>`;
+    // Subtle uninitialized static wash inside uninit cells (reused or fresh `?`)
+    if (isUninit) {
+      cellMarkup += `<rect x="${round(cell.x + 3)}" y="${round(cell.y + 3)}" width="${round(cell.w - 6)}" height="${round(cell.h - 6)}" fill="url(#${uninitPatId})"/>`;
     }
 
-    // Value text inside cell
-    const renderVal = (val: string, colorOverride?: string): string => {
-      const size = Math.min(28, (phys.w - 14) / (Math.max(1, val.length) * CHAR));
-      const c = colorOverride ?? (val === '?' ? P.error : isDead ? P.grey : P.fg);
-      return text(0, size * 0.34, val, round(size), c, 'middle');
+    // Value rendering (uninit values appear muted/italic so they visually contrast with initialized values!)
+    const renderVal = (val: string, mutedGhost = false): string => {
+      const size = Math.min(28, (cell.w - 14) / (Math.max(1, val.length) * CHAR));
+      const c = mutedGhost || isDead || val === '?' ? P.grey : P.fg;
+      const styleAttr = mutedGhost ? ' font-style="italic"' : '';
+      return `<text x="0" y="${round(size * 0.34)}" font-size="${round(size)}" fill="${c}" text-anchor="middle"${styleAttr}>${esc(val)}</text>`;
     };
 
-    const valCx = phys.x + phys.w / 2;
-    const valCy = phys.y + phys.h / 2;
+    const valCx = cell.x + cell.w / 2;
+    const valCy = cell.y + cell.h / 2;
     const prevVal = prevSnap?.value ?? null;
     const curVal = snap.value;
 
@@ -1059,46 +1200,59 @@ export function renderUnified(input: RenderInput): RenderResult {
       cellMarkup += `<g opacity="0">${show(writeAt)}${renderVal(curVal)}</g>`;
       cellMarkup += `</g></g>`;
     } else if (curVal !== null) {
-      const valGroup =
-        `<g transform="translate(${round(valCx)} ${round(valCy)})">` +
-        (isClaimingUninit || isEnteringReuse ? `<g>${pulse(0.15)}` : '<g>') +
-        renderVal(curVal, isDead ? P.grey : snap.garbage ? (curVal === '?' ? P.error : P.write) : undefined) +
-        `</g></g>`;
-      cellMarkup += isDead ? `<g opacity="0.58">${valGroup}</g>` : valGroup;
+      const ghost = isUninit || isDead;
+      const valGroup = `<g transform="translate(${round(valCx)} ${round(valCy)})">${renderVal(curVal, ghost)}</g>`;
+      cellMarkup += isDead ? `<g opacity="0.55">${valGroup}</g>` : ghost ? `<g opacity="0.72">${valGroup}</g>` : valGroup;
     }
 
-    // Variable / field name below cell (disappears on teardown — names disappear, values stay!)
-    const nameY = phys.y + phys.h + (owningDef.structId ? 24 : 28);
-    const nameSize = owningDef.structId ? 17 : 20;
+    // Variable / field name below cell (disappears on teardown)
+    const nameY = cell.y + cell.h + (def.structId ? 24 : 28);
+    const nameSize = def.structId ? 17 : 20;
     if (isTearing) {
       cellMarkup +=
         `<g opacity="1">${fade(1, 0, 0.35, 0.1)}` +
-        text(valCx, nameY, owningDef.label, nameSize, col, 'middle') +
+        text(valCx, nameY, def.label, nameSize, col, 'middle') +
         `</g>`;
     } else if (!isDead) {
       if (isWriting && prevSnap?.state === 'unused') {
         cellMarkup +=
-          `<g>${hide(writeAt)}${text(valCx, nameY, owningDef.label, nameSize, P.grey, 'middle')}</g>` +
-          `<g opacity="0">${show(writeAt)}${text(valCx, nameY, owningDef.label, nameSize, col, 'middle')}</g>`;
+          `<g>${hide(writeAt)}${text(valCx, nameY, def.label, nameSize, P.grey, 'middle')}</g>` +
+          `<g opacity="0">${show(writeAt)}${text(valCx, nameY, def.label, nameSize, col, 'middle')}</g>`;
       } else {
-        cellMarkup += text(valCx, nameY, owningDef.label, nameSize, nameCol, 'middle');
+        cellMarkup += text(valCx, nameY, def.label, nameSize, nameCol, 'middle');
       }
     }
 
-    // Highlight wash & outline during read/write/deref/alias
-    const hlCol = slotHighlightColor(op, owningDef.id, P);
-    if (animate && hlCol) {
+    // Highlight outline on active read / write / deref / alias / UB read
+    const hlCol = slotHighlightColor(op, def.id, scenario, P);
+    if (animate && hlCol && !def.structId) {
       const hlBegin = op?.kind === 'deref' || op?.kind === 'alias' ? T.prepare + T.follow - 0.15 : 0.08;
       const hlEnd = isWriting ? writeAt + 0.35 : T.prepare + T.travel;
       cellMarkup +=
         `<g opacity="0">${fade(0, 1, 0.15, hlBegin)}${fade(1, 0, 0.25, hlEnd)}` +
-        `<rect x="${round(phys.x + 3)}" y="${round(phys.y + 3)}" width="${round(phys.w - 6)}" height="${round(phys.h - 6)}" fill="${hlCol}" opacity="0.22"/>` +
-        `<rect x="${round(phys.x + 4.5)}" y="${round(phys.y + 4.5)}" width="${round(phys.w - 9)}" height="${round(phys.h - 9)}" fill="none" stroke="${hlCol}" stroke-width="3"/>` +
+        `<rect x="${round(cell.x + 3)}" y="${round(cell.y + 3)}" width="${round(cell.w - 6)}" height="${round(cell.h - 6)}" fill="${hlCol}" opacity="0.22"/>` +
+        `<rect x="${round(cell.x + 4.5)}" y="${round(cell.y + 4.5)}" width="${round(cell.w - 9)}" height="${round(cell.h - 9)}" fill="none" stroke="${hlCol}" stroke-width="3"/>` +
         `</g>`;
     }
 
-    // Wrap unused / paused / dead cells at DIM opacity (no popping in!)
-    if (isUnused && !isWriting) {
+    // Crisp `⚠ UB` badge right-aligned above the cell (clear of the left-aligned address label!)
+    if (step.op?.kind === 'read' && step.op.ub && step.op.slotId === def.id) {
+      const bw = 54;
+      const bx = cell.x + cell.w - bw / 2 - 2;
+      const by = cell.y - 18;
+      const badge =
+        `<rect x="${round(bx - bw / 2)}" y="${round(by - 10)}" width="${bw}" height="20" rx="4" fill="${P.panel}" stroke="${P.error}" stroke-width="1.6"/>` +
+        text(bx, by + 4, '⚠ UB', 12, P.error, 'middle');
+      cellMarkup += animate ? `<g opacity="0">${fade(0, 1, 0.18, 0.15)}${badge}</g>` : badge;
+    }
+
+    // Apply entry fade when newly allocated, or DIM when unused / paused / dead
+    if (justAllocatedLocal) {
+      const targetOp = isUnused ? DIM : 1;
+      out += `<g opacity="0">${fade(0, targetOp, 0.35, 0.24)}${cellMarkup}</g>`;
+    } else if (justAllocatedParam) {
+      out += `<g opacity="0">${fade(0, DIM, 0.3, 0.1)}${cellMarkup}</g>`;
+    } else if (isUnused && !isWriting) {
       out += `<g opacity="${DIM}">${cellMarkup}</g>`;
     } else if (framePaused) {
       out += `<g opacity="${DIM}">${cellMarkup}</g>`;
@@ -1109,98 +1263,76 @@ export function renderUnified(input: RenderInput): RenderResult {
     }
   }
 
-  // 8. Reference (`int&`) and Pointer (`int*`) Curved Arrows with Tangent-Aligned Arrowheads!
-  for (const id of scenario.slotOrder) {
-    const def = scenario.slotDefs[id];
+  // 8. Reference (`int&`, dashed arrow) & Pointer (`int*`, solid arrow) with Tangent-Aligned Arrowheads!
+  for (const cell of placedCells.values()) {
+    const def = cell.def;
     if (def.kind !== 'ref' && def.kind !== 'ptr') continue;
-    const snap = step.slots[id];
-    const prevSnap = prev?.slots[id];
+    const snap = step.slots[def.id];
+    const prevSnap = prev?.slots[def.id];
     const targetId = snap.targetId ?? prevSnap?.targetId;
     if (!targetId) continue;
-
-    const from = slotCell(id);
-    const to = slotCell(targetId);
-    if (!from || !to) continue;
+    const to = placedCells.get(targetId);
+    if (!to) continue;
 
     const col = slotColor(P, def);
-    const wasLive = prevSnap?.state === 'live' && Boolean(prevSnap.targetId);
+    const isDashed = def.kind === 'ref';
     const isLive = snap.state === 'live' && Boolean(snap.targetId);
+    const wasLive = prevSnap?.state === 'live' && Boolean(prevSnap.targetId);
 
-    if (def.kind === 'ref') {
-      // Smooth curved arc exiting to the right of the function tab pill -> top-right of target cell,
-      // approaching diagonally so the tangent-aligned arrowhead follows the curve & clears the tab!
-      const fromFr = frameBoundsByFrameId.get(def.frameId);
-      const fromFrame = step.frames.find(f => f.id === def.frameId);
-      const tabW = Math.max(58, (fromFrame?.fnName ?? def.frameId).length * 16 * CHAR + 20);
-      const tabClearX = fromFr ? fromFr.x + 10 + tabW + 10 : from.x + from.w - 22;
-      const sx = Math.min(from.x + from.w - 14, Math.max(from.x + from.w * 0.65, tabClearX));
-      const sy = from.y + from.h / 2 - 22;
-      const ex = to.x + to.w - 14;
-      const ey = to.y - 2;
-      const archY = frameTopY - 62;
-      const spanX = sx - ex;
-      const c1x = sx + 4;
-      const c1y = archY;
-      const c2x = ex + spanX * 0.28;
-      const c2y = archY;
-
-      if (isLive) {
-        const binding = animate && op?.kind === 'pass_arg' && op.arg.paramId === id;
-        const aliasing = animate && op?.kind === 'alias' && op.refSlotId === id;
-        out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
-          strokeWidth: 2.8,
-          dimmed: def.frameId !== step.activeFrameId && !isSlotTargeted(step, id),
-          growAt: binding ? 0.35 : null,
-          followAt: aliasing ? T.prepare : null,
-        });
-      } else if (snap.state === 'dead' && animate && op?.kind === 'teardown' && wasLive) {
-        out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
-          strokeWidth: 2.8,
-          fadeOutAt: 0.12,
-        });
-      }
+    let sx: number, sy: number, c1x: number, c1y: number, c2x: number, c2y: number, ex: number, ey: number;
+    if (stackLayout === 'stacked') {
+      // Vertically stacked: sweep gracefully around the right side from lower frame up into caller cell!
+      sx = cell.x + cell.w;
+      sy = cell.y + cell.h / 2;
+      ex = to.x + to.w + 2;
+      ey = to.y + to.h / 2;
+      const loopX = Math.max(sx, ex) + 52;
+      c1x = loopX;
+      c1y = sy - 8;
+      c2x = loopX;
+      c2y = ey + 14;
     } else {
-      // Pointer (`int*`) arc anchored cleanly right of the function tab pill, tangent-aligned arrowhead!
-      const fromFr = frameBoundsByFrameId.get(def.frameId);
-      const fromFrame = step.frames.find(f => f.id === def.frameId);
-      const tabW = Math.max(58, (fromFrame?.fnName ?? def.frameId).length * 16 * CHAR + 20);
-      const tabClearX = fromFr ? fromFr.x + 10 + tabW + 10 : from.x + from.w - 16;
-      const sx = Math.min(from.x + from.w - 8, Math.max(from.x + from.w - 18, tabClearX));
-      const sy = from.y;
-      const ex = to.x + to.w - 18;
-      const ey = to.y - 2;
-      const archY = frameTopY - 68;
+      // Horizontal: sweep overhead clear of the function tab pill!
+      const fb = placedFrames.find(f => f.frame.id === def.frameId);
+      const tabW = Math.max(58, def.frameId.length * 16 * CHAR + 20);
+      const tabClearX = fb ? fb.x + tabW + 10 : cell.x + cell.w - 16;
+      sx = Math.min(cell.x + cell.w - 8, Math.max(cell.x + cell.w - 18, tabClearX));
+      sy = cell.y;
+      ex = to.x + to.w - 18;
+      ey = to.y - 2;
+      const archY = (fb?.y ?? cell.y - 40) - 54;
       const spanX = sx - ex;
-      const c1x = sx + 4;
-      const c1y = archY;
-      const c2x = ex + spanX * 0.26;
-      const c2y = archY;
+      c1x = sx + 4;
+      c1y = archY;
+      c2x = ex + spanX * 0.26;
+      c2y = archY;
+    }
 
-      if (isLive) {
-        const growing = animate && op?.kind === 'pass_arg' && op.arg.paramId === id;
-        const following = animate && op?.kind === 'deref' && op.ptrSlotId === id;
-        out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
-          strokeWidth: 2.5,
-          dimmed: def.frameId !== step.activeFrameId && !isSlotTargeted(step, id),
-          growAt: growing ? T.prepare + T.travel : null,
-          followAt: following ? T.prepare : null,
-        });
-      } else if (snap.state === 'dead' && animate && op?.kind === 'teardown' && wasLive) {
-        out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
-          strokeWidth: 2.5,
-          fadeOutAt: 0.12,
-        });
-      }
+    if (isLive) {
+      const growing = animate && op?.kind === 'pass_arg' && op.arg.destId === def.id;
+      const following =
+        animate &&
+        ((op?.kind === 'deref' && op.ptrSlotId === def.id) || (op?.kind === 'alias' && op.refSlotId === def.id));
+      out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
+        dashed: isDashed,
+        strokeWidth: 2.5,
+        dimmed: def.frameId !== step.activeFrameId && !isSlotTargeted(step, def.id, scenario),
+        growAt: growing ? T.prepare + T.travel : null,
+        followAt: following ? T.prepare : null,
+      });
+    } else if (snap.state === 'dead' && animate && op?.kind === 'teardown' && wasLive) {
+      out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
+        dashed: isDashed,
+        strokeWidth: 2.5,
+        fadeOutAt: 0.12,
+      });
     }
   }
 
-  // 9. Suspended Caller Execution Panes (shrunk, animated striped border, NO extra text, highlighted call!)
-  const renderSuspendedPane = (
-    pf: FrameSnapshot,
-    idx: number,
-    animMode: 'steady' | 'enter_shrink'
-  ): string => {
-    const sy = slotY(idx);
+  // 9. Tidy Stacked Suspended Caller Execution Panes (shrunk, animated 45° striped borders, NO extra text!)
+  pausedCallers.forEach((pf, idx) => {
+    const sy = suspSlotY(idx, pausedCallers.length);
+    const sw = suspSlotW(idx, pausedCallers.length);
     const pText = pf.pausedPane!;
     const pSpan = pf.callSpan;
     const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(pText.length, 14) * CHAR)));
@@ -1208,55 +1340,41 @@ export function renderUnified(input: RenderInput): RenderResult {
     const fullTy = activePaneY + ACTIVE_PANE_H / 2 + baseSize * 0.34;
     const smallTx = rightX + 16;
     const smallTy = sy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
-
-    // Inner expression content in local origin (0, 0) so we can cleanly scale + translate it!
     const innerExpr =
       exprBg(0, 0, pSpan, P, baseSize) +
       renderPaneText(0, 0, pText, 0, pText.length, pSpan, P, scenario, pf.id, baseSize);
 
-    if (animMode === 'enter_shrink') {
-      const dur = 0.52;
-      const beg = 0.05;
-      // Outer striped border rect animates from full active pane -> shrunk suspended pane & fades stripes in!
-      const stripeRect =
-        `<rect x="${round(rightX)}" y="${round(activePaneY)}" width="${round(rightW)}" height="${ACTIVE_PANE_H}" rx="8" fill="url(#${stripeId})" opacity="0">` +
+    const justEntered = animate && op?.kind === 'enter' && pf.id === op.callerFrameId;
+    if (justEntered) {
+      const dur = 0.5;
+      const beg = 0.06;
+      out +=
+        `<rect x="${round(rightX)}" y="${round(activePaneY)}" width="${round(rightW)}" height="${ACTIVE_PANE_H}" rx="7" fill="url(#${stripeId})" opacity="0">` +
         animateAttr('y', activePaneY, sy, dur, beg) +
-        animateAttr('width', rightW, suspW, dur, beg) +
+        animateAttr('width', rightW, sw, dur, beg) +
         animateAttr('height', ACTIVE_PANE_H, SUSP_H, dur, beg) +
         `<animate attributeName="opacity" from="0" to="0.95" dur="0.45s" begin="${round(beg + 0.08)}s" ${EASE} fill="freeze"/>` +
-        `</rect>`;
-      // Inner solid pane background inset by 3.5px reveals the animated striped border cleanly!
-      const innerRect =
-        `<rect x="${round(rightX + 3.5)}" y="${round(activePaneY + 3.5)}" width="${round(rightW - 7)}" height="${ACTIVE_PANE_H - 7}" rx="5" fill="${P.pane}">` +
+        `</rect>` +
+        `<rect x="${round(rightX + 3.5)}" y="${round(activePaneY + 3.5)}" width="${round(rightW - 7)}" height="${ACTIVE_PANE_H - 7}" rx="4" fill="${P.pane}">` +
         animateAttr('y', activePaneY + 3.5, sy + 3.5, dur, beg) +
-        animateAttr('width', rightW - 7, suspW - 7, dur, beg) +
+        animateAttr('width', rightW - 7, sw - 7, dur, beg) +
         animateAttr('height', ACTIVE_PANE_H - 7, SUSP_H - 7, dur, beg) +
-        `</rect>`;
-      // Text + highlighted call span smoothly glide up and scale down!
-      const contentG =
+        `</rect>` +
         `<g transform="translate(${round(fullTx)} ${round(fullTy)})">` +
         `<animateTransform attributeName="transform" type="translate" from="${round(fullTx)} ${round(fullTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/>` +
         `<g transform="scale(1)">` +
         `<animateTransform attributeName="transform" type="scale" from="1" to="${SUSP_SCALE}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/>` +
         innerExpr +
         `</g></g>`;
-      return stripeRect + innerRect + contentG;
+    } else {
+      out +=
+        `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95"/>` +
+        `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}"/>` +
+        `<g transform="translate(${round(smallTx)} ${round(smallTy)}) scale(${SUSP_SCALE})">${innerExpr}</g>`;
     }
-
-    // Settled shrunk suspended pane: striped border + highlighted call expression, ZERO extra text!
-    return (
-      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(suspW)}" height="${SUSP_H}" rx="8" fill="url(#${stripeId})" opacity="0.95"/>` +
-      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(suspW - 7)}" height="${SUSP_H - 7}" rx="5" fill="${P.pane}"/>` +
-      `<g transform="translate(${round(smallTx)} ${round(smallTy)}) scale(${SUSP_SCALE})">${innerExpr}</g>`
-    );
-  };
-
-  pausedCallers.forEach((pf, idx) => {
-    const justEntered = animate && op?.kind === 'enter' && pf.id === op.callerFrameId;
-    out += renderSuspendedPane(pf, idx, justEntered ? 'enter_shrink' : 'steady');
   });
 
-  // 10. Main Active Execution Pane (including return_sub & void-teardown expand animations!)
+  // 10. Main Active Execution Pane (with code-to-pane slide on enter, return_sub & void-teardown expand!)
   const maxLen = Math.max(step.pane.length, prev?.pane.length ?? 0, 14);
   const paneSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (maxLen * CHAR)));
   const paneChar = paneSize * CHAR;
@@ -1264,40 +1382,31 @@ export function renderUnified(input: RenderInput): RenderResult {
   const ty = activePaneY + ACTIVE_PANE_H / 2 + paneSize * 0.34;
 
   if (animate && op?.kind === 'return_sub' && prev && returningCallerFrame) {
-    // Choreography:
-    // 1) Callee's `return X` pane stays briefly at bottom while `X` flies UP into the shrunk caller pane!
-    // 2) Inside the shrunk caller pane, the call span collapses into `X` at t = 0.72s.
-    // 3) Callee pane fades out (0.55..0.85s), and the caller pane expands down to full size (0.85..1.35s)
-    //    as its striped border fades away!
     const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
-    const sy = slotY(prevIdx);
+    const sy = suspSlotY(prevIdx, prevPausedCallers.length);
+    const sw = suspSlotW(prevIdx, prevPausedCallers.length);
     const before = returningCallerFrame.pausedPane!;
     const [s, e] = op.callSpan;
     const newLen = op.value.length;
-    const baseSize = Math.min(
-      PANE_SIZE,
-      Math.max(20, (rightW - 40) / (Math.max(before.length, step.pane.length, 14) * CHAR))
-    );
+    const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(before.length, step.pane.length, 14) * CHAR)));
     const bChar = baseSize * CHAR;
     const smallTx = rightX + 16;
     const smallTy = sy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
     const fullTx = rightX + 20;
     const fullTy = activePaneY + ACTIVE_PANE_H / 2 + baseSize * 0.34;
-    const landAt = 0.72;
-    const expBeg = 0.85;
+    const landAt = 0.7;
+    const expBeg = 0.82;
     const expDur = 0.45;
 
-    // Fading callee pane at bottom
     const calleeSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(prev.pane.length, 14) * CHAR)));
     const calleeTy = activePaneY + ACTIVE_PANE_H / 2 + calleeSize * 0.34;
     out +=
-      `<g opacity="1">${fade(1, 0, 0.28, 0.55)}` +
-      rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 8) +
+      `<g opacity="1">${fade(1, 0, 0.25, 0.55)}` +
+      rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7) +
       exprBg(tx, calleeTy, prev.expr, P, calleeSize) +
       renderPaneText(tx, calleeTy, prev.pane, 0, prev.pane.length, prev.expr, P, scenario, prev.activeFrameId, calleeSize) +
       `</g>`;
 
-    // Returning caller pane: collapses call span at landAt, then expands down to activePaneY!
     const sxLocal = s * bChar;
     const dxLocal = (newLen - (e - s)) * bChar;
     const oldCall = scaleAbout(
@@ -1332,17 +1441,16 @@ export function renderUnified(input: RenderInput): RenderResult {
       );
 
     out +=
-      // Striped border fades out as pane expands back down
-      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(suspW)}" height="${SUSP_H}" rx="8" fill="url(#${stripeId})" opacity="0.95">` +
+      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
       animateAttr('y', sy, activePaneY, expDur, expBeg) +
-      animateAttr('width', suspW, rightW, expDur, expBeg) +
+      animateAttr('width', sw, rightW, expDur, expBeg) +
       animateAttr('height', SUSP_H, ACTIVE_PANE_H, expDur, expBeg) +
       `<animate attributeName="opacity" from="0.95" to="0" dur="0.35s" begin="${expBeg}s" ${EASE} fill="freeze"/>` +
       `</rect>` +
-      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(suspW - 7)}" height="${SUSP_H - 7}" rx="5" fill="${P.pane}">` +
+      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
       animateAttr('x', rightX + 3.5, rightX, expDur, expBeg) +
       animateAttr('y', sy + 3.5, activePaneY, expDur, expBeg) +
-      animateAttr('width', suspW - 7, rightW, expDur, expBeg) +
+      animateAttr('width', sw - 7, rightW, expDur, expBeg) +
       animateAttr('height', SUSP_H - 7, ACTIVE_PANE_H, expDur, expBeg) +
       `</rect>` +
       `<g transform="translate(${round(smallTx)} ${round(smallTy)})">` +
@@ -1352,7 +1460,6 @@ export function renderUnified(input: RenderInput): RenderResult {
       localContent +
       `</g></g>`;
 
-    // Return value flies straight from callee's `return X` pane up into the highlighted call span in the shrunk pane!
     const fromX = tx + ((prev.expr ? (prev.expr[0] + prev.expr[1]) / 2 : prev.pane.length - 1) * calleeSize * CHAR);
     const fromY = calleeTy - 10;
     const toX = smallTx + ((s + e) / 2) * bChar * SUSP_SCALE;
@@ -1363,36 +1470,36 @@ export function renderUnified(input: RenderInput): RenderResult {
       P.vars[4],
       `M ${round(fromX)} ${round(fromY)} C ${round(fromX)} ${round(midY)}, ${round(toX)} ${round(midY)}, ${round(toX)} ${round(toY)}`,
       0.08,
-      0.62,
+      0.6,
       landAt,
       P,
       paneSize
     );
   } else if (animate && op?.kind === 'teardown' && returningCallerFrame && prev) {
-    // Void function returning: expand shrunk caller pane back down to full size!
     const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
-    const sy = slotY(prevIdx);
+    const sy = suspSlotY(prevIdx, prevPausedCallers.length);
+    const sw = suspSlotW(prevIdx, prevPausedCallers.length);
     const pText = step.pane;
     const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(pText.length, 14) * CHAR)));
     const smallTx = rightX + 16;
     const smallTy = sy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
     const fullTx = rightX + 20;
     const fullTy = activePaneY + ACTIVE_PANE_H / 2 + baseSize * 0.34;
-    const expBeg = 0.15;
+    const expBeg = 0.12;
     const expDur = 0.45;
     const innerExpr = renderPaneText(0, 0, pText, 0, pText.length, step.expr, P, scenario, step.activeFrameId, baseSize);
 
     out +=
-      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(suspW)}" height="${SUSP_H}" rx="8" fill="url(#${stripeId})" opacity="0.95">` +
+      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
       animateAttr('y', sy, activePaneY, expDur, expBeg) +
-      animateAttr('width', suspW, rightW, expDur, expBeg) +
+      animateAttr('width', sw, rightW, expDur, expBeg) +
       animateAttr('height', SUSP_H, ACTIVE_PANE_H, expDur, expBeg) +
       `<animate attributeName="opacity" from="0.95" to="0" dur="0.35s" begin="${expBeg}s" ${EASE} fill="freeze"/>` +
       `</rect>` +
-      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(suspW - 7)}" height="${SUSP_H - 7}" rx="5" fill="${P.pane}">` +
+      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
       animateAttr('x', rightX + 3.5, rightX, expDur, expBeg) +
       animateAttr('y', sy + 3.5, activePaneY, expDur, expBeg) +
-      animateAttr('width', suspW - 7, rightW, expDur, expBeg) +
+      animateAttr('width', sw - 7, rightW, expDur, expBeg) +
       animateAttr('height', SUSP_H - 7, ACTIVE_PANE_H, expDur, expBeg) +
       `</rect>` +
       `<g transform="translate(${round(smallTx)} ${round(smallTy)})">` +
@@ -1401,19 +1508,33 @@ export function renderUnified(input: RenderInput): RenderResult {
       `<animateTransform attributeName="transform" type="scale" from="${SUSP_SCALE}" to="1" dur="${expDur}s" begin="${expBeg}s" ${EASE} fill="freeze"/>` +
       innerExpr +
       `</g></g>`;
+  } else if (animate && op?.kind === 'enter') {
+    // Slide the callee's first statement straight from the code panel into the active pane (like scene.ts)!
+    const srcX = codeX + CODE_GUTTER + 18;
+    const srcY = codeRendered.lineYs[step.line];
+    const scale = CODE_SIZE / paneSize;
+    const beg = 0.42;
+    const dur = 0.55;
+    out +=
+      `<g opacity="0">${fade(0, 1, 0.28, 0.3)}${rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7)}</g>` +
+      `<g opacity="0">${show(beg)}` +
+      `<animateMotion dur="${round(dur)}s" begin="${round(beg)}s" path="M ${round(srcX)} ${round(srcY)} L ${round(tx)} ${round(ty)}" keyPoints="0;1" ${EASE} fill="freeze"/>` +
+      `<g transform="scale(${round(scale)})"><animateTransform attributeName="transform" type="scale" from="${round(scale)}" to="1" begin="${round(beg)}s" dur="${round(dur)}s" ${EASE} fill="freeze"/>` +
+      exprBg(0, 0, step.expr, P, paneSize) +
+      renderPaneText(0, 0, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize) +
+      `</g></g>`;
   } else {
-    // Standard active execution pane
-    let pMarkup = rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 8);
+    let pMarkup = rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7);
     pMarkup += exprBg(tx, ty, step.expr, P, paneSize);
 
     if (animate && op && prev && (op.kind === 'read' || op.kind === 'addr' || op.kind === 'eval' || op.kind === 'return_eval')) {
       const before = prev.pane;
       const [s, e] = op.span;
       const newText = op.value;
-      const at = op.kind === 'eval' ? 0.55 : T.prepare + T.travel;
+      const at = op.kind === 'eval' ? 0.52 : T.prepare + T.travel;
       const sx = tx + s * paneChar;
       const dx = (newText.length - (e - s)) * paneChar;
-      const markColor = op.kind === 'read' && op.garbage ? P.error : op.kind === 'eval' ? P.fg : P.read;
+      const markColor = op.kind === 'read' && op.ub ? P.error : op.kind === 'eval' ? P.fg : P.read;
       const markFill = op.kind === 'eval' ? P.derefFill : P.readFill;
 
       pMarkup +=
@@ -1464,15 +1585,8 @@ export function renderUnified(input: RenderInput): RenderResult {
         at + 0.05,
         0.28
       );
-    } else if (animate && op?.kind === 'write') {
-      const [s, e] = op.span;
-      pMarkup +=
-        `<g opacity="0">${fade(0, 1, 0.15, 0.08)}${fade(1, 0, 0.25, T.prepare + T.travel)}` +
-        `${markBox(tx + s * paneChar, ty, (e - s) * paneChar, P.write, P.writeFill)}</g>`;
-      pMarkup += renderPaneText(tx, ty, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize);
-    } else if (animate && op?.kind === 'pass_arg') {
-      // Highlight the exact argument span in the execution pane as it lifts off!
-      const [s, e] = op.arg.fromSpan;
+    } else if (animate && (op?.kind === 'write' || op?.kind === 'pass_arg')) {
+      const [s, e] = op.kind === 'write' ? op.span : op.arg.fromSpan;
       pMarkup +=
         `<g opacity="0">${fade(0, 1, 0.15, 0.08)}${fade(1, 0, 0.25, T.prepare + T.travel)}` +
         `${markBox(tx + s * paneChar, ty, (e - s) * paneChar, P.write, P.writeFill)}</g>`;
@@ -1481,30 +1595,36 @@ export function renderUnified(input: RenderInput): RenderResult {
       pMarkup += renderPaneText(tx, ty, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize);
     }
 
-    if (animate && op?.kind === 'enter') {
-      out += `<g opacity="0">${fade(0, 1, 0.35, 0.28)}${pMarkup}</g>`;
-    } else if (animate && op?.kind === 'copy') {
+    if (animate && op?.kind === 'copy') {
       out += `<g opacity="0">${fade(0, 1, 0.3, T.copyBegin)}${pMarkup}</g>`;
     } else {
       out += pMarkup;
     }
   }
 
-  // 11. Value Flights (reads, addr, writes, and single-motion pane -> param pass_arg flights!)
+  // 11. Value Flights (reads, addr, atomic struct writes, and single-motion pane -> param flights!)
+  const boxCentreOf = (id: string, isStruct?: boolean): [number, number] | null => {
+    if (isStruct) {
+      const st = placedStructs.get(id);
+      return st ? [st.x + st.w / 2, st.y + st.h / 2] : null;
+    }
+    const c = placedCells.get(id);
+    return c ? [c.x + c.w / 2, c.y + c.h / 2] : null;
+  };
+
   if (animate && op) {
     const flightTy = ty - 10;
     const spanCx = (sp: [number, number]): number => tx + ((sp[0] + sp[1]) / 2) * paneChar;
     const p = (...vals: number[]): string => vals.map(round).join(' ');
-    const midY = frameTopY + frameH + 14;
+    const midY = memBottomY + 10;
 
     if (op.kind === 'read' || (op.kind === 'return_eval' && op.readSlotId)) {
       const sid = op.kind === 'read' ? op.slotId : op.readSlotId!;
-      const cell = slotCell(sid);
-      if (cell) {
-        const sx = cell.x + cell.w / 2;
-        const sy = cell.y + cell.h / 2;
+      const pt = boxCentreOf(sid, op.kind === 'read' && op.isStruct);
+      if (pt) {
+        const [sx, sy] = pt;
         const dx = spanCx(op.span);
-        const col = op.kind === 'read' && op.garbage ? P.error : P.read;
+        const col = op.kind === 'read' && op.ub ? P.error : P.read;
         out += flyingPill(
           op.value,
           col,
@@ -1517,10 +1637,10 @@ export function renderUnified(input: RenderInput): RenderResult {
         );
       }
     } else if (op.kind === 'addr') {
-      const cell = slotCell(op.slotId);
-      if (cell) {
-        const sx = cell.x + 16;
-        const sy = cell.y - 10;
+      const c = placedCells.get(op.slotId);
+      if (c) {
+        const sx = c.x + 16;
+        const sy = c.y - 10;
         const dx = spanCx(op.span);
         out += flyingPill(
           op.value,
@@ -1534,11 +1654,10 @@ export function renderUnified(input: RenderInput): RenderResult {
         );
       }
     } else if (op.kind === 'write') {
-      const cell = slotCell(op.slotId);
-      if (cell) {
+      const pt = boxCentreOf(op.slotId, op.isStruct);
+      if (pt) {
         const sx = spanCx(op.span);
-        const ex = cell.x + cell.w / 2;
-        const ey = cell.y + cell.h / 2;
+        const [ex, ey] = pt;
         out += flyingPill(
           op.value,
           P.write,
@@ -1550,13 +1669,11 @@ export function renderUnified(input: RenderInput): RenderResult {
           paneSize
         );
       }
-    } else if (op.kind === 'pass_arg' && op.arg.kind !== 'ref') {
-      // Single-motion flight directly from the argument in the execution pane into the parameter cell!
-      const dest = slotCell(op.arg.paramId);
-      if (dest) {
+    } else if (op.kind === 'pass_arg') {
+      const pt = boxCentreOf(op.arg.destId, op.arg.isStruct);
+      if (pt) {
         const sx = spanCx(op.arg.fromSpan);
-        const ex = dest.x + dest.w / 2;
-        const ey = dest.y + dest.h / 2;
+        const [ex, ey] = pt;
         out += flyingPill(
           op.arg.value,
           P.write,
