@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
-import { type Browser, type Page, chromium } from 'playwright';
+import { type Browser, type Page, chromium, webkit } from 'playwright';
 
 import type { ExecutionTrace, LayoutTrace } from '../src/core/trace_format.ts';
 import { trace as traceSource } from '../src/node/tracing.ts';
@@ -37,7 +37,14 @@ interface PlayerElement extends HTMLElement {
 let browser: Browser | undefined;
 let page: Page;
 before(async () => {
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
+  const kind = process.env.BROWSER ?? 'chromium';
+  if (kind === 'webkit') {
+    browser = await webkit.launch();
+  } else if (kind === 'chromium') {
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
+  } else {
+    throw new Error(`Unsupported BROWSER=${kind}; expected "chromium" or "webkit"`);
+  }
 });
 after(() => browser?.close());
 beforeEach(async () => {
@@ -1411,7 +1418,8 @@ test('desktop website column keeps punning and bits within 80% viewport height, 
           const root = document.querySelector('.cv-player')!.getBoundingClientRect();
           const svg = p.svg.getBoundingClientRect();
           const btns = [...document.querySelector('.cv-transport')!.children].map(el => el.getBoundingClientRect());
-          const ctrlRows = new Set(btns.map(b => Math.round(b.top / 10))).size;
+          const centers = btns.map(b => b.top + b.height / 2).sort((a, b) => a - b);
+          const ctrlRows = centers.reduce((n, y, idx) => (idx === 0 || y - centers[idx - 1]! > 10 ? n + 1 : n), 0);
           return {
             stacked: p.g.stacked,
             flushRows: p.g.flushRows.length,
