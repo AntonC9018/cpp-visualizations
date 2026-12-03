@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE · Function execution &amp; stack frames (#92)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="player.css">
+<style>
+  html[data-theme=dark] { --page: #0d1117; --ink: #e6e9f1; --soft: #a4abbb; --card: #161b22; --line: #30363d; }
+  html[data-theme=light] { --page: #ffffff; --ink: #17202c; --soft: #4f5c6e; --card: #f6f8fa; --line: #d0d7de; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, sans-serif; }
+  main { max-width: 1020px; margin: 0 auto; padding: 24px 18px 140px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 17px; margin: 28px 0 4px; }
+  .note { color: var(--soft); margin: 0 0 14px; font-size: 14.5px; }
+  #about { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 24px; }
+  #about p { margin: 0 0 8px; }
+  #about ul { margin: 0; padding-left: 20px; color: var(--soft); font-size: 14px; }
+  #about li + li { margin-top: 4px; }
+  .scenario { margin-bottom: 34px; }
+  .proto-caption {
+    padding: 0.45rem 0.85rem;
+    border-top: 1px solid var(--cv-border);
+    background: var(--cv-chrome);
+    color: var(--cv-subtle);
+    font-size: 0.83rem;
+  }
+  kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; }
+  #bar {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20;
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px;
+    background: #fff200; color: #111; box-shadow: 0 6px 24px rgba(0, 0, 0, .45);
+    font: 600 13.5px system-ui, sans-serif; white-space: nowrap; max-width: calc(100vw - 16px);
+  }
+  #bar button {
+    font: inherit; color: #fff200; background: #111; border: 0;
+    border-radius: 999px; padding: 4px 11px; cursor: pointer;
+  }
+  #bar button:hover { opacity: .88; }
+  #bar .label { min-width: 19em; text-align: center; }
+  @media (max-width: 640px) { #bar { font-size: 12px; } #bar .label { min-width: 0; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>PROTOTYPE · Function execution &amp; stack frames (#92)</h1>
+  <p class="note">
+    Three radically different visual models for function calls, argument passing, return values, and reference parameters
+    (no return addresses or stack-pointer gaps). Flip variants with <kbd>◀</kbd>/<kbd>▶</kbd> or
+    <kbd>A</kbd>/<kbd>B</kbd>/<kbd>C</kbd> (<kbd>[</kbd>/<kbd>]</kbd>) — every scenario keeps its current step across
+    variant switches so you can compare the exact same moment in all three designs.
+  </p>
+  <div id="about"></div>
+  <div id="sections"></div>
+</main>
+<nav id="bar" aria-label="Prototype variant switcher">
+  <button id="prev" type="button" aria-label="Previous variant">◀</button>
+  <span class="label" id="label"></span>
+  <button id="next" type="button" aria-label="Next variant">▶</button>
+  <button id="theme" type="button">theme</button>
+</nav>
+<script defer src="function-execution-prototype.js"></script>
+</body>
+</html>

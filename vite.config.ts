@@ -30,6 +30,11 @@ const BUILD_ENTRIES: Record<string, BuildEntry> = {
     name: 'CoursePlaygroundBundle',
     fileName: 'playground.js',
   },
+  'fn-proto': {
+    entry: resolve(ROOT, 'src/player/function_execution_prototype.ts'),
+    name: 'FnProtoBundle',
+    fileName: 'function-execution-prototype.js',
+  },
 };
 
 export default defineConfig(({ mode }) => {
