@@ -12,6 +12,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const MARGIN = 28;
   const FRAME = { side: 4, stroke: 2.5 };
   const GAP = 2 * FRAME.side + FRAME.stroke;
+  const MAX_SCALE = 0.6;
   const DIM = 0.5;
   const T = {
     prepare: 0.55,
@@ -19,8 +20,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     settle: 0.6,
     follow: 0.9,
     writeHold: 0.8,
-    copyBegin: 0.15,
     copyTravel: 1,
+    evaluate: 0.6,
     // Instant playback: how long each settled state shows before the next.
     instantHold: 0.8
   };
@@ -199,6 +200,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       ]
     };
   }
+  function mainReturnStep(zone, frames, slots) {
+    return {
+      line: zone.closeBraceLine,
+      activeFrameId: "main",
+      frames,
+      slots,
+      pane: "return 0;  /* implicit */",
+      expr: [0, 9],
+      implicitReturn: zone,
+      op: { kind: "implicit_return", frameId: "main", afterLine: zone.afterLine, closeBraceLine: zone.closeBraceLine, codeText: "return 0;" },
+      caption: "End of main: implicit `return 0;` pops into view (also clickable between the last statement and `}`)."
+    };
+  }
   function buildScenarioAdd() {
     const source = [
       "int add(int a, int b) {",
@@ -223,11 +237,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const addScope = { frameId: "add", names: { a: "add.a", b: "add.b", sum: "add.sum" } };
     const mainScope = { frameId: "main", names: { x: "main.x", y: "main.y", s: "main.s" } };
     const lineScopes = [addScope, addScope, addScope, addScope, mainScope, mainScope, mainScope, mainScope, mainScope];
+    const mainZone = { frameId: "main", afterLine: 7, closeBraceLine: 8, codeText: "return 0;" };
     const mainOnly = [{ id: "main", depth: 0, fnName: "main", headerLine: 4, status: "active", phase: "full" }];
     const callPane = "int s = add(1, 6)";
     const callSpan = spanOf(callPane, "add(1, 6)");
     const withAddParams = [
       { id: "main", depth: 0, fnName: "main", headerLine: 4, status: "active", phase: "full" },
+      { id: "add", depth: 1, fnName: "add", headerLine: 0, status: "active", phase: "params" }
+    ];
+    const pushedBeforeAdd = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 4, status: "paused", phase: "full", pausedLine: 7, pausedPane: callPane, callSpan },
       { id: "add", depth: 1, fnName: "add", headerLine: 0, status: "active", phase: "params" }
     ];
     const inAdd = [
@@ -308,7 +327,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         expr: callSpan,
         op: { kind: "alloc_params", frameId: "add", callerFrameId: "main" },
-        caption: "Allocate add’s frame for parameters a and b (switch `alloc:` style in bottom bar to compare highlights)."
+        caption: "Allocate add’s parameter slots a and b (beam mode links header declarations to memory)."
       },
       {
         line: 7,
@@ -331,6 +350,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         caption: "Argument 6 flies from the pane into parameter b."
       },
       {
+        line: 7,
+        activeFrameId: "main",
+        frames: pushedBeforeAdd,
+        slots: s6,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan },
+        caption: "Push main’s execution pane onto the suspended stack (shrinks with striped borders & dimmed tether)."
+      },
+      {
         line: 1,
         activeFrameId: "add",
         frames: inAdd,
@@ -338,7 +366,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: "int sum = a + b",
         expr: spanOf("int sum = a + b", "a + b"),
         op: { kind: "enter", frameId: "add", callerFrameId: "main", callSpan, enlarges: true },
-        caption: "Jump to add: local sum allocates, enlarging add’s frame; main’s pane shrinks with striped borders."
+        caption: "Jump to add: local sum allocates (enlarging add’s frame) and line 2 slides into the pane."
       },
       {
         line: 1,
@@ -419,15 +447,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: spanOf("int s = 7", "7"),
         op: { kind: "write", slotId: "main.s", value: "7", span: spanOf("int s = 7", "7"), destSpan: spanOf("int s = 7", "s") },
         caption: "Store 7 into main’s s."
-      }
+      },
+      mainReturnStep(mainZone, addDead, s14)
     ];
     return {
       id: "add",
       title: "1. Value parameters & return value",
-      note: "Header-style sharp horizontal frames, highlighted param allocation (3 switchable iterations), and combined return + teardown.",
+      note: "Beam param allocation, separate push-pane and jump-enter steps, combined return + teardown, and implicit `return 0;` in `main`.",
       source,
       lineScopes,
-      voidReturnZones: [],
+      implicitReturnZones: [mainZone],
       slivers: [stdSliver("slv-add", 1, 76, "main", 8)],
       structs: {},
       slotDefs,
@@ -453,11 +482,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const bumpScope = { frameId: "bump", names: { a: "bump.a" } };
     const mainScope = { frameId: "main", names: { a: "main.a" } };
     const lineScopes = [bumpScope, bumpScope, bumpScope, mainScope, mainScope, mainScope, mainScope];
+    const bumpZone = { frameId: "bump", afterLine: 1, closeBraceLine: 2, codeText: "return;" };
+    const mainZone = { frameId: "main", afterLine: 5, closeBraceLine: 6, codeText: "return 0;" };
     const mainOnly = [{ id: "main", depth: 0, fnName: "main", headerLine: 3, status: "active", phase: "full" }];
     const callPane = "bump(5)";
     const callSpan = [0, callPane.length];
     const withBump = [
       { id: "main", depth: 0, fnName: "main", headerLine: 3, status: "active", phase: "full" },
+      { id: "bump", depth: 1, fnName: "bump", headerLine: 0, status: "active", phase: "params" }
+    ];
+    const pushedBeforeBump = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 3, status: "paused", phase: "full", pausedLine: 5, pausedPane: callPane, callSpan },
       { id: "bump", depth: 1, fnName: "bump", headerLine: 0, status: "active", phase: "params" }
     ];
     const inBump = [
@@ -511,7 +546,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         expr: callSpan,
         op: { kind: "alloc_params", frameId: "bump", callerFrameId: "main" },
-        caption: "Allocate bump’s frame for parameter a (address 84)."
+        caption: "Allocate bump’s parameter a (address 84)."
       },
       {
         line: 5,
@@ -522,6 +557,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: callSpan,
         op: { kind: "pass_arg", frameId: "bump", arg: { destId: "bump.a", value: "5", fromSpan: spanOf(callPane, "5"), kind: "val" } },
         caption: "5 flies into bump’s separate parameter a."
+      },
+      {
+        line: 5,
+        activeFrameId: "main",
+        frames: pushedBeforeBump,
+        slots: s3,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 1,
@@ -570,9 +614,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s7,
         pane: "return;  /* implicit */",
         expr: [0, 7],
-        implicitReturn: { frameId: "bump", afterLine: 1, closeBraceLine: 2 },
-        op: { kind: "implicit_return", frameId: "bump", afterLine: 1, closeBraceLine: 2 },
-        caption: "End of void function: implicit `return;` pops into view (also clickable between line 2 and `}`)."
+        implicitReturn: bumpZone,
+        op: { kind: "implicit_return", frameId: "bump", afterLine: 1, closeBraceLine: 2, codeText: "return;" },
+        caption: "End of void function: implicit `return;` pops into view (clickable between line 2 and `}`)."
       },
       {
         line: 5,
@@ -581,16 +625,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s8,
         pane: callPane,
         op: { kind: "teardown", frameId: "bump", callerFrameId: "main" },
-        caption: "Return to main and tear down bump’s variables together (6 lingers faintly; main’s a stays 5)."
-      }
+        caption: "Return to main and tear down bump’s variables together (main’s a stays 5)."
+      },
+      mainReturnStep(mainZone, bumpDead, s8)
     ];
     return {
       id: "bump",
-      title: "2. Void function & shadowed name (implicit return)",
-      note: "Reaching `}` in a `void` function pops an implicit `return;` into view — click between line 2 and `}` anytime to jump straight to it.",
+      title: "2. Void function & shadowed name (implicit returns)",
+      note: "Implicit `return;` at the end of `bump` and implicit `return 0;` at the end of `main` — both clickable before `}`.",
       source,
       lineScopes,
-      voidReturnZones: [{ frameId: "bump", afterLine: 1, closeBraceLine: 2 }],
+      implicitReturnZones: [bumpZone, mainZone],
       slivers: [stdSliver("slv-bump", 1, 68, "main", 6)],
       structs: {},
       slotDefs,
@@ -616,11 +661,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const resetScope = { frameId: "reset", names: { amount: "reset.amount" } };
     const mainScope = { frameId: "main", names: { apples: "main.apples" } };
     const lineScopes = [resetScope, resetScope, resetScope, mainScope, mainScope, mainScope, mainScope];
+    const resetZone = { frameId: "reset", afterLine: 1, closeBraceLine: 2, codeText: "return;" };
+    const mainZone = { frameId: "main", afterLine: 5, closeBraceLine: 6, codeText: "return 0;" };
     const mainOnly = [{ id: "main", depth: 0, fnName: "main", headerLine: 3, status: "active", phase: "full" }];
     const callPane = "reset(apples)";
     const callSpan = [0, callPane.length];
     const withReset = [
       { id: "main", depth: 0, fnName: "main", headerLine: 3, status: "active", phase: "full" },
+      { id: "reset", depth: 1, fnName: "reset", headerLine: 0, status: "active", phase: "params" }
+    ];
+    const pushedBeforeReset = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 3, status: "paused", phase: "full", pausedLine: 5, pausedPane: callPane, callSpan },
       { id: "reset", depth: 1, fnName: "reset", headerLine: 0, status: "active", phase: "params" }
     ];
     const inReset = [
@@ -664,7 +715,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         expr: callSpan,
         op: { kind: "alloc_params", frameId: "reset", callerFrameId: "main" },
-        caption: "Allocate reset’s frame for reference parameter amount (address 84)."
+        caption: "Allocate reset’s reference parameter amount (address 84)."
       },
       {
         line: 5,
@@ -673,12 +724,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s2,
         pane: callPane,
         expr: callSpan,
-        op: {
-          kind: "pass_arg",
-          frameId: "reset",
-          arg: { destId: "reset.amount", value: "64", fromSpan: spanOf(callPane, "apples"), kind: "ref", targetSlotId: "main.apples" }
-        },
+        op: { kind: "pass_arg", frameId: "reset", arg: { destId: "reset.amount", value: "64", fromSpan: spanOf(callPane, "apples"), kind: "ref", targetSlotId: "main.apples" } },
         caption: "Bind amount: stores address 64 in a dashed cell with a dashed arrow to main’s apples."
+      },
+      {
+        line: 5,
+        activeFrameId: "main",
+        frames: pushedBeforeReset,
+        slots: s2,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 1,
@@ -717,8 +773,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s5,
         pane: "return;  /* implicit */",
         expr: [0, 7],
-        implicitReturn: { frameId: "reset", afterLine: 1, closeBraceLine: 2 },
-        op: { kind: "implicit_return", frameId: "reset", afterLine: 1, closeBraceLine: 2 },
+        implicitReturn: resetZone,
+        op: { kind: "implicit_return", frameId: "reset", afterLine: 1, closeBraceLine: 2, codeText: "return;" },
         caption: "Implicit `return;` at the end of void function reset."
       },
       {
@@ -729,7 +785,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         op: { kind: "teardown", frameId: "reset", callerFrameId: "main" },
         caption: "Return to main and tear down reset together; main’s apples keeps 0."
-      }
+      },
+      mainReturnStep(mainZone, resetDead, s6)
     ];
     return {
       id: "ref",
@@ -737,7 +794,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       note: "Real 8-byte dashed cell holding target address `64` + dashed tangent-aligned arrow.",
       source,
       lineScopes,
-      voidReturnZones: [{ frameId: "reset", afterLine: 1, closeBraceLine: 2 }],
+      implicitReturnZones: [resetZone, mainZone],
       slivers: [stdSliver("slv-ref", 1, 68, "main", 6)],
       structs: {},
       slotDefs,
@@ -763,11 +820,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const setScope = { frameId: "setOne", names: { p: "setOne.p" } };
     const mainScope = { frameId: "main", names: { a: "main.a" } };
     const lineScopes = [setScope, setScope, setScope, mainScope, mainScope, mainScope, mainScope];
+    const setZone = { frameId: "setOne", afterLine: 1, closeBraceLine: 2, codeText: "return;" };
+    const mainZone = { frameId: "main", afterLine: 5, closeBraceLine: 6, codeText: "return 0;" };
     const mainOnly = [{ id: "main", depth: 0, fnName: "main", headerLine: 3, status: "active", phase: "full" }];
     const callPane = "setOne(64)";
     const callSpan = [0, callPane.length];
     const withSet = [
       { id: "main", depth: 0, fnName: "main", headerLine: 3, status: "active", phase: "full" },
+      { id: "setOne", depth: 1, fnName: "setOne", headerLine: 0, status: "active", phase: "params" }
+    ];
+    const pushedBeforeSet = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 3, status: "paused", phase: "full", pausedLine: 5, pausedPane: callPane, callSpan },
       { id: "setOne", depth: 1, fnName: "setOne", headerLine: 0, status: "active", phase: "params" }
     ];
     const inSet = [
@@ -821,7 +884,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         expr: callSpan,
         op: { kind: "alloc_params", frameId: "setOne", callerFrameId: "main" },
-        caption: "Allocate setOne’s frame for pointer parameter p (address 84)."
+        caption: "Allocate setOne’s pointer parameter p (address 84)."
       },
       {
         line: 5,
@@ -832,6 +895,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: callSpan,
         op: { kind: "pass_arg", frameId: "setOne", arg: { destId: "setOne.p", value: "64", fromSpan: spanOf(callPane, "64"), kind: "ptr", targetSlotId: "main.a" } },
         caption: "64 flies into solid 8-byte pointer cell p with a solid arrow to main’s a."
+      },
+      {
+        line: 5,
+        activeFrameId: "main",
+        frames: pushedBeforeSet,
+        slots: s3,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 1,
@@ -870,8 +942,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s6,
         pane: "return;  /* implicit */",
         expr: [0, 7],
-        implicitReturn: { frameId: "setOne", afterLine: 1, closeBraceLine: 2 },
-        op: { kind: "implicit_return", frameId: "setOne", afterLine: 1, closeBraceLine: 2 },
+        implicitReturn: setZone,
+        op: { kind: "implicit_return", frameId: "setOne", afterLine: 1, closeBraceLine: 2, codeText: "return;" },
         caption: "Implicit `return;` at the end of void function setOne."
       },
       {
@@ -882,7 +954,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         op: { kind: "teardown", frameId: "setOne", callerFrameId: "main" },
         caption: "Return to main and tear down setOne together; main’s a holds 1."
-      }
+      },
+      mainReturnStep(mainZone, setDead, s7)
     ];
     return {
       id: "ptr",
@@ -890,7 +963,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       note: "Solid cell + solid arrow for explicit `int* p` vs dashed cell + dashed arrow for `int& amount`.",
       source,
       lineScopes,
-      voidReturnZones: [{ frameId: "setOne", afterLine: 1, closeBraceLine: 2 }],
+      implicitReturnZones: [setZone, mainZone],
       slivers: [stdSliver("slv-ptr", 1, 68, "main", 6)],
       structs: {},
       slotDefs,
@@ -922,6 +995,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const incScope = { frameId: "incDbl", names: { n: "incDbl.n", d: "incDbl.d" } };
     const mainScope = { frameId: "main", names: { r: "main.r" } };
     const lineScopes = [dblScope, dblScope, dblScope, incScope, incScope, incScope, incScope, mainScope, mainScope, mainScope];
+    const mainZone = { frameId: "main", afterLine: 8, closeBraceLine: 9, codeText: "return 0;" };
     const mainCall = "int r = incDbl(3)";
     const mainCallSpan = spanOf(mainCall, "incDbl(3)");
     const incCall = "int d = dbl(4)";
@@ -931,12 +1005,21 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       { id: "main", depth: 0, fnName: "main", headerLine: 7, status: "active", phase: "full" },
       { id: "incDbl", depth: 1, fnName: "incDbl", headerLine: 3, status: "active", phase: "params" }
     ];
+    const fPushInc = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 7, status: "paused", phase: "full", pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
+      { id: "incDbl", depth: 1, fnName: "incDbl", headerLine: 3, status: "active", phase: "params" }
+    ];
     const fInInc = [
       { id: "main", depth: 0, fnName: "main", headerLine: 7, status: "paused", phase: "full", pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
       { id: "incDbl", depth: 1, fnName: "incDbl", headerLine: 3, status: "active", phase: "full" }
     ];
     const fDblParams = [
       ...fInInc,
+      { id: "dbl", depth: 2, fnName: "dbl", headerLine: 0, status: "active", phase: "params" }
+    ];
+    const fPushDbl = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 7, status: "paused", phase: "full", pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
+      { id: "incDbl", depth: 1, fnName: "incDbl", headerLine: 3, status: "paused", phase: "full", pausedLine: 4, pausedPane: incCall, callSpan: incCallSpan },
       { id: "dbl", depth: 2, fnName: "dbl", headerLine: 0, status: "active", phase: "params" }
     ];
     const fInDbl = [
@@ -982,7 +1065,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: mainCall,
         expr: mainCallSpan,
         op: { kind: "alloc_params", frameId: "incDbl", callerFrameId: "main" },
-        caption: "Allocate incDbl’s frame for parameter n."
+        caption: "Allocate incDbl’s parameter n."
       },
       {
         line: 8,
@@ -993,6 +1076,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: mainCallSpan,
         op: { kind: "pass_arg", frameId: "incDbl", arg: { destId: "incDbl.n", value: "3", fromSpan: spanOf(mainCall, "3"), kind: "val" } },
         caption: "Argument 3 flies into incDbl’s parameter n."
+      },
+      {
+        line: 8,
+        activeFrameId: "main",
+        frames: fPushInc,
+        slots: s2,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan: mainCallSpan },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 4,
@@ -1032,7 +1124,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: incCall,
         expr: incCallSpan,
         op: { kind: "alloc_params", frameId: "dbl", callerFrameId: "incDbl" },
-        caption: "Allocate dbl’s frame for parameter k (address 108)."
+        caption: "Allocate dbl’s parameter k (address 108)."
       },
       {
         line: 4,
@@ -1045,6 +1137,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         caption: "Argument 4 flies into dbl’s parameter k."
       },
       {
+        line: 4,
+        activeFrameId: "incDbl",
+        frames: fPushDbl,
+        slots: s7,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "incDbl", callSpan: incCallSpan },
+        caption: "Push incDbl’s execution pane onto the suspended stack (same width as main’s)."
+      },
+      {
         line: 1,
         activeFrameId: "dbl",
         frames: fInDbl,
@@ -1052,7 +1153,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: "return k + k",
         expr: spanOf("return k + k", "k + k"),
         op: { kind: "enter", frameId: "dbl", callerFrameId: "incDbl", callSpan: incCallSpan, enlarges: false },
-        caption: "Jump to dbl: three frames live; suspended panes stack tidily above `return k + k`."
+        caption: "Jump to dbl: three frames live; uniform-width suspended panes stack above `return k + k`."
       },
       {
         line: 1,
@@ -1082,7 +1183,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: "int d = 8",
         expr: spanOf("int d = 8", "8"),
         op: { kind: "return_sub", frameId: "dbl", callerFrameId: "incDbl", value: "8", callSpan: incCallSpan },
-        caption: "8 replaces dbl(4), dbl’s variables tear down, and main’s pane glides smoothly down in sync."
+        caption: "8 replaces dbl(4), dbl tears down, and main’s pane glides smoothly down in sync."
       },
       {
         line: 4,
@@ -1122,7 +1223,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: "int r = 8",
         expr: spanOf("int r = 8", "8"),
         op: { kind: "return_sub", frameId: "incDbl", callerFrameId: "main", value: "8", callSpan: mainCallSpan },
-        caption: "8 replaces incDbl(3) and tears down incDbl’s variables together in one animation."
+        caption: "8 replaces incDbl(3) and tears down incDbl together in one animation."
       },
       {
         line: 8,
@@ -1133,15 +1234,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: spanOf("int r = 8", "8"),
         op: { kind: "write", slotId: "main.r", value: "8", span: spanOf("int r = 8", "8"), destSpan: spanOf("int r = 8", "r") },
         caption: "Store 8 into main’s r."
-      }
+      },
+      mainReturnStep(mainZone, fIncDead, s16)
     ];
     return {
       id: "nested",
       title: "5. Nested calls (3 frames deep)",
-      note: "Smooth synchronized return animation (no pane obstruction), combined return + teardown, and fixed `return d` highlight.",
+      note: "Uniform-width suspended panes, separate push & enter steps, synchronized return drop, and implicit `return 0;` in `main`.",
       source,
       lineScopes,
-      voidReturnZones: [],
+      implicitReturnZones: [mainZone],
       slivers: [
         stdSliver("slv-n1", 1, 68, "main", 9),
         stdSliver("slv-n2", 2, 92, "incDbl", 5)
@@ -1169,28 +1271,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       "}"
     ];
     const structs = {
-      "main.box": {
-        id: "main.box",
-        frameId: "main",
-        name: "box",
-        type: "Box",
-        address: 72,
-        size: 8,
-        colorIdx: 2,
-        fieldIds: ["main.box.tag", "main.box.val"],
-        isParam: false
-      },
-      "tweak.b": {
-        id: "tweak.b",
-        frameId: "tweak",
-        name: "b",
-        type: "Box",
-        address: 96,
-        size: 8,
-        colorIdx: 3,
-        fieldIds: ["tweak.b.tag", "tweak.b.val"],
-        isParam: true
-      }
+      "main.box": { id: "main.box", frameId: "main", name: "box", type: "Box", address: 72, size: 8, colorIdx: 2, fieldIds: ["main.box.tag", "main.box.val"], isParam: false },
+      "tweak.b": { id: "tweak.b", frameId: "tweak", name: "b", type: "Box", address: 96, size: 8, colorIdx: 3, fieldIds: ["tweak.b.tag", "tweak.b.val"], isParam: true }
     };
     const slotDefs = {
       "main.n": { id: "main.n", physId: "p0", frameId: "main", name: "n", label: "n", type: "int", kind: "val", isParam: false, address: 64, size: 4, colorIdx: 0 },
@@ -1219,11 +1301,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       mainScope,
       mainScope
     ];
+    const tweakZone = { frameId: "tweak", afterLine: 5, closeBraceLine: 6, codeText: "return;" };
+    const mainZone = { frameId: "main", afterLine: 11, closeBraceLine: 12, codeText: "return 0;" };
     const mainOnly = [{ id: "main", depth: 0, fnName: "main", headerLine: 7, status: "active", phase: "full" }];
     const callPane = "tweak({'A', 7})";
     const callSpan = [0, callPane.length];
     const withTweak = [
       { id: "main", depth: 0, fnName: "main", headerLine: 7, status: "active", phase: "full" },
+      { id: "tweak", depth: 1, fnName: "tweak", headerLine: 4, status: "active", phase: "params" }
+    ];
+    const pushedBeforeTweak = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 7, status: "paused", phase: "full", pausedLine: 11, pausedPane: callPane, callSpan },
       { id: "tweak", depth: 1, fnName: "tweak", headerLine: 4, status: "active", phase: "params" }
     ];
     const inTweak = [
@@ -1300,7 +1388,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         expr: callSpan,
         op: { kind: "alloc_params", frameId: "tweak", callerFrameId: "main" },
-        caption: "Allocate tweak’s frame for struct parameter b (wraps cleanly onto a second row when horizontal width exceeds the row budget)."
+        caption: "Allocate tweak’s struct parameter b (wraps cleanly onto row 2)."
       },
       {
         line: 11,
@@ -1311,6 +1399,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: callSpan,
         op: { kind: "pass_arg", frameId: "tweak", arg: { destId: "tweak.b", value: "{'A', 7}", fromSpan: spanOf(callPane, "{'A', 7}"), kind: "val", isStruct: true } },
         caption: "Pass {'A', 7} by value into tweak’s parameter b in one motion."
+      },
+      {
+        line: 11,
+        activeFrameId: "main",
+        frames: pushedBeforeTweak,
+        slots: s6,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 5,
@@ -1339,8 +1436,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s8,
         pane: "return;  /* implicit */",
         expr: [0, 7],
-        implicitReturn: { frameId: "tweak", afterLine: 5, closeBraceLine: 6 },
-        op: { kind: "implicit_return", frameId: "tweak", afterLine: 5, closeBraceLine: 6 },
+        implicitReturn: tweakZone,
+        op: { kind: "implicit_return", frameId: "tweak", afterLine: 5, closeBraceLine: 6, codeText: "return;" },
         caption: "Implicit `return;` at the end of void function tweak."
       },
       {
@@ -1351,15 +1448,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: callPane,
         op: { kind: "teardown", frameId: "tweak", callerFrameId: "main" },
         caption: "Return to main and tear down tweak together; main’s box remains {'A', 7}."
-      }
+      },
+      mainReturnStep(mainZone, tweakDead, s9)
     ];
     return {
       id: "struct",
       title: "6. Struct by value (horizontal wrap & atomic struct copy)",
-      note: "Demonstrates horizontal frame wrapping when a row gets too wide, original `scene.ts` struct layout, and implicit `return;`.",
+      note: "Demonstrates horizontal wrapping, scrollable code when tall, atomic `{'A', 7}` copy, and implicit returns.",
       source,
       lineScopes,
-      voidReturnZones: [{ frameId: "tweak", afterLine: 5, closeBraceLine: 6 }],
+      implicitReturnZones: [tweakZone, mainZone],
       slivers: [stdSliver("slv-struct", 1, 80, "main", 12)],
       structs,
       slotDefs,
@@ -1412,13 +1510,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       mainScope,
       mainScope
     ];
+    const seedZone = { frameId: "seed", afterLine: 1, closeBraceLine: 2, codeText: "return;" };
+    const peekZone = { frameId: "peek", afterLine: 7, closeBraceLine: 8, codeText: "return;" };
+    const mainZone = { frameId: "main", afterLine: 12, closeBraceLine: 13, codeText: "return 0;" };
     const fMain = [{ id: "main", depth: 0, fnName: "main", headerLine: 9, status: "active", phase: "full" }];
+    const fPushSeed = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 9, status: "paused", phase: "full", pausedLine: 11, pausedPane: "seed()", callSpan: [0, 6] }
+    ];
     const fInSeed = [
       { id: "main", depth: 0, fnName: "main", headerLine: 9, status: "paused", phase: "full", pausedLine: 11, pausedPane: "seed()", callSpan: [0, 6] },
       { id: "seed", depth: 1, fnName: "seed", headerLine: 0, status: "active", phase: "full" }
     ];
     const fSeedDead = [
       { id: "main", depth: 0, fnName: "main", headerLine: 9, status: "active", phase: "full" },
+      { id: "seed", depth: 1, fnName: "seed", headerLine: 0, status: "dead", phase: "full" }
+    ];
+    const fPushPeek = [
+      { id: "main", depth: 0, fnName: "main", headerLine: 9, status: "paused", phase: "full", pausedLine: 12, pausedPane: "peek()", callSpan: [0, 6] },
       { id: "seed", depth: 1, fnName: "seed", headerLine: 0, status: "dead", phase: "full" }
     ];
     const fInPeek = [
@@ -1453,7 +1561,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: "int base = 1",
         expr: spanOf("int base = 1", "1"),
         op: { kind: "write", slotId: "main.base", value: "1", span: spanOf("int base = 1", "1"), destSpan: spanOf("int base = 1", "base") },
-        caption: "main initializes base = 1 at address 64."
+        caption: "main initializes base = 1 at address 64 (code panel scrolls automatically & via mouse wheel)."
       },
       {
         line: 11,
@@ -1464,6 +1572,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: [0, 6],
         op: { kind: "copy" },
         caption: "main calls seed()."
+      },
+      {
+        line: 11,
+        activeFrameId: "main",
+        frames: fPushSeed,
+        slots: s0,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan: [0, 6] },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 1,
@@ -1492,8 +1609,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s3,
         pane: "return;  /* implicit */",
         expr: [0, 7],
-        implicitReturn: { frameId: "seed", afterLine: 1, closeBraceLine: 2 },
-        op: { kind: "implicit_return", frameId: "seed", afterLine: 1, closeBraceLine: 2 },
+        implicitReturn: seedZone,
+        op: { kind: "implicit_return", frameId: "seed", afterLine: 1, closeBraceLine: 2, codeText: "return;" },
         caption: "Implicit `return;` at the end of void function seed."
       },
       {
@@ -1514,6 +1631,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         expr: [0, 6],
         op: { kind: "copy" },
         caption: "main calls peek() — reusing address 84."
+      },
+      {
+        line: 12,
+        activeFrameId: "main",
+        frames: fPushPeek,
+        slots: s4,
+        pane: "",
+        op: { kind: "push_pane", callerFrameId: "main", callSpan: [0, 6] },
+        caption: "Push main’s execution pane onto the suspended stack."
       },
       {
         line: 6,
@@ -1602,8 +1728,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         slots: s13,
         pane: "return;  /* implicit */",
         expr: [0, 7],
-        implicitReturn: { frameId: "peek", afterLine: 7, closeBraceLine: 8 },
-        op: { kind: "implicit_return", frameId: "peek", afterLine: 7, closeBraceLine: 8 },
+        implicitReturn: peekZone,
+        op: { kind: "implicit_return", frameId: "peek", afterLine: 7, closeBraceLine: 8, codeText: "return;" },
         caption: "Implicit `return;` at the end of void function peek."
       },
       {
@@ -1614,18 +1740,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         pane: "peek()",
         op: { kind: "teardown", frameId: "peek", callerFrameId: "main" },
         caption: "peek ends: names disappear while 42, ?, 43, ? linger in memory."
-      }
+      },
+      mainReturnStep(mainZone, fPeekDead, s14)
     ];
     return {
       id: "reuse",
       title: "7. Stack reuse & uninitialized reads (UB)",
-      note: "`seed` leaves `42` at address `84`; `peek` claims `84` (`reused`) and `88` (`fresh`), with `⚠ UB` on uninitialized reads and implicit returns.",
+      note: "Compact viewport height (≤ 76%) with scrollable code panel (wheel-scroll or drag scrollbar; auto-scrolls to active line), plus implicit `return 0;` in `main`.",
       source,
       lineScopes,
-      voidReturnZones: [
-        { frameId: "seed", afterLine: 1, closeBraceLine: 2 },
-        { frameId: "peek", afterLine: 7, closeBraceLine: 8 }
-      ],
+      implicitReturnZones: [seedZone, peekZone, mainZone],
       slivers: [stdSliver("slv-reuse", 1, 68, "main", 12)],
       structs: {},
       slotDefs,
@@ -1665,6 +1789,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const SLIVER_W = 14;
   const STRUCT_BREAK = FRAME.side + FRAME.stroke + 4;
   const MAX_HORIZONTAL_ROW_W = 600;
+  const STEP_HOLD = 0.75;
+  const CODE_TOP_PAD = 46;
   function slotColor(P, def) {
     if (def.fieldColorIdx !== void 0) {
       return P.fields[def.fieldColorIdx % P.fields.length];
@@ -1676,34 +1802,35 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function stepDuration(step) {
     const op = step.op;
-    if (!op) return 0.4;
+    if (!op) return 0.75;
     switch (op.kind) {
       case "copy":
-        return T.copyBegin + T.copyTravel + 0.15;
+        return 0.3 + T.copyTravel + 0.25 + STEP_HOLD;
       case "alloc_params":
-        return 0.95;
+        return 0.9 + 0.45 + STEP_HOLD;
       case "read":
       case "addr":
-        return T.prepare + T.travel + T.settle;
+      case "return_eval":
+        return T.prepare + T.travel + T.settle + STEP_HOLD;
       case "eval":
-        return 1.05;
+        return T.evaluate + T.settle + STEP_HOLD;
       case "write":
-        return T.prepare + T.travel + T.writeHold * 0.7;
+        return T.writeHold + T.travel + T.settle + 0.45 + STEP_HOLD;
       case "pass_arg":
-        return T.prepare + T.travel + 0.35;
+        return T.writeHold + T.travel + T.settle + STEP_HOLD;
+      case "push_pane":
+        return 0.85 + STEP_HOLD;
       case "enter":
-        return 1.1;
+        return 1.6 + STEP_HOLD;
       case "alias":
       case "deref":
-        return T.prepare + T.follow + 0.5;
-      case "return_eval":
-        return T.prepare + T.travel + 0.45;
+        return T.prepare + T.follow + T.settle + STEP_HOLD;
       case "implicit_return":
-        return 0.75;
+        return 0.65 + STEP_HOLD;
       case "return_sub":
-        return 1.45;
+        return 1.75 + STEP_HOLD;
       case "teardown":
-        return 0.95;
+        return 0.85 + STEP_HOLD;
     }
   }
   function colorForToken(token, P, scenario, frameId, extraNames, isMember = false) {
@@ -1766,7 +1893,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function flyingPill(value, color, path, begin, travel, end, P, size = PANE_SIZE) {
     const ch = size * CHAR;
     const half = Math.max(24, value.length * ch / 2 + 11);
-    return `<g opacity="0">${fade(0, 0.55, 0.2, begin)}${fade(0.55, 0, 0.2, end - 0.15)}<path d="${path}" fill="none" stroke="${color}" stroke-width="3"/></g><g opacity="0">${fade(0, 1, 0.12, begin)}${hide(end)}` + rect(-half, -22, 2 * half, 44, P.panel, color, 9, 2.5) + text(0, 9, value, size, P.fg, "middle") + `<animateMotion begin="${round(begin)}s" dur="${round(travel)}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+    return `<g opacity="0">${fade(0, 0.55, 0.25, begin)}${fade(0.55, 0, 0.2, end - 0.18)}<path d="${path}" fill="none" stroke="${color}" stroke-width="3"/></g><g opacity="0">${fade(0, 1, 0.12, begin)}${hide(end)}` + rect(-half, -22, 2 * half, 44, P.panel, color, 9, 2.5) + text(0, 9, value, size, P.fg, "middle") + `<animateMotion begin="${round(begin)}s" dur="${round(travel)}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
   }
   function drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, color, P, opts2 = {}) {
     let dx = ex - c2x;
@@ -1784,17 +1911,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const d = `M ${round(sx)} ${round(sy)} C ${round(c1x)} ${round(c1y)}, ${round(c2x)} ${round(c2y)}, ${round(lx)} ${round(ly)}`;
     const dFull = `M ${round(sx)} ${round(sy)} C ${round(c1x)} ${round(c1y)}, ${round(c2x)} ${round(c2y)}, ${round(ex)} ${round(ey)}`;
     const head = `<path d="M -11 -6 L 0 0 L -11 6 Z" fill="${color}" transform="translate(${round(ex)} ${round(ey)}) rotate(${round(angle)})"/>`;
-    const grow = opts2.growAt !== null && opts2.growAt !== void 0 ? ` data-grow="${round(opts2.growAt)}"` : "";
+    const growDur = opts2.growDur ?? 0.6;
+    const grow = opts2.growAt !== null && opts2.growAt !== void 0 ? ` data-grow="${round(opts2.growAt)}" data-grow-dur="${round(growDur)}"` : "";
     const dash = opts2.dashed ? ' stroke-dasharray="7 5"' : "";
     const sw = opts2.strokeWidth ?? 2.5;
     let g = "<g>";
     if (opts2.fadeOutAt !== null && opts2.fadeOutAt !== void 0) {
-      g += fade(1, 0, 0.35, opts2.fadeOutAt);
+      g += fade(1, 0, 0.4, opts2.fadeOutAt);
     }
     g += `<path d="${d}" fill="none" stroke="${P.bg}" stroke-width="${sw + 5}"${grow}/>`;
     g += `<path d="${d}" fill="none" stroke="${color}" stroke-width="${sw}"${dash}${grow}/>`;
     if (opts2.growAt !== null && opts2.growAt !== void 0) {
-      g += `<g opacity="0">${fade(0, 1, 0.14, opts2.growAt + 0.42)}${head}</g>`;
+      g += `<g opacity="0">${fade(0, 1, 0.16, opts2.growAt + growDur * 0.88)}${head}</g>`;
     } else {
       g += head;
     }
@@ -1806,30 +1934,37 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function codePanelWidth(scenario) {
     const maxChars = Math.max(...scenario.source.map((s) => s.length));
-    return Math.max(390, Math.ceil(CODE_GUTTER + 22 + maxChars * CODE_CHAR + 32));
+    return Math.max(390, Math.ceil(CODE_GUTTER + 28 + maxChars * CODE_CHAR + 32));
   }
-  function renderCodePanel(scenario, step, prev, P, animate, x, y, w, h) {
-    var _a, _b, _c, _d, _e, _f, _g;
+  function renderCodePanel(scenario, step, prev, P, animate, uid, x, y, w, viewH, requestedScrollY) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     const gutterExtra = 18;
-    const topPad = 48;
-    const lineYs = scenario.source.map((_, i) => y + topPad + i * LINE);
-    let out = rect(x, y, w, h, P.panel, "none", 8);
+    const contentH = scenario.source.length * LINE + 38;
+    const maxScroll = Math.max(0, contentH - viewH);
+    const scrollY = Math.max(0, Math.min(maxScroll, requestedScrollY));
+    const rawLineOffsets = scenario.source.map((_, i) => CODE_TOP_PAD + i * LINE);
+    const lineYs = rawLineOffsets.map((off) => y + off - scrollY);
+    const clampY = (val) => Math.max(y + 16, Math.min(y + viewH - 16, val));
     const op = animate ? step.op : null;
-    const implicitZones = scenario.voidReturnZones.map((z) => {
+    const clipId = `cv-code-clip-${uid}`;
+    let out = `<defs><clipPath id="${clipId}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(viewH)}" rx="8"/></clipPath></defs>` + rect(x, y, w, viewH, P.panel, "none", 8);
+    const implicitZones = scenario.implicitReturnZones.map((z) => {
       const bodyLine = scenario.source[z.afterLine] ?? "    ";
       const lead = bodyLine.length - bodyLine.trimStart().length;
       const indentX = x + CODE_GUTTER + gutterExtra + lead * CODE_CHAR;
       const midY = (lineYs[z.afterLine] + lineYs[z.closeBraceLine]) / 2 - 6;
       return {
         frameId: z.frameId,
+        codeText: z.codeText,
         x: x + 10,
         y: midY - 14,
-        w: w - 20,
+        w: w - (maxScroll > 0 ? 30 : 20),
         h: 28,
         indentX,
         midY
       };
     });
+    let inner = "";
     const pausedFrames = step.frames.filter((f) => f.status === "paused" && f.pausedLine !== void 0);
     for (const pf of pausedFrames) {
       const py = lineYs[pf.pausedLine];
@@ -1838,12 +1973,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const lead = lineText.length - trimmed.length;
       const hlX = x + CODE_GUTTER + gutterExtra + lead * CODE_CHAR - 4;
       const hlW = trimmed.replace(/;\s*$/, "").length * CODE_CHAR + 8;
-      out += `<g opacity="0.42">${rect(hlX, py - 29, hlW, 38, P.highlight, "none", 6)}</g>`;
-      out += rect(x + 8, py - 30, 4, 40, P.tether, "none", 0);
+      inner += `<g opacity="0.42">${rect(hlX, py - 29, hlW, 38, P.highlight, "none", 6)}</g>`;
+      inner += rect(x + 8, py - 30, 4, 40, P.tether, "none", 0);
     }
     const allocParamCodePos = [];
     if (((_a = step.op) == null ? void 0 : _a.kind) === "alloc_params") {
-      const targetFrame = step.frames.find((f) => f.id === step.op.kind && false) ?? step.frames.find((f) => f.id === step.op.frameId);
+      const targetFrame = step.frames.find((f) => f.id === step.op.frameId);
       if (targetFrame) {
         const hdr = scenario.source[targetFrame.headerLine];
         const lParen = hdr.indexOf("(");
@@ -1853,7 +1988,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const pw = (rParen - lParen - 1) * CODE_CHAR + 8;
           const py = lineYs[targetFrame.headerLine] - 28;
           const box = rect(px, py, pw, 36, P.writeFill, P.write, 5, 2);
-          out += animate ? `<g opacity="0">${fade(0, 1, 0.2, 0.05)}${box}</g>` : box;
+          inner += animate ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${box}</g>` : box;
           const paramIds = scenario.slotOrder.filter(
             (id) => scenario.slotDefs[id].frameId === targetFrame.id && scenario.slotDefs[id].isParam
           );
@@ -1870,7 +2005,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
               allocParamCodePos.push({
                 paramId: destKey,
                 x: x + CODE_GUTTER + gutterExtra + (idx + tokenName.length / 2) * CODE_CHAR,
-                y: lineYs[targetFrame.headerLine] - 8,
+                y: clampY(lineYs[targetFrame.headerLine] - 8),
                 w: tokenName.length * CODE_CHAR
               });
               searchFrom = idx + tokenName.length;
@@ -1882,13 +2017,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const activeFrame = step.frames.find((f) => f.id === step.activeFrameId);
     const enteringNow = (op == null ? void 0 : op.kind) === "enter";
     const liveChain = step.frames.filter((f) => f.status === "paused" || f.status === "active");
-    for (let i = 0; i < liveChain.length - 1; i++) {
-      const caller = liveChain[i];
-      const callee = liveChain[i + 1];
+    let jumpArcsMarkup = "";
+    const enteredChain = ((_b = step.op) == null ? void 0 : _b.kind) === "push_pane" ? liveChain.filter((f) => f.phase === "full" && f.id === step.activeFrameId) : liveChain;
+    for (let i = 0; i < enteredChain.length - 1; i++) {
+      const caller = enteredChain[i];
+      const callee = enteredChain[i + 1];
       if (caller.pausedLine === void 0) continue;
+      if (callee.phase === "params" && ((_c = step.op) == null ? void 0 : _c.kind) !== "enter") continue;
       const isLatestJump = enteringNow && op.frameId === callee.id;
-      const fromY = lineYs[caller.pausedLine] - 10;
-      const toHeaderY = lineYs[callee.headerLine] - 10;
+      const fromY = clampY(lineYs[caller.pausedLine] - 10);
+      const toHeaderY = clampY(lineYs[callee.headerLine] - 10);
       const anchorX = x + 22;
       const bulgeX = x - 14 - i * 8;
       const hdrLine = scenario.source[callee.headerLine];
@@ -1898,9 +2036,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const fnW = callee.fnName.length * CODE_CHAR + 8;
         const fnY = lineYs[callee.headerLine] - 28;
         if (isLatestJump) {
-          out += `<g opacity="0">${fade(0, 1, 0.16, 0.08)}${fade(1, 0.38, 0.35, 0.72)}` + rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 2) + `</g>`;
+          inner += `<g opacity="0">${fade(0, 1, 0.2, 0.15)}${fade(1, 0.38, 0.4, 0.95)}` + rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 2) + `</g>`;
         } else {
-          out += `<g opacity="0.35">${rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 1.5)}</g>`;
+          inner += `<g opacity="0.35">${rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 1.5)}</g>`;
         }
       }
       if (isLatestJump) {
@@ -1910,53 +2048,54 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const cx = x + CODE_GUTTER + gutterExtra + cIdx * CODE_CHAR - 4;
           const cw = callee.fnName.length * CODE_CHAR + 8;
           const cy = lineYs[caller.pausedLine] - 28;
-          out += `<g opacity="0">${fade(0, 1, 0.15, 0)}${fade(1, 0, 0.3, 0.6)}` + rect(cx, cy, cw, 36, P.readFill, P.read, 5, 2) + `</g>`;
+          inner += `<g opacity="0">${fade(0, 1, 0.18, 0)}${fade(1, 0, 0.35, 0.75)}` + rect(cx, cy, cw, 36, P.readFill, P.read, 5, 2) + `</g>`;
         }
       }
-      out += drawTangentArrow(anchorX, fromY, bulgeX, fromY, bulgeX, toHeaderY, anchorX + 2, toHeaderY, P.read, P, {
+      jumpArcsMarkup += drawTangentArrow(anchorX, fromY, bulgeX, fromY, bulgeX, toHeaderY, anchorX + 2, toHeaderY, P.read, P, {
         dashed: !isLatestJump,
         dimmed: !isLatestJump && callee.id !== step.activeFrameId,
         strokeWidth: isLatestJump ? 2.4 : 1.7,
-        growAt: isLatestJump ? 0.04 : null
+        growAt: isLatestJump ? 0.05 : null,
+        growDur: 0.65
       });
     }
-    let activeTetherSrcY = lineYs[step.line] - 10;
+    let activeTetherSrcY = clampY(lineYs[step.line] - 10);
     if (step.implicitReturn) {
       const zone = implicitZones.find((z) => z.frameId === step.implicitReturn.frameId);
       if (zone) {
-        activeTetherSrcY = zone.midY;
-        const pillW = 104;
+        activeTetherSrcY = clampY(zone.midY);
+        const pillW = Math.max(102, Math.ceil(zone.codeText.length * 19 * CHAR + 20));
         const pillH = 26;
         const px = zone.indentX - 6;
         const py = zone.midY - pillH / 2;
         const stripe = rect(x + 8, py, 4, pillH, P.vars[4], "none", 0);
-        const pop = `<rect x="${round(px)}" y="${round(py)}" width="${pillW}" height="${pillH}" rx="5" fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">return;</text>`;
+        const pop = `<rect x="${round(px)}" y="${round(py)}" width="${pillW}" height="${pillH}" rx="5" fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">${esc(zone.codeText)}</text>`;
         if (animate && (op == null ? void 0 : op.kind) === "implicit_return") {
           const oldY = prev ? lineYs[prev.line] - 30 : py;
-          out += animated(stripe, animateAttr("y", oldY, py, 0.3));
-          out += `<g opacity="0">${fade(0, 1, 0.25, 0.15)}${scaleAbout(pop, px + pillW / 2, zone.midY, 0.72, 1, 0.15, 0.32)}</g>`;
+          inner += animated(stripe, animateAttr("y", oldY, py, 0.4));
+          inner += `<g opacity="0">${fade(0, 1, 0.3, 0.2)}${scaleAbout(pop, px + pillW / 2, zone.midY, 0.72, 1, 0.2, 0.42)}</g>`;
         } else {
-          out += stripe + pop;
+          inner += stripe + pop;
         }
       }
-    } else {
+    } else if (((_d = step.op) == null ? void 0 : _d.kind) !== "push_pane") {
       const curY = lineYs[step.line];
       const srcLine = scenario.source[step.line];
       const trimmed = srcLine.trimStart();
       const leadSpaces = srcLine.length - trimmed.length;
       const hlX = x + CODE_GUTTER + gutterExtra + leadSpaces * CODE_CHAR - 4;
       const hlW = trimmed.replace(/;\s*$/, "").length * CODE_CHAR + 8;
-      const stripeColor = ((_b = step.op) == null ? void 0 : _b.kind) === "write" ? P.write : ((_c = step.op) == null ? void 0 : _c.kind) === "read" && step.op.ub ? P.error : ((_d = step.op) == null ? void 0 : _d.kind) === "return_eval" || ((_e = step.op) == null ? void 0 : _e.kind) === "return_sub" ? P.vars[4] : ((_f = step.op) == null ? void 0 : _f.kind) === "teardown" ? P.muted : P.read;
+      const stripeColor = ((_e = step.op) == null ? void 0 : _e.kind) === "write" ? P.write : ((_f = step.op) == null ? void 0 : _f.kind) === "read" && step.op.ub ? P.error : ((_g = step.op) == null ? void 0 : _g.kind) === "return_eval" || ((_h = step.op) == null ? void 0 : _h.kind) === "return_sub" ? P.vars[4] : ((_i = step.op) == null ? void 0 : _i.kind) === "teardown" ? P.muted : P.read;
       const lineChanged = animate && prev !== null && prev.line !== step.line;
       let stripe = rect(x + 8, curY - 30, 4, 42, stripeColor, "none", 0);
       let hl = rect(hlX, curY - 29, hlW, 38, P.highlight, "none", 6);
       if (enteringNow && activeFrame) {
         const hdrY = lineYs[activeFrame.headerLine];
-        stripe = animated(stripe, animateAttr("y", hdrY - 30, curY - 30, 0.35, 0.38));
-        hl = `<g opacity="0">${fade(0, 1, 0.25, 0.45)}${hl}</g>`;
+        stripe = animated(stripe, animateAttr("y", hdrY - 30, curY - 30, 0.45, 0.55));
+        hl = `<g opacity="0">${fade(0, 1, 0.3, 0.62)}${hl}</g>`;
       } else if (lineChanged && prev) {
-        const oldY = prev.implicitReturn ? (((_g = implicitZones.find((z) => z.frameId === prev.implicitReturn.frameId)) == null ? void 0 : _g.midY) ?? lineYs[prev.line]) - 13 : lineYs[prev.line] - 30;
-        stripe = animated(stripe, animateAttr("y", oldY, curY - 30, 0.35));
+        const oldY = prev.implicitReturn ? (((_j = implicitZones.find((z) => z.frameId === prev.implicitReturn.frameId)) == null ? void 0 : _j.midY) ?? lineYs[prev.line]) - 13 : lineYs[prev.line] - 30;
+        stripe = animated(stripe, animateAttr("y", oldY, curY - 30, 0.4));
         if (!prev.implicitReturn) {
           const oldLine = scenario.source[prev.line];
           const oldTrim = oldLine.trimStart();
@@ -1965,26 +2104,27 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const oldHlW = oldTrim.replace(/;\s*$/, "").length * CODE_CHAR + 8;
           hl = animated(
             hl,
-            animateAttr("x", oldHlX, hlX, 0.35) + animateAttr("y", lineYs[prev.line] - 29, curY - 29, 0.35) + animateAttr("width", oldHlW, hlW, 0.35)
+            animateAttr("x", oldHlX, hlX, 0.4) + animateAttr("y", lineYs[prev.line] - 29, curY - 29, 0.4) + animateAttr("width", oldHlW, hlW, 0.4)
           );
         } else {
-          hl = `<g opacity="0">${fade(0, 1, 0.25, 0.1)}${hl}</g>`;
+          hl = `<g opacity="0">${fade(0, 1, 0.3, 0.12)}${hl}</g>`;
         }
       }
-      out += stripe + hl;
+      inner += stripe + hl;
     }
     if (animate && (op == null ? void 0 : op.kind) === "teardown" && (prev == null ? void 0 : prev.implicitReturn)) {
       const zone = implicitZones.find((z) => z.frameId === prev.implicitReturn.frameId);
       if (zone) {
+        const pillW = Math.max(102, Math.ceil(zone.codeText.length * 19 * CHAR + 20));
         const px = zone.indentX - 6;
         const py = zone.midY - 13;
-        out += `<g opacity="1">${fade(1, 0, 0.3, 0.05)}<rect x="${round(px)}" y="${round(py)}" width="104" height="26" rx="5" fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">return;</text></g>`;
+        inner += `<g opacity="1">${fade(1, 0, 0.38, 0.08)}<rect x="${round(px)}" y="${round(py)}" width="${pillW}" height="26" rx="5" fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">${esc(zone.codeText)}</text></g>`;
       }
     }
     scenario.source.forEach((line, i) => {
       const scope = scenario.lineScopes[i];
-      out += text(x + 28 + gutterExtra - 6, lineYs[i], i + 1, 18, P.muted);
-      out += renderColoredText(
+      inner += text(x + 28 + gutterExtra - 6, lineYs[i], i + 1, 18, P.muted);
+      inner += renderColoredText(
         x + CODE_GUTTER + gutterExtra,
         lineYs[i],
         line,
@@ -1995,7 +2135,24 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         scope.names
       );
     });
-    return { markup: out, lineYs, implicitZones, activeTetherSrcY, allocParamCodePos };
+    out += `<g clip-path="url(#${clipId})">${inner}</g>`;
+    if (maxScroll > 0) {
+      const trackX = x + w - 11;
+      const trackY = y + 10;
+      const trackH = viewH - 20;
+      const thumbH = Math.max(36, Math.round(viewH / contentH * trackH));
+      const thumbY = trackY + Math.round(scrollY / maxScroll * (trackH - thumbH));
+      out += `<rect x="${round(trackX)}" y="${round(trackY)}" width="6" height="${round(trackH)}" rx="3" fill="${P.bg}" opacity="0.55"/><rect class="proto-scroll-thumb" x="${round(trackX)}" y="${round(thumbY)}" width="6" height="${round(thumbH)}" rx="3" fill="${P.tether}" opacity="0.85"/>`;
+    }
+    out += jumpArcsMarkup;
+    return {
+      markup: out,
+      lineYs,
+      implicitZones,
+      activeTetherSrcY,
+      allocParamCodePos,
+      scrollInfo: { x, y, w, viewH, contentH, scrollY, maxScroll, rawLineOffsets }
+    };
   }
   function cellWidthFor(def) {
     if (def.size === 1) return Math.max(58, Math.ceil(def.label.length * 20 * CHAR + 20));
@@ -2062,68 +2219,32 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (op.kind === "return_eval" && op.readSlotId && matches(op.readSlotId)) return P.read;
     return null;
   }
-  function renderSharpStackFrame(fb, prevW, style, allocStyle, uid, P, animate, op) {
+  function renderHeaderStackFrame(fb, prevW, P, animate, op) {
     const { frame, x, y, w, h } = fb;
     const active = frame.status === "active";
     const dead = frame.status === "dead";
     const stroke = active ? P.read : dead ? P.deadStroke : P.tether;
     const dash = dead ? ' stroke-dasharray="6 4"' : "";
-    const tabLabel = frame.fnName;
-    const tabW = Math.max(58, tabLabel.length * 16 * CHAR + 20);
-    const tabH = 22;
     const enlarging = animate && (op == null ? void 0 : op.kind) === "enter" && op.frameId === frame.id && prevW !== null && prevW !== w;
     const isAllocParams = animate && (op == null ? void 0 : op.kind) === "alloc_params" && op.frameId === frame.id;
     const opening = animate && (isAllocParams || (op == null ? void 0 : op.kind) === "enter" && op.frameId === frame.id && prevW === null);
     const tearing = animate && ((op == null ? void 0 : op.kind) === "teardown" && op.frameId === frame.id || (op == null ? void 0 : op.kind) === "return_sub" && op.frameId === frame.id);
-    const tearBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.35 : 0.1;
-    const wAnim = (fromW, toW) => enlarging ? animateAttr("width", fromW, toW, 0.45, 0.08) : "";
-    const xAnim = (fromX, toX) => enlarging ? animateAttr("x", fromX, toX, 0.45, 0.08) : "";
+    const tearBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.55 : 0.12;
+    const wAnim = (fromW, toW) => enlarging ? animateAttr("width", fromW, toW, 0.7, 0.35) : "";
+    const xAnim = (fromX, toX) => enlarging ? animateAttr("x", fromX, toX, 0.7, 0.35) : "";
     const startW = enlarging && prevW !== null ? prevW : w;
-    let box = "";
-    if (style === "header") {
-      const fill = dead ? P.deadFill : active ? P.panel : "none";
-      const fillOp = dead ? "0.65" : active ? "0.3" : "0";
-      const barH = 24;
-      box += `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 2 : 1.4}"${dash}>` + wAnim(startW, w) + `</rect><rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${barH}" rx="0" fill="${active ? P.readFill : P.panel}" stroke="${stroke}" stroke-width="1.4">` + wAnim(startW, w) + `</rect><rect x="${round(x)}" y="${round(y)}" width="4" height="${barH}" rx="0" fill="${stroke}"/>` + text(x + 12, y + 17, tabLabel, 15, active ? P.read : dead ? P.grey : P.muted) + `<rect x="${round(x + startW - 6)}" y="${round(y + 9)}" width="2" height="6" fill="${stroke}" opacity="0.6">${xAnim(x + startW - 6, x + w - 6)}</rect>`;
-    } else if (style === "brackets") {
-      const fill = dead ? P.deadFill : active ? P.panel : "none";
-      const fillOp = dead ? "0.65" : active ? "0.35" : "0";
-      box += `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 1.8 : 1.3}"${dash}>` + wAnim(startW, w) + `</rect>`;
-      const arm = 12;
-      const bw = active ? 3.2 : 2.2;
-      box += `<path d="M ${round(x)} ${round(y + arm)} V ${round(y)} H ${round(x + arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/><path d="M ${round(x)} ${round(y + h - arm)} V ${round(y + h)} H ${round(x + arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>`;
-      const rightBrackets = `<path d="M ${round(-arm)} 0 H 0 V ${round(arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/><path d="M ${round(-arm)} ${round(h)} H 0 V ${round(h - arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>`;
-      if (enlarging && prevW !== null) {
-        box += `<g transform="translate(${round(x + startW)} ${round(y)})"><animateTransform attributeName="transform" type="translate" from="${round(x + startW)} ${round(y)}" to="${round(x + w)} ${round(y)}" dur="0.45s" begin="0.08s" ${EASE} fill="freeze"/>` + rightBrackets + `</g>`;
-      } else {
-        box += `<g transform="translate(${round(x + w)} ${round(y)})">${rightBrackets}</g>`;
-      }
-      box += `<rect x="${round(x)}" y="${round(y - tabH)}" width="${round(tabW)}" height="${tabH}" rx="0" fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` + text(x + tabW / 2, y - 6, tabLabel, 15, active ? P.bg : dead ? P.grey : P.muted, "middle");
-    } else {
-      const fill = dead ? P.deadFill : active ? P.panel : "none";
-      const fillOp = dead ? "0.65" : active ? "0.32" : "0";
-      box += `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 1.8 : 1.4}"${dash}>` + wAnim(startW, w) + `</rect><rect x="${round(x)}" y="${round(y)}" width="5" height="${round(h)}" rx="0" fill="${stroke}"/><rect x="${round(x)}" y="${round(y - tabH)}" width="${round(tabW)}" height="${tabH}" rx="0" fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` + text(x + tabW / 2, y - 6, tabLabel, 15, active ? P.bg : dead ? P.grey : P.muted, "middle");
-    }
-    if (isAllocParams) {
-      if (allocStyle === "flash") {
-        box += `<g opacity="0">${fade(0, 1, 0.18, 0.08)}${fade(1, 0, 0.35, 0.55)}<rect x="${round(x - 2)}" y="${round(y - 2)}" width="${round(w + 4)}" height="${round(h + 4)}" rx="0" fill="${P.write}" fill-opacity="0.14" stroke="${P.write}" stroke-width="3"/></g>`;
-        return `<g opacity="0">${fade(0, 1, 0.25, 0.02)}${box}</g>`;
-      }
-      if (allocStyle === "slide") {
-        const clipId = `cv-slide-${uid}-${frame.id}`;
-        const scanBar = `<rect x="${round(x)}" y="${round(y - 2)}" width="4" height="${round(h + 4)}" fill="${P.write}" opacity="0.95">` + animateAttr("x", x, x + w, 0.52, 0.06) + `<animate attributeName="opacity" from="0.95" to="0" dur="0.2s" begin="0.56s" fill="freeze"/></rect>`;
-        return `<defs><clipPath id="${clipId}"><rect x="${round(x - 4)}" y="${round(y - 30)}" width="0" height="${round(h + 40)}">` + animateAttr("width", 0, w + 10, 0.52, 0.06) + `</rect></clipPath></defs><g clip-path="url(#${clipId})">${box}</g>${scanBar}`;
-      }
-      return `<g opacity="0">${fade(0, 1, 0.25, 0.04)}${box}</g>`;
-    }
-    if (opening) return `<g opacity="0">${fade(0, 1, 0.35, 0.05)}${box}</g>`;
-    if (tearing) return `<g opacity="1">${fade(1, 0.48, 0.45, tearBeg)}${box}</g>`;
+    const fill = dead ? P.deadFill : active ? P.panel : "none";
+    const fillOp = dead ? "0.65" : active ? "0.3" : "0";
+    const barH = 24;
+    const box = `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 2 : 1.4}"${dash}>` + wAnim(startW, w) + `</rect><rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${barH}" rx="0" fill="${active ? P.readFill : P.panel}" stroke="${stroke}" stroke-width="1.4">` + wAnim(startW, w) + `</rect><rect x="${round(x)}" y="${round(y)}" width="4" height="${barH}" rx="0" fill="${stroke}"/>` + text(x + 12, y + 17, frame.fnName, 15, active ? P.read : dead ? P.grey : P.muted) + `<rect x="${round(x + startW - 6)}" y="${round(y + 9)}" width="2" height="6" fill="${stroke}" opacity="0.6">${xAnim(x + startW - 6, x + w - 6)}</rect>`;
+    if (opening) return `<g opacity="0">${fade(0, 1, 0.35, 0.08)}${box}</g>`;
+    if (tearing) return `<g opacity="1">${fade(1, 0.48, 0.55, tearBeg)}${box}</g>`;
     if (dead) return `<g opacity="0.48">${box}</g>`;
     return box;
   }
   function renderUnified(input) {
-    var _a, _b;
-    const { scenario, stepIndex, P, animate, spacing, stackLayout, frameStyle, allocStyle } = input;
+    var _a, _b, _c, _d, _e;
+    const { scenario, stepIndex, P, animate, spacing, stackLayout, codeScrollY } = input;
     const step = scenario.steps[stepIndex];
     const prev = stepIndex > 0 ? scenario.steps[stepIndex - 1] : null;
     const op = animate ? step.op : null;
@@ -2139,12 +2260,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const hasArc = scenario.slotOrder.some(
       (id) => scenario.slotDefs[id].kind === "ptr" || scenario.slotDefs[id].kind === "ref"
     );
-    const headerInside = frameStyle === "header";
     const maxDepth = Math.max(...scenario.steps.flatMap((st) => st.frames.map((f) => f.depth)));
     const maxPausedDepth = Math.max(1, ...scenario.steps.map((st) => st.frames.filter((f) => f.status === "paused").length));
-    const cellOffsetInFrame = (headerInside ? 28 : 6) + (hasStruct ? 54 : 36);
+    const cellOffsetInFrame = 28 + (hasStruct ? 54 : 36);
     const frameH = cellOffsetInFrame + CELL + (hasStruct ? 68 : 38);
-    const tabClearance = headerInside ? 10 : 26;
+    const tabClearance = 10;
     const allFrameIds = Array.from(new Set(scenario.steps.flatMap((st) => st.frames.map((f) => f.id))));
     const frameMetrics = /* @__PURE__ */ new Map();
     for (const fid of allFrameIds) {
@@ -2241,7 +2361,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           if (pos.wrappedFromPrev) {
             const prevDepthFrame = placedFrames.find((pf) => pf.frame.depth === f.depth - 1);
             const sw = Math.min((prevDepthFrame == null ? void 0 : prevDepthFrame.w) ?? fb.w, fb.w);
-            const sy = pos.y - tabClearance - SLIVER_H + (tabClearance > 12 ? 2 : 0);
+            const sy = pos.y - tabClearance - SLIVER_H;
             placedSlivers.push({ sliver, x: pos.x, y: sy, w: sw, h: SLIVER_H, horizontal: true });
           } else {
             const sx = pos.x - 6 - SLIVER_W;
@@ -2259,41 +2379,61 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     const rightW = Math.max(480, maxRightX - rightX);
+    const SUSP_W = Math.round(rightW * 0.86);
     const paneStackTopY = memBottomY + 24;
     const activePaneY = paneStackTopY + maxPausedDepth * (SUSP_H + SUSP_GAP);
     const pausedCallers = step.frames.filter((f) => f.status === "paused" && f.pausedPane && f.pausedLine !== void 0);
     const prevPausedCallers = prev ? prev.frames.filter((f) => f.status === "paused" && f.pausedPane && f.pausedLine !== void 0) : [];
     const suspSlotY = (idx, total) => activePaneY - (total - idx) * (SUSP_H + SUSP_GAP);
-    const suspSlotW = (idx, total) => Math.round(rightW * (0.88 - (total - 1 - idx) * 0.06));
     const rightBottom = activePaneY + ACTIVE_PANE_H + 22;
-    const codeH = Math.max(scenario.source.length * LINE + 38, rightBottom - MARGIN);
-    const height = Math.max(MARGIN + codeH + MARGIN, rightBottom + MARGIN);
+    const fullCodeH = scenario.source.length * LINE + 38;
+    const maxCodeViewH = Math.max(rightBottom - MARGIN, 600);
+    const codeViewH = fullCodeH > maxCodeViewH + 24 ? maxCodeViewH : fullCodeH;
+    const height = Math.max(MARGIN + codeViewH + MARGIN, rightBottom + MARGIN);
     const width = rightX + rightW + MARGIN;
     const stripeId = `cv-stripe-${uid}`;
     const uninitPatId = `cv-uninit-${uid}`;
     const sliverPatId = `cv-sliver-${uid}`;
-    const stripeAnim = animate && (op == null ? void 0 : op.kind) === "enter" ? `<animate attributeName="x" from="0" to="16" dur="0.55s" begin="0.05s" ${EASE} fill="freeze"/>` : "";
+    const stripeAnim = animate && (op == null ? void 0 : op.kind) === "push_pane" ? `<animate attributeName="x" from="0" to="16" dur="0.75s" begin="0.06s" ${EASE} fill="freeze"/>` : "";
     let out = `<defs><pattern id="${stripeId}" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` + stripeAnim + `<rect width="12" height="12" fill="${P.panel}"/><rect width="5" height="12" fill="${P.tether}" opacity="0.85"/></pattern><pattern id="${uninitPatId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="8" stroke="${P.muted}" stroke-width="1.6" opacity="0.22"/></pattern><pattern id="${sliverPatId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="${P.deadFill}"/><line x1="0" y1="0" x2="0" y2="8" stroke="${P.gapStroke}" stroke-width="1.8" opacity="0.7"/></pattern></defs>`;
-    const codeRendered = renderCodePanel(scenario, step, prev, P, animate, codeX, MARGIN, codeW, codeH);
+    const codeRendered = renderCodePanel(
+      scenario,
+      step,
+      prev,
+      P,
+      animate,
+      uid,
+      codeX,
+      MARGIN,
+      codeW,
+      codeViewH,
+      codeScrollY
+    );
     out += codeRendered.markup;
+    const clampCodeY = (val) => Math.max(MARGIN + 16, Math.min(MARGIN + codeViewH - 16, val));
     const activeTetherX = codeX + codeW + tetherChannelW - 14;
     const pausedLaneX = (idx) => codeX + codeW + 14 + idx * 10;
     const makeTetherPath = (srcY, laneX, targetY) => `M ${round(codeX + codeW + 4)} ${round(srcY)} H ${round(laneX)} V ${round(targetY)} H ${round(rightX)}`;
     const activeMidY = activePaneY + ACTIVE_PANE_H / 2;
     const returningCallerFrame = animate && ((op == null ? void 0 : op.kind) === "return_sub" || (op == null ? void 0 : op.kind) === "teardown") && prev ? prevPausedCallers.find((f) => f.id === op.callerFrameId) : void 0;
-    const returnExpBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.78 : 0.12;
-    const returnExpDur = 0.44;
+    const returnExpBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 1.05 : 0.14;
+    const returnExpDur = 0.62;
     pausedCallers.forEach((pf, idx) => {
       const lane = pausedLaneX(idx);
       const targetY = suspSlotY(idx, pausedCallers.length) + SUSP_H / 2;
-      const srcY = codeRendered.lineYs[pf.pausedLine] - 10;
+      const srcY = clampCodeY(codeRendered.lineYs[pf.pausedLine] - 10);
       const dNow = makeTetherPath(srcY, lane, targetY);
-      const justEntered = animate && (op == null ? void 0 : op.kind) === "enter" && pf.id === op.callerFrameId;
+      const justPushed = animate && (op == null ? void 0 : op.kind) === "push_pane" && pf.id === op.callerFrameId;
       const prevIdx = prevPausedCallers.findIndex((p) => p.id === pf.id);
       const shiftingDown = animate && Boolean(returningCallerFrame) && prevIdx >= 0 && prevPausedCallers.length > pausedCallers.length;
-      if (justEntered) {
+      const shiftingUp = animate && (op == null ? void 0 : op.kind) === "push_pane" && prevIdx >= 0 && pausedCallers.length > prevPausedCallers.length && !justPushed;
+      if (justPushed) {
         const dFrom = makeTetherPath(srcY, activeTetherX, activeMidY);
-        out += `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2" opacity="1">` + animateAttr("d", dFrom, dNow, 0.5, 0.05) + `<animate attributeName="opacity" from="1" to="0.42" dur="0.5s" begin="0.05s" ${EASE} fill="freeze"/></path>`;
+        out += `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2" opacity="1">` + animateAttr("d", dFrom, dNow, 0.72, 0.08) + `<animate attributeName="opacity" from="1" to="0.42" dur="0.72s" begin="0.08s" ${EASE} fill="freeze"/></path>`;
+      } else if (shiftingUp) {
+        const oldY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
+        const dFrom = makeTetherPath(srcY, pausedLaneX(prevIdx), oldY);
+        out += `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="1.8" opacity="0.42">` + animateAttr("d", dFrom, dNow, 0.72, 0.08) + `</path>`;
       } else if (shiftingDown) {
         const oldY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
         const dFrom = makeTetherPath(srcY, pausedLaneX(prevIdx), oldY);
@@ -2302,21 +2442,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         out += `<path d="${dNow}" fill="none" stroke="${P.tether}" stroke-width="1.8" opacity="0.42"/>`;
       }
     });
-    const activeD = makeTetherPath(codeRendered.activeTetherSrcY, activeTetherX, activeMidY);
-    if (animate && (op == null ? void 0 : op.kind) === "enter") {
-      out += `<g opacity="0">${fade(0, 1, 0.3, 0.35)}<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/></g>`;
-    } else if (returningCallerFrame) {
-      const prevIdx = Math.max(0, prevPausedCallers.findIndex((f) => f.id === returningCallerFrame.id));
-      const fromLane = pausedLaneX(prevIdx);
-      const fromY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
-      const dFrom = makeTetherPath(codeRendered.lineYs[returningCallerFrame.pausedLine] - 10, fromLane, fromY);
-      out += `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2.2" opacity="0.42">` + animateAttr("d", dFrom, activeD, returnExpDur, returnExpBeg) + `<animate attributeName="opacity" from="0.42" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/></path>`;
-    } else if (animate && prev && (prev.line !== step.line || Boolean(prev.implicitReturn) !== Boolean(step.implicitReturn))) {
-      const prevSrcY = prev.implicitReturn ? ((_a = codeRendered.implicitZones.find((z) => z.frameId === prev.implicitReturn.frameId)) == null ? void 0 : _a.midY) ?? codeRendered.lineYs[prev.line] - 10 : codeRendered.lineYs[prev.line] - 10;
-      const oldD = makeTetherPath(prevSrcY, activeTetherX, activeMidY);
-      out += animated(`<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`, animateAttr("d", oldD, activeD, 0.35));
-    } else {
-      out += `<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`;
+    if (((_a = step.op) == null ? void 0 : _a.kind) !== "push_pane") {
+      const activeD = makeTetherPath(codeRendered.activeTetherSrcY, activeTetherX, activeMidY);
+      if (animate && (op == null ? void 0 : op.kind) === "enter") {
+        out += `<g opacity="0">${fade(0, 1, 0.35, 0.6)}<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/></g>`;
+      } else if (returningCallerFrame) {
+        const prevIdx = Math.max(0, prevPausedCallers.findIndex((f) => f.id === returningCallerFrame.id));
+        const fromLane = pausedLaneX(prevIdx);
+        const fromY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
+        const dFrom = makeTetherPath(clampCodeY(codeRendered.lineYs[returningCallerFrame.pausedLine] - 10), fromLane, fromY);
+        out += `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2.2" opacity="0.42">` + animateAttr("d", dFrom, activeD, returnExpDur, returnExpBeg) + `<animate attributeName="opacity" from="0.42" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/></path>`;
+      } else if (animate && prev && ((_b = prev.op) == null ? void 0 : _b.kind) !== "push_pane" && (prev.line !== step.line || Boolean(prev.implicitReturn) !== Boolean(step.implicitReturn))) {
+        const prevSrcY = prev.implicitReturn ? clampCodeY(((_c = codeRendered.implicitZones.find((z) => z.frameId === prev.implicitReturn.frameId)) == null ? void 0 : _c.midY) ?? codeRendered.lineYs[prev.line] - 10) : clampCodeY(codeRendered.lineYs[prev.line] - 10);
+        const oldD = makeTetherPath(prevSrcY, activeTetherX, activeMidY);
+        out += animated(`<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`, animateAttr("d", oldD, activeD, 0.4));
+      } else {
+        out += `<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`;
+      }
     }
     for (const ps of placedSlivers) {
       const cx = ps.x + ps.w / 2;
@@ -2327,7 +2469,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     for (const fb of placedFrames) {
       const prevFrame = prev == null ? void 0 : prev.frames.find((pf) => pf.id === fb.frame.id);
       const prevW = prevFrame ? prevFrame.phase === "params" ? fb.paramsW : fb.fullW : null;
-      out += renderSharpStackFrame(fb, prevW, frameStyle, allocStyle, uid, P, animate, op);
+      out += renderHeaderStackFrame(fb, prevW, P, animate, op);
     }
     for (const gap of placedGaps) {
       const owner = step.frames.find((f) => f.id === gap.frameId);
@@ -2345,14 +2487,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const frameBox = { x: ps.x - FRAME.side, y: ps.y - 30, w: ps.w + 2 * FRAME.side, h: ps.h + 62 };
       const isDimmed = f.status === "paused" && !ps.def.fieldIds.some((id) => isSlotTargeted(step, id, scenario));
       const tearing = animate && ((op == null ? void 0 : op.kind) === "teardown" || (op == null ? void 0 : op.kind) === "return_sub") && op.frameId === ps.def.frameId;
-      const tearBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.35 : 0.1;
+      const tearBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.55 : 0.12;
       const writeStruct = animate && ((op == null ? void 0 : op.kind) === "write" && op.slotId === ps.def.id || (op == null ? void 0 : op.kind) === "pass_arg" && op.arg.destId === ps.def.id);
-      const writeAt = T.prepare + T.travel;
+      const writeAt = T.writeHold + T.travel;
       let markup = rect(frameBox.x, frameBox.y, frameBox.w, frameBox.h, "none", col, 6, FRAME.stroke) + (!anyDead ? text(ps.x + ps.w / 2, frameBox.y + frameBox.h + 24, ps.def.name, 20, anyLive ? col : P.grey, "middle") : "");
       if (tearing) {
-        markup = rect(frameBox.x, frameBox.y, frameBox.w, frameBox.h, "none", col, 6, FRAME.stroke) + `<g opacity="1">${fade(1, 0, 0.35, tearBeg)}` + text(ps.x + ps.w / 2, frameBox.y + frameBox.h + 24, ps.def.name, 20, col, "middle") + `</g>`;
+        markup = rect(frameBox.x, frameBox.y, frameBox.w, frameBox.h, "none", col, 6, FRAME.stroke) + `<g opacity="1">${fade(1, 0, 0.45, tearBeg)}` + text(ps.x + ps.w / 2, frameBox.y + frameBox.h + 24, ps.def.name, 20, col, "middle") + `</g>`;
       } else if (writeStruct) {
-        markup += `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.25, writeAt + 0.35)}` + rect(frameBox.x + 3, frameBox.y + 3, frameBox.w - 6, frameBox.h - 6, "none", P.write, 6, 3) + `</g>`;
+        markup += `<g opacity="0">${fade(0, 1, 0.18, 0.12)}${fade(1, 0, 0.3, writeAt + 0.4)}` + rect(frameBox.x + 3, frameBox.y + 3, frameBox.w - 6, frameBox.h - 6, "none", P.write, 6, 3) + `</g>`;
       }
       if (!anyLive && !anyDead || isDimmed || anyDead) {
         markup = `<g opacity="${DIM}">${markup}</g>`;
@@ -2375,8 +2517,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const col = slotColor(P, def);
       const isWriting = animate && ((op == null ? void 0 : op.kind) === "write" && (op.slotId === def.id || def.structId && op.slotId === def.structId) || (op == null ? void 0 : op.kind) === "pass_arg" && (op.arg.destId === def.id || def.structId && op.arg.destId === def.structId));
       const isTearing = animate && ((op == null ? void 0 : op.kind) === "teardown" || (op == null ? void 0 : op.kind) === "return_sub") && op.frameId === def.frameId;
-      const tearBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.38 : 0.1;
-      const writeAt = T.prepare + T.travel;
+      const tearBeg = (op == null ? void 0 : op.kind) === "return_sub" ? 0.55 : 0.12;
+      const writeAt = T.writeHold + T.travel;
       const framePaused = frame.status === "paused" && !isSlotTargeted(step, def.id, scenario);
       const strokeCol = isLive || isUninit ? col : P.deadStroke;
       const fillCol = isLive || isUninit ? P.panel : P.deadFill;
@@ -2388,8 +2530,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         cellMarkup += `<g>${hide(writeAt)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
         cellMarkup += `<g opacity="0">${show(writeAt)}${drawBox(P.panel, col, isRef)}</g>`;
       } else if (isTearing && (prevSnap == null ? void 0 : prevSnap.state) === "live") {
-        cellMarkup += `<g>${hide(tearBeg + 0.15)}${drawBox(P.panel, col, isRef)}</g>`;
-        cellMarkup += `<g opacity="0">${show(tearBeg + 0.15)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
+        cellMarkup += `<g>${hide(tearBeg + 0.18)}${drawBox(P.panel, col, isRef)}</g>`;
+        cellMarkup += `<g opacity="0">${show(tearBeg + 0.18)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
       } else {
         cellMarkup += drawBox(fillCol, strokeCol, isRef);
       }
@@ -2414,7 +2556,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         cellMarkup += `<g opacity="0">${show(writeAt)}${renderVal(curVal)}</g>`;
         cellMarkup += `</g></g>`;
       } else if (isTearing && curVal !== null) {
-        cellMarkup += `<g transform="translate(${round(valCx)} ${round(valCy)})"><g opacity="1">${fade(1, 0.55, 0.38, tearBeg)}${renderVal(curVal, false)}</g></g>`;
+        cellMarkup += `<g transform="translate(${round(valCx)} ${round(valCy)})"><g opacity="1">${fade(1, 0.55, 0.45, tearBeg)}${renderVal(curVal, false)}</g></g>`;
       } else if (curVal !== null) {
         const ghost = isUninit || isDead;
         const valGroup = `<g transform="translate(${round(valCx)} ${round(valCy)})">${renderVal(curVal, ghost)}</g>`;
@@ -2423,7 +2565,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const nameY = cell.y + cell.h + (def.structId ? 24 : 28);
       const nameSize = def.structId ? 17 : 20;
       if (isTearing) {
-        cellMarkup += `<g opacity="1">${fade(1, 0, 0.35, tearBeg)}` + text(valCx, nameY, def.label, nameSize, col, "middle") + `</g>`;
+        cellMarkup += `<g opacity="1">${fade(1, 0, 0.42, tearBeg)}` + text(valCx, nameY, def.label, nameSize, col, "middle") + `</g>`;
       } else if (!isDead) {
         if (isWriting && (prevSnap == null ? void 0 : prevSnap.state) === "unused") {
           cellMarkup += `<g>${hide(writeAt)}${text(valCx, nameY, def.label, nameSize, P.grey, "middle")}</g><g opacity="0">${show(writeAt)}${text(valCx, nameY, def.label, nameSize, col, "middle")}</g>`;
@@ -2432,33 +2574,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
       }
       if (justAllocatedParam) {
-        const flashBegin = allocStyle === "beam" ? 0.42 : allocStyle === "slide" ? 0.28 : 0.1;
-        const paramAccent = `<g opacity="0">${fade(0, 1, 0.16, flashBegin)}${fade(1, 0, 0.32, flashBegin + 0.38)}<rect x="${round(cell.x + 2)}" y="${round(cell.y + 2)}" width="${round(cell.w - 4)}" height="${round(cell.h - 4)}" fill="${col}" opacity="0.26"/><rect x="${round(cell.x + 1.5)}" y="${round(cell.y + 1.5)}" width="${round(cell.w - 3)}" height="${round(cell.h - 3)}" fill="none" stroke="${col}" stroke-width="3"/></g>`;
-        cellMarkup += paramAccent;
+        cellMarkup += `<g opacity="0">${fade(0, 1, 0.2, 0.62)}${fade(1, 0, 0.4, 1.05)}<rect x="${round(cell.x + 2)}" y="${round(cell.y + 2)}" width="${round(cell.w - 4)}" height="${round(cell.h - 4)}" fill="${col}" opacity="0.28"/><rect x="${round(cell.x + 1.5)}" y="${round(cell.y + 1.5)}" width="${round(cell.w - 3)}" height="${round(cell.h - 3)}" fill="none" stroke="${col}" stroke-width="3"/></g>`;
       }
       const hlCol = slotHighlightColor(op, def.id, scenario, P);
       if (animate && hlCol && !def.structId) {
-        const hlBegin = (op == null ? void 0 : op.kind) === "deref" || (op == null ? void 0 : op.kind) === "alias" ? T.prepare + T.follow - 0.15 : 0.08;
-        const hlEnd = isWriting ? writeAt + 0.35 : T.prepare + T.travel;
-        cellMarkup += `<g opacity="0">${fade(0, 1, 0.15, hlBegin)}${fade(1, 0, 0.25, hlEnd)}<rect x="${round(cell.x + 3)}" y="${round(cell.y + 3)}" width="${round(cell.w - 6)}" height="${round(cell.h - 6)}" fill="${hlCol}" opacity="0.22"/><rect x="${round(cell.x + 4.5)}" y="${round(cell.y + 4.5)}" width="${round(cell.w - 9)}" height="${round(cell.h - 9)}" fill="none" stroke="${hlCol}" stroke-width="3"/></g>`;
+        const hlBegin = (op == null ? void 0 : op.kind) === "deref" || (op == null ? void 0 : op.kind) === "alias" ? T.prepare + T.follow - 0.15 : 0.12;
+        const hlEnd = isWriting ? writeAt + 0.4 : T.prepare + T.travel;
+        cellMarkup += `<g opacity="0">${fade(0, 1, 0.18, hlBegin)}${fade(1, 0, 0.3, hlEnd)}<rect x="${round(cell.x + 3)}" y="${round(cell.y + 3)}" width="${round(cell.w - 6)}" height="${round(cell.h - 6)}" fill="${hlCol}" opacity="0.22"/><rect x="${round(cell.x + 4.5)}" y="${round(cell.y + 4.5)}" width="${round(cell.w - 9)}" height="${round(cell.h - 9)}" fill="none" stroke="${hlCol}" stroke-width="3"/></g>`;
       }
-      if (((_b = step.op) == null ? void 0 : _b.kind) === "read" && step.op.ub && step.op.slotId === def.id) {
+      if (((_d = step.op) == null ? void 0 : _d.kind) === "read" && step.op.ub && step.op.slotId === def.id) {
         const bw = 54;
         const bx = cell.x + cell.w - bw / 2 - 2;
         const by = cell.y - 18;
         const badge = `<rect x="${round(bx - bw / 2)}" y="${round(by - 10)}" width="${bw}" height="20" rx="4" fill="${P.panel}" stroke="${P.error}" stroke-width="1.6"/>` + text(bx, by + 4, "⚠ UB", 12, P.error, "middle");
-        cellMarkup += animate ? `<g opacity="0">${fade(0, 1, 0.18, 0.15)}${badge}</g>` : badge;
+        cellMarkup += animate ? `<g opacity="0">${fade(0, 1, 0.2, 0.18)}${badge}</g>` : badge;
       }
       if (justAllocatedLocal) {
         const targetOp = isUnused ? DIM : 1;
-        out += `<g opacity="0">${fade(0, targetOp, 0.35, 0.24)}${cellMarkup}</g>`;
+        out += `<g opacity="0">${fade(0, targetOp, 0.45, 0.55)}${cellMarkup}</g>`;
       } else if (justAllocatedParam) {
-        if (allocStyle === "slide") {
-          const clipId = `cv-slide-${uid}-${def.frameId}`;
-          out += `<g clip-path="url(#${clipId})">${cellMarkup}</g>`;
-        } else {
-          out += `<g opacity="0">${fade(0, 1, 0.22, 0.06)}<animate attributeName="opacity" from="1" to="${DIM}" dur="0.3s" begin="0.65s" ${EASE} fill="freeze"/>${cellMarkup}</g>`;
-        }
+        out += `<g opacity="0">${fade(0, 1, 0.28, 0.12)}<animate attributeName="opacity" from="1" to="${DIM}" dur="0.38s" begin="1.02s" ${EASE} fill="freeze"/>${cellMarkup}</g>`;
       } else if (isUnused && !isWriting) {
         out += `<g opacity="${DIM}">${cellMarkup}</g>`;
       } else if (framePaused) {
@@ -2469,7 +2604,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         out += cellMarkup;
       }
     }
-    if (animate && (op == null ? void 0 : op.kind) === "alloc_params" && allocStyle === "beam") {
+    if (animate && (op == null ? void 0 : op.kind) === "alloc_params") {
       codeRendered.allocParamCodePos.forEach((src, i) => {
         const st = placedStructs.get(src.paramId);
         const c = placedCells.get(src.paramId);
@@ -2478,9 +2613,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (ex === null || ey === null) return;
         const col = st ? structColor(P, st.def) : c ? slotColor(P, c.def) : P.write;
         const midX = (src.x + ex) / 2;
-        const archY = Math.min(src.y, ey) - 34 - i * 10;
+        const archY = Math.min(src.y, ey) - 36 - i * 12;
         const d = `M ${round(src.x)} ${round(src.y)} C ${round(midX)} ${round(archY)}, ${round(ex - 24)} ${round(archY)}, ${round(ex)} ${round(ey)}`;
-        out += `<g opacity="0">${fade(0, 0.9, 0.14, 0.05 + i * 0.08)}${fade(0.9, 0, 0.3, 0.65 + i * 0.08)}<path d="${d}" fill="none" stroke="${col}" stroke-width="2.6" stroke-dasharray="6 4" data-grow="${round(0.05 + i * 0.08)}"/></g>`;
+        const beg = 0.08 + i * 0.12;
+        out += `<g opacity="0">${fade(0, 0.92, 0.18, beg)}${fade(0.92, 0, 0.35, beg + 0.85)}<path d="${d}" fill="none" stroke="${col}" stroke-width="2.6" stroke-dasharray="6 4" data-grow="${round(beg)}" data-grow-dur="0.65"/></g>`;
       });
     }
     for (const cell of placedCells.values()) {
@@ -2510,9 +2646,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         c2y = ey + 14;
       } else {
         const fb = placedFrames.find((f) => f.frame.id === def.frameId);
-        const tabW = Math.max(58, def.frameId.length * 16 * CHAR + 20);
-        const tabClearX = fb && !headerInside ? fb.x + tabW + 10 : cell.x + cell.w - 18;
-        sx = Math.min(cell.x + cell.w - 10, Math.max(cell.x + cell.w - 22, tabClearX));
+        sx = cell.x + cell.w - 18;
         sy = cell.y;
         ex = to.x + to.w - 18;
         ey = to.y - 2;
@@ -2530,20 +2664,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           dashed: isDashed,
           strokeWidth: 2.5,
           dimmed: def.frameId !== step.activeFrameId && !isSlotTargeted(step, def.id, scenario),
-          growAt: growing ? T.prepare + T.travel : null,
+          growAt: growing ? T.writeHold + T.travel : null,
+          growDur: 0.6,
           followAt: following ? T.prepare : null
         });
       } else if (snap.state === "dead" && animate && ((op == null ? void 0 : op.kind) === "teardown" || (op == null ? void 0 : op.kind) === "return_sub") && wasLive) {
         out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
           dashed: isDashed,
           strokeWidth: 2.5,
-          fadeOutAt: op.kind === "return_sub" ? 0.35 : 0.12
+          fadeOutAt: op.kind === "return_sub" ? 0.55 : 0.12
         });
       }
     }
     pausedCallers.forEach((pf, idx) => {
       const sy = suspSlotY(idx, pausedCallers.length);
-      const sw = suspSlotW(idx, pausedCallers.length);
       const pText = pf.pausedPane;
       const pSpan = pf.callSpan;
       const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(pText.length, 14) * CHAR)));
@@ -2552,20 +2686,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const smallTx = rightX + 16;
       const smallTy = sy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
       const innerExpr = exprBg(0, 0, pSpan, P, baseSize) + renderPaneText(0, 0, pText, 0, pText.length, pSpan, P, scenario, pf.id, baseSize);
-      const justEntered = animate && (op == null ? void 0 : op.kind) === "enter" && pf.id === op.callerFrameId;
+      const justPushed = animate && (op == null ? void 0 : op.kind) === "push_pane" && pf.id === op.callerFrameId;
       const prevIdx = prevPausedCallers.findIndex((p) => p.id === pf.id);
+      const shiftingUp = animate && (op == null ? void 0 : op.kind) === "push_pane" && prevIdx >= 0 && pausedCallers.length > prevPausedCallers.length && !justPushed;
       const shiftingDown = animate && Boolean(returningCallerFrame) && prevIdx >= 0 && prevPausedCallers.length > pausedCallers.length;
-      if (justEntered) {
-        const dur = 0.5;
-        const beg = 0.06;
-        out += `<rect x="${round(rightX)}" y="${round(activePaneY)}" width="${round(rightW)}" height="${ACTIVE_PANE_H}" rx="7" fill="url(#${stripeId})" opacity="0">` + animateAttr("y", activePaneY, sy, dur, beg) + animateAttr("width", rightW, sw, dur, beg) + animateAttr("height", ACTIVE_PANE_H, SUSP_H, dur, beg) + `<animate attributeName="opacity" from="0" to="0.95" dur="0.45s" begin="${round(beg + 0.08)}s" ${EASE} fill="freeze"/></rect><rect x="${round(rightX + 3.5)}" y="${round(activePaneY + 3.5)}" width="${round(rightW - 7)}" height="${ACTIVE_PANE_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("y", activePaneY + 3.5, sy + 3.5, dur, beg) + animateAttr("width", rightW - 7, sw - 7, dur, beg) + animateAttr("height", ACTIVE_PANE_H - 7, SUSP_H - 7, dur, beg) + `</rect><g transform="translate(${round(fullTx)} ${round(fullTy)})"><animateTransform attributeName="transform" type="translate" from="${round(fullTx)} ${round(fullTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/><g transform="scale(1)"><animateTransform attributeName="transform" type="scale" from="1" to="${SUSP_SCALE}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/>` + innerExpr + `</g></g>`;
+      if (justPushed) {
+        const dur = 0.72;
+        const beg = 0.08;
+        out += `<rect x="${round(rightX)}" y="${round(activePaneY)}" width="${round(rightW)}" height="${ACTIVE_PANE_H}" rx="7" fill="url(#${stripeId})" opacity="0">` + animateAttr("y", activePaneY, sy, dur, beg) + animateAttr("width", rightW, SUSP_W, dur, beg) + animateAttr("height", ACTIVE_PANE_H, SUSP_H, dur, beg) + `<animate attributeName="opacity" from="0" to="0.95" dur="0.58s" begin="${round(beg + 0.1)}s" ${EASE} fill="freeze"/></rect><rect x="${round(rightX + 3.5)}" y="${round(activePaneY + 3.5)}" width="${round(rightW - 7)}" height="${ACTIVE_PANE_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("y", activePaneY + 3.5, sy + 3.5, dur, beg) + animateAttr("width", rightW - 7, SUSP_W - 7, dur, beg) + animateAttr("height", ACTIVE_PANE_H - 7, SUSP_H - 7, dur, beg) + `</rect><g transform="translate(${round(fullTx)} ${round(fullTy)})"><animateTransform attributeName="transform" type="translate" from="${round(fullTx)} ${round(fullTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/><g transform="scale(1)"><animateTransform attributeName="transform" type="scale" from="1" to="${SUSP_SCALE}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/>` + innerExpr + `</g></g>`;
+      } else if (shiftingUp) {
+        const oldSy = suspSlotY(prevIdx, prevPausedCallers.length);
+        const oldTy = oldSy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
+        const dur = 0.72;
+        const beg = 0.08;
+        out += `<rect x="${round(rightX)}" y="${round(oldSy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", oldSy, sy, dur, beg) + `</rect><rect x="${round(rightX + 3.5)}" y="${round(oldSy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("y", oldSy + 3.5, sy + 3.5, dur, beg) + `</rect><g transform="translate(${round(smallTx)} ${round(oldTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(oldTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})">${innerExpr}</g></g>`;
       } else if (shiftingDown) {
         const oldSy = suspSlotY(prevIdx, prevPausedCallers.length);
-        const oldSw = suspSlotW(prevIdx, prevPausedCallers.length);
         const oldTy = oldSy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
-        out += `<rect x="${round(rightX)}" y="${round(oldSy)}" width="${round(oldSw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", oldSy, sy, returnExpDur, returnExpBeg) + animateAttr("width", oldSw, sw, returnExpDur, returnExpBeg) + `</rect><rect x="${round(rightX + 3.5)}" y="${round(oldSy + 3.5)}" width="${round(oldSw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("y", oldSy + 3.5, sy + 3.5, returnExpDur, returnExpBeg) + animateAttr("width", oldSw - 7, sw - 7, returnExpDur, returnExpBeg) + `</rect><g transform="translate(${round(smallTx)} ${round(oldTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(oldTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})">${innerExpr}</g></g>`;
+        out += `<rect x="${round(rightX)}" y="${round(oldSy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", oldSy, sy, returnExpDur, returnExpBeg) + `</rect><rect x="${round(rightX + 3.5)}" y="${round(oldSy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("y", oldSy + 3.5, sy + 3.5, returnExpDur, returnExpBeg) + `</rect><g transform="translate(${round(smallTx)} ${round(oldTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(oldTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})">${innerExpr}</g></g>`;
       } else {
-        out += `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95"/><rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}"/><g transform="translate(${round(smallTx)} ${round(smallTy)}) scale(${SUSP_SCALE})">${innerExpr}</g>`;
+        out += `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95"/><rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}"/><g transform="translate(${round(smallTx)} ${round(smallTy)}) scale(${SUSP_SCALE})">${innerExpr}</g>`;
       }
     });
     const maxLen = Math.max(step.pane.length, (prev == null ? void 0 : prev.pane.length) ?? 0, 14);
@@ -2573,10 +2713,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const paneChar = paneSize * CHAR;
     const tx = rightX + 20;
     const ty = activePaneY + ACTIVE_PANE_H / 2 + paneSize * 0.34;
-    if (animate && (op == null ? void 0 : op.kind) === "return_sub" && prev && returningCallerFrame) {
+    if (((_e = step.op) == null ? void 0 : _e.kind) === "push_pane") {
+      const emptyBox = `<g opacity="0.45">${rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7)}</g>`;
+      out += animate ? `<g opacity="0">${fade(0, 1, 0.35, 0.45)}${emptyBox}</g>` : emptyBox;
+    } else if (animate && (op == null ? void 0 : op.kind) === "return_sub" && prev && returningCallerFrame) {
       const prevIdx = Math.max(0, prevPausedCallers.findIndex((f) => f.id === returningCallerFrame.id));
       const sy = suspSlotY(prevIdx, prevPausedCallers.length);
-      const sw = suspSlotW(prevIdx, prevPausedCallers.length);
       const before = returningCallerFrame.pausedPane;
       const [s, e] = op.callSpan;
       const newLen = op.value.length;
@@ -2586,10 +2728,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const smallTy = sy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
       const fullTx = rightX + 20;
       const fullTy = activePaneY + ACTIVE_PANE_H / 2 + baseSize * 0.34;
-      const landAt = 0.68;
+      const landAt = 0.92;
       const calleeSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(prev.pane.length, 14) * CHAR)));
       const calleeTy = activePaneY + ACTIVE_PANE_H / 2 + calleeSize * 0.34;
-      out += `<g opacity="1">${fade(1, 0, 0.25, 0.52)}` + rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7) + exprBg(tx, calleeTy, prev.expr, P, calleeSize) + renderPaneText(tx, calleeTy, prev.pane, 0, prev.pane.length, prev.expr, P, scenario, prev.activeFrameId, calleeSize) + `</g>`;
+      out += `<g opacity="1">${fade(1, 0, 0.35, 0.68)}` + rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7) + exprBg(tx, calleeTy, prev.expr, P, calleeSize) + renderPaneText(tx, calleeTy, prev.pane, 0, prev.pane.length, prev.expr, P, scenario, prev.activeFrameId, calleeSize) + `</g>`;
       const sxLocal = s * bChar;
       const dxLocal = (newLen - (e - s)) * bChar;
       const oldCall = scaleAbout(
@@ -2598,8 +2740,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         -10,
         1,
         0.4,
-        landAt - 0.18,
-        0.18
+        landAt - 0.22,
+        0.22
       );
       const newVal = scaleAbout(
         renderPaneText(sxLocal, 0, step.pane, s, s + newLen, step.expr, P, scenario, op.callerFrameId, baseSize),
@@ -2608,15 +2750,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         0.4,
         1,
         landAt,
-        0.22
+        0.28
       );
       const localContent = `<g>${hide(landAt)}${exprBg(0, 0, op.callSpan, P, baseSize)}</g><g opacity="0">${show(landAt)}${exprBg(0, 0, step.expr, P, baseSize)}</g>` + renderPaneText(0, 0, before, 0, s, op.callSpan, P, scenario, op.callerFrameId, baseSize) + `<g>${hide(landAt)}${oldCall}</g><g opacity="0">${show(landAt)}${newVal}</g>` + glide(
         renderPaneText(e * bChar, 0, before, e, before.length, op.callSpan, P, scenario, op.callerFrameId, baseSize),
         dxLocal,
-        landAt + 0.04,
-        0.24
+        landAt + 0.05,
+        0.3
       );
-      out += `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", sy, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", sw, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `<animate attributeName="opacity" from="0.95" to="0" dur="0.35s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/></rect><rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("x", rightX + 3.5, rightX, returnExpDur, returnExpBeg) + animateAttr("y", sy + 3.5, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", sw - 7, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H - 7, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `</rect><g transform="translate(${round(smallTx)} ${round(smallTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(smallTy)}" to="${round(fullTx)} ${round(fullTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})"><animateTransform attributeName="transform" type="scale" from="${SUSP_SCALE}" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` + localContent + `</g></g>`;
+      out += `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", sy, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", SUSP_W, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `<animate attributeName="opacity" from="0.95" to="0" dur="0.45s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/></rect><rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("x", rightX + 3.5, rightX, returnExpDur, returnExpBeg) + animateAttr("y", sy + 3.5, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", SUSP_W - 7, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H - 7, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `</rect><g transform="translate(${round(smallTx)} ${round(smallTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(smallTy)}" to="${round(fullTx)} ${round(fullTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})"><animateTransform attributeName="transform" type="scale" from="${SUSP_SCALE}" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` + localContent + `</g></g>`;
       const fromX = tx + (prev.expr ? (prev.expr[0] + prev.expr[1]) / 2 : prev.pane.length - 1) * calleeSize * CHAR;
       const fromY = calleeTy - 10;
       const toX = smallTx + (s + e) / 2 * bChar * SUSP_SCALE;
@@ -2626,8 +2768,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         op.value,
         P.vars[4],
         `M ${round(fromX)} ${round(fromY)} C ${round(fromX)} ${round(midY)}, ${round(toX)} ${round(midY)}, ${round(toX)} ${round(toY)}`,
-        0.06,
-        0.6,
+        0.1,
+        0.8,
         landAt,
         P,
         paneSize
@@ -2635,7 +2777,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     } else if (animate && (op == null ? void 0 : op.kind) === "teardown" && returningCallerFrame && prev) {
       const prevIdx = Math.max(0, prevPausedCallers.findIndex((f) => f.id === returningCallerFrame.id));
       const sy = suspSlotY(prevIdx, prevPausedCallers.length);
-      const sw = suspSlotW(prevIdx, prevPausedCallers.length);
       const pText = step.pane;
       const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(pText.length, 14) * CHAR)));
       const smallTx = rightX + 16;
@@ -2643,19 +2784,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const fullTx = rightX + 20;
       const fullTy = activePaneY + ACTIVE_PANE_H / 2 + baseSize * 0.34;
       const innerExpr = renderPaneText(0, 0, pText, 0, pText.length, step.expr, P, scenario, step.activeFrameId, baseSize);
-      out += `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", sy, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", sw, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `<animate attributeName="opacity" from="0.95" to="0" dur="0.35s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/></rect><rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("x", rightX + 3.5, rightX, returnExpDur, returnExpBeg) + animateAttr("y", sy + 3.5, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", sw - 7, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H - 7, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `</rect><g transform="translate(${round(smallTx)} ${round(smallTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(smallTy)}" to="${round(fullTx)} ${round(fullTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})"><animateTransform attributeName="transform" type="scale" from="${SUSP_SCALE}" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` + innerExpr + `</g></g>`;
+      out += `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` + animateAttr("y", sy, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", SUSP_W, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `<animate attributeName="opacity" from="0.95" to="0" dur="0.45s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/></rect><rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` + animateAttr("x", rightX + 3.5, rightX, returnExpDur, returnExpBeg) + animateAttr("y", sy + 3.5, activePaneY, returnExpDur, returnExpBeg) + animateAttr("width", SUSP_W - 7, rightW, returnExpDur, returnExpBeg) + animateAttr("height", SUSP_H - 7, ACTIVE_PANE_H, returnExpDur, returnExpBeg) + `</rect><g transform="translate(${round(smallTx)} ${round(smallTy)})"><animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(smallTy)}" to="${round(fullTx)} ${round(fullTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/><g transform="scale(${SUSP_SCALE})"><animateTransform attributeName="transform" type="scale" from="${SUSP_SCALE}" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` + innerExpr + `</g></g>`;
     } else if (animate && (op == null ? void 0 : op.kind) === "enter") {
       const srcLineStr = scenario.source[step.line] ?? "";
       const srcLead = srcLineStr.length - srcLineStr.trimStart().length;
       const srcX = codeX + CODE_GUTTER + 18 + srcLead * CODE_CHAR;
-      const srcY = codeRendered.lineYs[step.line];
+      const srcY = clampCodeY(codeRendered.lineYs[step.line]);
       const scale = CODE_SIZE / paneSize;
-      const beg = 0.42;
-      const dur = 0.55;
-      out += `<g opacity="0">${fade(0, 1, 0.28, 0.3)}${rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7)}</g><g opacity="0">${show(beg)}<animateMotion dur="${round(dur)}s" begin="${round(beg)}s" path="M ${round(srcX)} ${round(srcY)} L ${round(tx)} ${round(ty)}" keyPoints="0;1" ${EASE} fill="freeze"/><g transform="scale(${round(scale)})"><animateTransform attributeName="transform" type="scale" from="${round(scale)}" to="1" begin="${round(beg)}s" dur="${round(dur)}s" ${EASE} fill="freeze"/>` + exprBg(0, 0, step.expr, P, paneSize) + renderPaneText(0, 0, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize) + `</g></g>`;
+      const beg = 0.65;
+      const dur = 0.85;
+      out += rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7) + `<g opacity="0">${show(beg)}<animateMotion dur="${round(dur)}s" begin="${round(beg)}s" path="M ${round(srcX)} ${round(srcY)} L ${round(tx)} ${round(ty)}" keyPoints="0;1" ${EASE} fill="freeze"/><g transform="scale(${round(scale)})"><animateTransform attributeName="transform" type="scale" from="${round(scale)}" to="1" begin="${round(beg)}s" dur="${round(dur)}s" ${EASE} fill="freeze"/>` + exprBg(0, 0, step.expr, P, paneSize) + renderPaneText(0, 0, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize) + `</g></g>`;
     } else if (step.implicitReturn) {
-      let pMarkup = rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7) + `<text x="${round(tx)}" y="${round(ty)}" font-size="${round(paneSize)}" fill="${P.vars[4]}" font-style="italic">return;</text><text x="${round(tx + 9 * paneChar)}" y="${round(ty)}" font-size="${round(paneSize * 0.78)}" fill="${P.muted}" font-style="italic">/* implicit */</text>`;
-      out += animate && (op == null ? void 0 : op.kind) === "implicit_return" ? `<g opacity="0">${fade(0, 1, 0.3, 0.2)}${pMarkup}</g>` : pMarkup;
+      const codeText = step.implicitReturn.codeText;
+      const pMarkup = rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7) + `<text x="${round(tx)}" y="${round(ty)}" font-size="${round(paneSize)}" fill="${P.vars[4]}" font-style="italic">${esc(codeText)}</text><text x="${round(tx + (codeText.length + 2) * paneChar)}" y="${round(ty)}" font-size="${round(paneSize * 0.78)}" fill="${P.muted}" font-style="italic">/* implicit */</text>`;
+      out += animate && (op == null ? void 0 : op.kind) === "implicit_return" ? `<g opacity="0">${fade(0, 1, 0.35, 0.25)}${pMarkup}</g>` : pMarkup;
     } else {
       let pMarkup = rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, "none", 7);
       pMarkup += exprBg(tx, ty, step.expr, P, paneSize);
@@ -2663,12 +2805,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const before = prev.pane;
         const [s, e] = op.span;
         const newText = op.value;
-        const at = op.kind === "eval" ? 0.52 : T.prepare + T.travel;
+        const at = op.kind === "eval" ? T.evaluate : T.prepare + T.travel;
         const sx = tx + s * paneChar;
         const dx = (newText.length - (e - s)) * paneChar;
         const markColor = op.kind === "read" && op.ub ? P.error : op.kind === "eval" ? P.fg : P.read;
         const markFill = op.kind === "eval" ? P.derefFill : P.readFill;
-        pMarkup += `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.2, at - 0.05)}${markBox(sx, ty, (e - s) * paneChar, markColor, markFill)}</g>`;
+        pMarkup += `<g opacity="0">${fade(0, 1, 0.18, 0.1)}${fade(1, 0, 0.25, at - 0.05)}${markBox(sx, ty, (e - s) * paneChar, markColor, markFill)}</g>`;
         pMarkup += renderPaneText(tx, ty, before, 0, s, prev.expr, P, scenario, step.activeFrameId, paneSize);
         const oldPart = scaleAbout(
           renderPaneText(sx, ty, before, s, e, prev.expr, P, scenario, step.activeFrameId, paneSize),
@@ -2676,8 +2818,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           ty - 10,
           1,
           0.4,
-          at - 0.2,
-          0.2
+          at - 0.22,
+          0.22
         );
         const newPart = scaleAbout(
           renderPaneText(sx, ty, step.pane, s, s + newText.length, step.expr, P, scenario, step.activeFrameId, paneSize),
@@ -2686,7 +2828,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           0.4,
           1,
           at,
-          0.25
+          0.28
         );
         pMarkup += `<g>${hide(at)}${oldPart}</g>`;
         pMarkup += `<g opacity="0">${show(at)}${newPart}</g>`;
@@ -2694,7 +2836,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           renderPaneText(tx + e * paneChar, ty, before, e, before.length, prev.expr, P, scenario, step.activeFrameId, paneSize),
           dx,
           at + 0.05,
-          0.28
+          0.3
         );
       } else if (animate && op && prev && (op.kind === "alias" || op.kind === "deref")) {
         const before = prev.pane;
@@ -2702,7 +2844,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const at = T.prepare + T.follow;
         const sx = tx + s * paneChar;
         const dx = (op.replacement.length - (e - s)) * paneChar;
-        pMarkup += `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.2, at - 0.05)}${markBox(sx, ty, (e - s) * paneChar, P.fg, P.derefFill)}</g>`;
+        pMarkup += `<g opacity="0">${fade(0, 1, 0.18, 0.1)}${fade(1, 0, 0.25, at - 0.05)}${markBox(sx, ty, (e - s) * paneChar, P.fg, P.derefFill)}</g>`;
         pMarkup += renderPaneText(tx, ty, before, 0, s, prev.expr, P, scenario, step.activeFrameId, paneSize);
         pMarkup += `<g>${hide(at)}${renderPaneText(sx, ty, before, s, e, prev.expr, P, scenario, step.activeFrameId, paneSize)}</g>`;
         pMarkup += `<g opacity="0">${show(at)}${renderPaneText(sx, ty, step.pane, s, s + op.replacement.length, step.expr, P, scenario, step.activeFrameId, paneSize)}</g>`;
@@ -2710,17 +2852,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           renderPaneText(tx + e * paneChar, ty, before, e, before.length, prev.expr, P, scenario, step.activeFrameId, paneSize),
           dx,
           at + 0.05,
-          0.28
+          0.3
         );
       } else if (animate && ((op == null ? void 0 : op.kind) === "write" || (op == null ? void 0 : op.kind) === "pass_arg")) {
         const [s, e] = op.kind === "write" ? op.span : op.arg.fromSpan;
-        pMarkup += `<g opacity="0">${fade(0, 1, 0.15, 0.08)}${fade(1, 0, 0.25, T.prepare + T.travel)}${markBox(tx + s * paneChar, ty, (e - s) * paneChar, P.write, P.writeFill)}</g>`;
+        pMarkup += `<g opacity="0">${fade(0, 1, 0.18, 0.1)}${fade(1, 0, 0.3, T.writeHold + T.travel)}${markBox(tx + s * paneChar, ty, (e - s) * paneChar, P.write, P.writeFill)}</g>`;
         pMarkup += renderPaneText(tx, ty, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize);
       } else {
         pMarkup += renderPaneText(tx, ty, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize);
       }
       if (animate && (op == null ? void 0 : op.kind) === "copy") {
-        out += `<g opacity="0">${fade(0, 1, 0.3, T.copyBegin)}${pMarkup}</g>`;
+        out += `<g opacity="0">${fade(0, 1, 0.35, 0.3)}${pMarkup}</g>`;
       } else {
         out += pMarkup;
       }
@@ -2782,9 +2924,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
             op.value,
             P.write,
             `M ${p(sx, flightTy)} C ${p(sx, midY)}, ${p(ex, midY)}, ${p(ex, ey)}`,
-            T.prepare,
+            T.writeHold,
             T.travel,
-            T.prepare + T.travel,
+            T.writeHold + T.travel,
             P,
             paneSize
           );
@@ -2798,9 +2940,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
             op.arg.value,
             P.write,
             `M ${p(sx, flightTy)} C ${p(sx, midY)}, ${p(ex, midY)}, ${p(ex, ey)}`,
-            T.prepare,
+            T.writeHold,
             T.travel,
-            T.prepare + T.travel,
+            T.writeHold + T.travel,
             P,
             paneSize
           );
@@ -2812,18 +2954,24 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       height,
       codeX,
       codeW,
+      codeScroll: codeRendered.scrollInfo,
       lineYs: codeRendered.lineYs,
       implicitZones: codeRendered.implicitZones,
       svg: out,
       tooltips
     };
   }
+  const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
   class ProtoPlayer {
     constructor(host, scenario, opts2, initialIndex = 0) {
       __publicField(this, "host");
       __publicField(this, "scenario");
       __publicField(this, "opts");
       __publicField(this, "index");
+      __publicField(this, "codeScrollY", 0);
+      __publicField(this, "lastScrollInfo", null);
+      __publicField(this, "lastStageWidth", 1);
+      __publicField(this, "lastStageHeight", 1);
       __publicField(this, "elapsed", 0);
       __publicField(this, "duration", 0);
       __publicField(this, "rate", 1);
@@ -2836,6 +2984,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "P");
       __publicField(this, "root");
       __publicField(this, "viewEl");
+      __publicField(this, "controlsEl");
       __publicField(this, "svg");
       __publicField(this, "sceneG");
       __publicField(this, "linesG");
@@ -2865,6 +3014,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.host.append(root);
       this.root = root;
       this.viewEl = root.querySelector(".cv-view");
+      this.controlsEl = root.querySelector(".cv-controls");
       this.svg = root.querySelector(".cv-stage");
       this.sceneG = root.querySelector(".cv-scene");
       this.linesG = root.querySelector(".cv-lines");
@@ -2922,6 +3072,56 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           this.jumpToLine(Number(el.dataset.line));
         }
       });
+      this.svg.addEventListener(
+        "wheel",
+        (ev) => {
+          const info = this.lastScrollInfo;
+          if (!info || info.maxScroll <= 0) return;
+          const rect2 = this.svg.getBoundingClientRect();
+          if (rect2.width <= 0) return;
+          const scale = this.lastStageWidth / rect2.width;
+          const svgX = (ev.clientX - rect2.left) * scale;
+          const svgY = (ev.clientY - rect2.top) * scale;
+          if (svgX < info.x || svgX > info.x + info.w || svgY < info.y || svgY > info.y + info.viewH) return;
+          const next = Math.max(0, Math.min(info.maxScroll, this.codeScrollY + ev.deltaY * scale * 0.7));
+          if (Math.abs(next - this.codeScrollY) > 0.5) {
+            ev.preventDefault();
+            this.codeScrollY = next;
+            this.render(this.animated, false);
+            if (this.animated) this.seek(this.elapsed);
+          }
+        },
+        { passive: false }
+      );
+      this.svg.addEventListener("pointerdown", (ev) => {
+        var _a;
+        const thumb = (_a = ev.target) == null ? void 0 : _a.closest(".proto-scroll-thumb");
+        const info = this.lastScrollInfo;
+        if (!thumb || !info || info.maxScroll <= 0) return;
+        ev.preventDefault();
+        const startY = ev.clientY;
+        const startScroll = this.codeScrollY;
+        const rect2 = this.svg.getBoundingClientRect();
+        const scale = this.lastStageWidth / Math.max(1, rect2.width);
+        const trackH = info.viewH - 20;
+        const thumbH = Math.max(36, Math.round(info.viewH / info.contentH * trackH));
+        const travelPx = Math.max(1, trackH - thumbH);
+        const onMove = (me) => {
+          const dySvg = (me.clientY - startY) * scale;
+          const next = Math.max(0, Math.min(info.maxScroll, startScroll + dySvg / travelPx * info.maxScroll));
+          if (Math.abs(next - this.codeScrollY) > 0.5) {
+            this.codeScrollY = next;
+            this.render(this.animated, false);
+            if (this.animated) this.seek(this.elapsed);
+          }
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
       const showFor = (target) => {
         const hit = target == null ? void 0 : target.closest("[data-tip-id]");
         const tipId = hit == null ? void 0 : hit.getAttribute("data-tip-id");
@@ -2961,6 +3161,39 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
       });
     }
+    applyViewportHeightCap() {
+      const controlsH = (this.controlsEl.offsetHeight || 78) + (this.captionEl.offsetHeight || 34) + 2;
+      const maxPlayerH = Math.floor(window.innerHeight * DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION);
+      const maxStageH = Math.max(220, maxPlayerH - controlsH);
+      let maxWidth = Math.ceil(this.lastStageWidth * MAX_SCALE);
+      if (this.lastStageHeight > 0) {
+        const heightLimitedW = Math.floor(maxStageH * this.lastStageWidth / this.lastStageHeight);
+        maxWidth = Math.min(maxWidth, heightLimitedW);
+      }
+      this.svg.style.maxWidth = `min(100%, ${Math.max(1, maxWidth)}px)`;
+    }
+    ensureActiveLineVisible(info) {
+      if (info.maxScroll <= 0) {
+        this.codeScrollY = 0;
+        return false;
+      }
+      const step = this.scenario.steps[this.index];
+      const targetLine = step.implicitReturn ? step.implicitReturn.closeBraceLine : step.line;
+      const rawY = info.rawLineOffsets[targetLine] ?? 0;
+      const padTop = 76;
+      const padBottom = 62;
+      let next = this.codeScrollY;
+      if (rawY - next < padTop) {
+        next = Math.max(0, rawY - padTop);
+      } else if (rawY - next > info.viewH - padBottom) {
+        next = Math.min(info.maxScroll, rawY - (info.viewH - padBottom));
+      }
+      if (Math.abs(next - this.codeScrollY) > 1) {
+        this.codeScrollY = next;
+        return true;
+      }
+      return false;
+    }
     showTooltip(data, anchor) {
       this.tipEl.innerHTML = data.entries.map(
         (e) => `<div class="proto-tip-line"><span class="proto-tip-range">${esc(e.range)}</span><span class="proto-tip-lbl">${esc(e.label)}</span></div>`
@@ -2998,38 +3231,57 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     updateOptions(opts2) {
       this.opts = { ...opts2 };
-      this.render(this.animated);
+      this.render(this.animated, false);
       if (this.animated) this.seek(this.elapsed);
     }
     refreshTheme() {
       this.readPalette();
-      this.render(this.animated);
+      this.render(this.animated, false);
       if (this.animated) this.seek(this.elapsed);
     }
-    render(animate) {
+    render(animate, autoScroll = true) {
+      var _a;
       this.hideTooltip();
-      const res = renderUnified({
+      let res = renderUnified({
         scenario: this.scenario,
         stepIndex: this.index,
         P: this.P,
         animate,
         spacing: this.opts.spacing,
         stackLayout: this.opts.stackLayout,
-        frameStyle: this.opts.frameStyle,
-        allocStyle: this.opts.allocStyle
+        codeScrollY: this.codeScrollY
       });
+      if (autoScroll && this.ensureActiveLineVisible(res.codeScroll)) {
+        res = renderUnified({
+          scenario: this.scenario,
+          stepIndex: this.index,
+          P: this.P,
+          animate,
+          spacing: this.opts.spacing,
+          stackLayout: this.opts.stackLayout,
+          codeScrollY: this.codeScrollY
+        });
+      }
       this.animated = animate;
       this.tooltips = res.tooltips;
-      this.svg.setAttribute("viewBox", `0 0 ${Math.ceil(res.width)} ${Math.ceil(res.height)}`);
-      this.svg.style.maxWidth = `min(100%, ${Math.ceil(res.width * 0.72)}px)`;
+      this.lastScrollInfo = res.codeScroll;
+      this.lastStageWidth = Math.ceil(res.width);
+      this.lastStageHeight = Math.ceil(res.height);
+      this.svg.setAttribute("viewBox", `0 0 ${this.lastStageWidth} ${this.lastStageHeight}`);
+      this.applyViewportHeightCap();
       this.sceneG.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + res.svg;
+      const clipAttr = ` clip-path="url(#cv-code-clip-${esc(this.scenario.id)})"`;
+      const hitW = res.codeW - (res.codeScroll.maxScroll > 0 ? 30 : 20);
       const lineHitRects = res.lineYs.map(
-        (ly, i) => `<rect class="cv-line" data-line="${i}" x="${res.codeX + 10}" y="${ly - 28}" width="${res.codeW - 20}" height="34" rx="6"/>`
+        (ly, i) => `<rect class="cv-line" data-line="${i}" x="${res.codeX + 10}" y="${ly - 28}" width="${hitW}" height="34" rx="6"/>`
       ).join("");
-      const implicitHitRects = res.implicitZones.map(
-        (z) => `<g class="proto-implicit-zone" data-implicit-frame="${esc(z.frameId)}" tabindex="0" role="button" aria-label="Jump to implicit return in ${esc(z.frameId)}"><rect class="proto-implicit-hit" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="5" fill="transparent"/><rect class="proto-implicit-hint" x="${z.indentX - 6}" y="${z.midY - 12}" width="104" height="24" rx="5" fill="${this.P.highlight}" stroke="${this.P.vars[4]}" stroke-width="1.2" stroke-dasharray="4 3"/><text class="proto-implicit-hint" x="${z.indentX + 2}" y="${z.midY + 6}" font-size="18" fill="${this.P.vars[4]}" font-style="italic">return;</text></g>`
-      ).join("");
-      this.linesG.innerHTML = lineHitRects + implicitHitRects;
+      const activeImplicitId = ((_a = this.scenario.steps[this.index].implicitReturn) == null ? void 0 : _a.frameId) ?? null;
+      const implicitHitRects = res.implicitZones.map((z) => {
+        const pillW = Math.max(102, Math.ceil(z.codeText.length * 18 * CHAR + 20));
+        const hintMarkup = activeImplicitId === z.frameId ? "" : `<rect class="proto-implicit-hint" x="${z.indentX - 6}" y="${z.midY - 12}" width="${pillW}" height="24" rx="5" fill="${this.P.highlight}" stroke="${this.P.vars[4]}" stroke-width="1.2" stroke-dasharray="4 3"/><text class="proto-implicit-hint" x="${z.indentX + 2}" y="${z.midY + 6}" font-size="18" fill="${this.P.vars[4]}" font-style="italic">${esc(z.codeText)}</text>`;
+        return `<g class="proto-implicit-zone" data-implicit-frame="${esc(z.frameId)}" tabindex="0" role="button" aria-label="Jump to implicit ${esc(z.codeText)} in ${esc(z.frameId)}"><rect class="proto-implicit-hit" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="5" fill="transparent"/>` + hintMarkup + `</g>`;
+      }).join("");
+      this.linesG.innerHTML = `<g${clipAttr}>${lineHitRects}${implicitHitRects}</g>`;
       this.finishPaths();
       this.seek(0);
       this.syncControls();
@@ -3041,7 +3293,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const length = path.getTotalLength();
         const grow = path.dataset.grow !== void 0;
         const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-        const dur = grow ? 0.44 : T.follow;
+        const dur = grow ? Number(path.dataset.growDur || 0.6) : T.follow;
         path.setAttribute("stroke-dasharray", `${length} ${length}`);
         path.setAttribute("stroke-dashoffset", String(length));
         const add = (attrs) => {
@@ -3096,13 +3348,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.index = Math.max(0, Math.min(this.scenario.steps.length - 1, idx));
       this.elapsed = 0;
       this.duration = 0;
-      this.render(false);
+      this.render(false, true);
     }
     playStep(idx, continuous) {
       this.stop();
       this.index = Math.max(0, Math.min(this.scenario.steps.length - 1, idx));
       if (this.instant) {
-        this.render(false);
+        this.render(false, true);
         if (continuous && this.index < this.scenario.steps.length - 1) {
           this.running = true;
           this.continuous = true;
@@ -3113,7 +3365,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
         return;
       }
-      this.render(true);
+      this.render(true, true);
       this.running = true;
       this.continuous = continuous;
       this.elapsed = 0;
@@ -3193,16 +3445,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const params = new URLSearchParams(location.search);
   const opts = {
     spacing: params.get("spacing") === "original" ? "original" : "flush",
-    stackLayout: params.get("frames") === "stacked" ? "stacked" : "horizontal",
-    frameStyle: params.get("style") === "brackets" ? "brackets" : params.get("style") === "spine" ? "spine" : "header",
-    allocStyle: params.get("alloc") === "slide" ? "slide" : params.get("alloc") === "beam" ? "beam" : "flash"
+    stackLayout: params.get("frames") === "stacked" ? "stacked" : "horizontal"
   };
-  const FRAME_STYLES = ["header", "brackets", "spine"];
-  const ALLOC_STYLES = ["flash", "slide", "beam"];
   const sectionsEl = document.getElementById("sections");
-  const allocBtn = document.getElementById("alloc");
   const framesBtn = document.getElementById("frames");
-  const styleBtn = document.getElementById("style");
   const spacingBtn = document.getElementById("spacing");
   const themeBtn = document.getElementById("theme");
   const players = [];
@@ -3221,14 +3467,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     players.push(new ProtoPlayer(box, sc, opts, 0));
   }
   function syncBar() {
-    allocBtn.textContent = `alloc: ${opts.allocStyle}`;
     framesBtn.textContent = `frames: ${opts.stackLayout}`;
-    styleBtn.textContent = `frame: ${opts.frameStyle}`;
     spacingBtn.textContent = opts.spacing === "flush" ? "cells: flush" : "cells: GAP";
     const url = new URL(location.href);
-    url.searchParams.set("alloc", opts.allocStyle);
     url.searchParams.set("frames", opts.stackLayout);
-    url.searchParams.set("style", opts.frameStyle);
     url.searchParams.set("spacing", opts.spacing);
     history.replaceState(null, "", url);
   }
@@ -3237,24 +3479,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     syncBar();
     for (const p of players) p.updateOptions(opts);
   }
-  allocBtn.addEventListener("click", () => {
-    var _a;
-    const next = (ALLOC_STYLES.indexOf(opts.allocStyle) + 1) % ALLOC_STYLES.length;
-    opts.allocStyle = ALLOC_STYLES[next];
-    applyAll();
-    for (const p of players) {
-      if (((_a = p.scenario.steps[p.index].op) == null ? void 0 : _a.kind) === "alloc_params") {
-        p.playStep(p.index, false);
-      }
-    }
-  });
   framesBtn.addEventListener("click", () => {
     opts.stackLayout = opts.stackLayout === "horizontal" ? "stacked" : "horizontal";
-    applyAll();
-  });
-  styleBtn.addEventListener("click", () => {
-    const next = (FRAME_STYLES.indexOf(opts.frameStyle) + 1) % FRAME_STYLES.length;
-    opts.frameStyle = FRAME_STYLES[next];
     applyAll();
   });
   spacingBtn.addEventListener("click", () => {
@@ -3265,5 +3491,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
     for (const p of players) p.refreshTheme();
+  });
+  window.addEventListener("resize", () => {
+    for (const p of players) p.applyViewportHeightCap();
   });
 })();

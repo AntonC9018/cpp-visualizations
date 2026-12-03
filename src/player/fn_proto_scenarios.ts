@@ -1,8 +1,8 @@
-// PROTOTYPE ONLY (issue #92, iteration 4): refined unified scenarios.
-// - Combined return + teardown into a single atomic step/animation.
-// - Implicit `return;` step popped into view between last statement and `}` for void functions
-//   (clickable in the code panel between last line and closing brace).
-// - Fixed Scenario 5 missing `copy` step before `return d` + span consistency audit.
+// PROTOTYPE ONLY (issue #92, iteration 5): refined unified scenarios.
+// - Two distinct steps on call entry: `push_pane` (caller pane shrinks & pushes onto stack)
+//   followed by `enter` (jump to callee, allocate locals enlarging frame, slide first statement).
+// - Implicit `return 0;` added to `main` in every scenario (and `return;` for void functions),
+//   clickable between the last statement and closing `}`.
 
 export type VarKind = 'val' | 'ptr' | 'ref';
 export type SlotState = 'unused' | 'live' | 'uninit' | 'dead';
@@ -50,12 +50,12 @@ export interface BookkeepingSliver {
   entries: BookkeepingEntry[];
 }
 
-export interface VoidReturnZone {
+export interface ImplicitReturnZone {
   frameId: string;
-  /** Last body statement line index (0-based). */
   afterLine: number;
-  /** Closing `}` line index (0-based). */
   closeBraceLine: number;
+  /** `'return;'` for void functions, `'return 0;'` for `main`. */
+  codeText: string;
 }
 
 export interface SlotSnapshot {
@@ -103,13 +103,13 @@ export type FnStepOp =
     }
   | { kind: 'alloc_params'; frameId: string; callerFrameId: string }
   | { kind: 'pass_arg'; frameId: string; arg: ArgFlight }
+  | { kind: 'push_pane'; callerFrameId: string; callSpan: [number, number] }
   | { kind: 'enter'; frameId: string; callerFrameId: string; callSpan: [number, number]; enlarges: boolean }
   | { kind: 'alias'; refSlotId: string; targetSlotId: string; span: [number, number]; replacement: string }
   | { kind: 'deref'; ptrSlotId: string; targetSlotId: string; span: [number, number]; replacement: string }
   | { kind: 'return_eval'; frameId: string; value: string; span: [number, number]; readSlotId?: string }
-  | { kind: 'implicit_return'; frameId: string; afterLine: number; closeBraceLine: number }
+  | { kind: 'implicit_return'; frameId: string; afterLine: number; closeBraceLine: number; codeText: string }
   | {
-      /** Combined return substitution + callee variable teardown in a single animation! */
       kind: 'return_sub';
       frameId: string;
       callerFrameId: string;
@@ -123,10 +123,10 @@ export interface FnStep {
   activeFrameId: string;
   frames: FrameSnapshot[];
   slots: Record<string, SlotSnapshot>;
+  /** Empty string when caller's pane has just been pushed onto the suspended stack before entering callee. */
   pane: string;
   expr?: [number, number];
-  /** Popped-in implicit `return;` line currently active (for void functions). */
-  implicitReturn?: { frameId: string; afterLine: number; closeBraceLine: number };
+  implicitReturn?: ImplicitReturnZone;
   op: FnStepOp | null;
   caption: string;
 }
@@ -142,7 +142,7 @@ export interface FnScenario {
   note: string;
   source: string[];
   lineScopes: LineScope[];
-  voidReturnZones: VoidReturnZone[];
+  implicitReturnZones: ImplicitReturnZone[];
   slivers: BookkeepingSliver[];
   structs: Record<string, StructDef>;
   slotDefs: Record<string, SlotDef>;
@@ -192,8 +192,26 @@ function stdSliver(
   };
 }
 
+function mainReturnStep(
+  zone: ImplicitReturnZone,
+  frames: FrameSnapshot[],
+  slots: Record<string, SlotSnapshot>
+): FnStep {
+  return {
+    line: zone.closeBraceLine,
+    activeFrameId: 'main',
+    frames,
+    slots,
+    pane: 'return 0;  /* implicit */',
+    expr: [0, 9],
+    implicitReturn: zone,
+    op: { kind: 'implicit_return', frameId: 'main', afterLine: zone.afterLine, closeBraceLine: zone.closeBraceLine, codeText: 'return 0;' },
+    caption: 'End of main: implicit `return 0;` pops into view (also clickable between the last statement and `}`).',
+  };
+}
+
 // ============================================================================
-// Scenario 1: Value parameters, locals enlarge frame, combined return + teardown
+// Scenario 1: Value parameters, beam alloc, 2-step push+enter, combined return+teardown
 // ============================================================================
 function buildScenarioAdd(): FnScenario {
   const source = [
@@ -219,6 +237,7 @@ function buildScenarioAdd(): FnScenario {
   const addScope: LineScope = { frameId: 'add', names: { a: 'add.a', b: 'add.b', sum: 'add.sum' } };
   const mainScope: LineScope = { frameId: 'main', names: { x: 'main.x', y: 'main.y', s: 'main.s' } };
   const lineScopes = [addScope, addScope, addScope, addScope, mainScope, mainScope, mainScope, mainScope, mainScope];
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 7, closeBraceLine: 8, codeText: 'return 0;' };
 
   const mainOnly: FrameSnapshot[] = [{ id: 'main', depth: 0, fnName: 'main', headerLine: 4, status: 'active', phase: 'full' }];
   const callPane = 'int s = add(1, 6)';
@@ -226,6 +245,10 @@ function buildScenarioAdd(): FnScenario {
 
   const withAddParams: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 4, status: 'active', phase: 'full' },
+    { id: 'add', depth: 1, fnName: 'add', headerLine: 0, status: 'active', phase: 'params' },
+  ];
+  const pushedBeforeAdd: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 4, status: 'paused', phase: 'full', pausedLine: 7, pausedPane: callPane, callSpan },
     { id: 'add', depth: 1, fnName: 'add', headerLine: 0, status: 'active', phase: 'params' },
   ];
   const inAdd: FrameSnapshot[] = [
@@ -308,7 +331,7 @@ function buildScenarioAdd(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'add', callerFrameId: 'main' },
-      caption: 'Allocate add’s frame for parameters a and b (switch `alloc:` style in bottom bar to compare highlights).',
+      caption: 'Allocate add’s parameter slots a and b (beam mode links header declarations to memory).',
     },
     {
       line: 7,
@@ -331,6 +354,15 @@ function buildScenarioAdd(): FnScenario {
       caption: 'Argument 6 flies from the pane into parameter b.',
     },
     {
+      line: 7,
+      activeFrameId: 'main',
+      frames: pushedBeforeAdd,
+      slots: s6,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan },
+      caption: 'Push main’s execution pane onto the suspended stack (shrinks with striped borders & dimmed tether).',
+    },
+    {
       line: 1,
       activeFrameId: 'add',
       frames: inAdd,
@@ -338,7 +370,7 @@ function buildScenarioAdd(): FnScenario {
       pane: 'int sum = a + b',
       expr: spanOf('int sum = a + b', 'a + b'),
       op: { kind: 'enter', frameId: 'add', callerFrameId: 'main', callSpan, enlarges: true },
-      caption: 'Jump to add: local sum allocates, enlarging add’s frame; main’s pane shrinks with striped borders.',
+      caption: 'Jump to add: local sum allocates (enlarging add’s frame) and line 2 slides into the pane.',
     },
     {
       line: 1,
@@ -420,15 +452,16 @@ function buildScenarioAdd(): FnScenario {
       op: { kind: 'write', slotId: 'main.s', value: '7', span: spanOf('int s = 7', '7'), destSpan: spanOf('int s = 7', 's') },
       caption: 'Store 7 into main’s s.',
     },
+    mainReturnStep(mainZone, addDead, s14),
   ];
 
   return {
     id: 'add',
     title: '1. Value parameters & return value',
-    note: 'Header-style sharp horizontal frames, highlighted param allocation (3 switchable iterations), and combined return + teardown.',
+    note: 'Beam param allocation, separate push-pane and jump-enter steps, combined return + teardown, and implicit `return 0;` in `main`.',
     source,
     lineScopes,
-    voidReturnZones: [],
+    implicitReturnZones: [mainZone],
     slivers: [stdSliver('slv-add', 1, 76, 'main', 8)],
     structs: {},
     slotDefs,
@@ -438,7 +471,7 @@ function buildScenarioAdd(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 2: Void function & shadowed name + implicit `return;`
+// Scenario 2: Void function & shadowed name + implicit `return;` & `return 0;`
 // ============================================================================
 function buildScenarioBump(): FnScenario {
   const source = [
@@ -458,12 +491,18 @@ function buildScenarioBump(): FnScenario {
   const bumpScope: LineScope = { frameId: 'bump', names: { a: 'bump.a' } };
   const mainScope: LineScope = { frameId: 'main', names: { a: 'main.a' } };
   const lineScopes = [bumpScope, bumpScope, bumpScope, mainScope, mainScope, mainScope, mainScope];
+  const bumpZone: ImplicitReturnZone = { frameId: 'bump', afterLine: 1, closeBraceLine: 2, codeText: 'return;' };
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 5, closeBraceLine: 6, codeText: 'return 0;' };
 
   const mainOnly: FrameSnapshot[] = [{ id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'active', phase: 'full' }];
   const callPane = 'bump(5)';
   const callSpan: [number, number] = [0, callPane.length];
   const withBump: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'active', phase: 'full' },
+    { id: 'bump', depth: 1, fnName: 'bump', headerLine: 0, status: 'active', phase: 'params' },
+  ];
+  const pushedBeforeBump: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'paused', phase: 'full', pausedLine: 5, pausedPane: callPane, callSpan },
     { id: 'bump', depth: 1, fnName: 'bump', headerLine: 0, status: 'active', phase: 'params' },
   ];
   const inBump: FrameSnapshot[] = [
@@ -519,7 +558,7 @@ function buildScenarioBump(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'bump', callerFrameId: 'main' },
-      caption: 'Allocate bump’s frame for parameter a (address 84).',
+      caption: 'Allocate bump’s parameter a (address 84).',
     },
     {
       line: 5,
@@ -530,6 +569,15 @@ function buildScenarioBump(): FnScenario {
       expr: callSpan,
       op: { kind: 'pass_arg', frameId: 'bump', arg: { destId: 'bump.a', value: '5', fromSpan: spanOf(callPane, '5'), kind: 'val' } },
       caption: '5 flies into bump’s separate parameter a.',
+    },
+    {
+      line: 5,
+      activeFrameId: 'main',
+      frames: pushedBeforeBump,
+      slots: s3,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 1,
@@ -578,9 +626,9 @@ function buildScenarioBump(): FnScenario {
       slots: s7,
       pane: 'return;  /* implicit */',
       expr: [0, 7],
-      implicitReturn: { frameId: 'bump', afterLine: 1, closeBraceLine: 2 },
-      op: { kind: 'implicit_return', frameId: 'bump', afterLine: 1, closeBraceLine: 2 },
-      caption: 'End of void function: implicit `return;` pops into view (also clickable between line 2 and `}`).',
+      implicitReturn: bumpZone,
+      op: { kind: 'implicit_return', frameId: 'bump', afterLine: 1, closeBraceLine: 2, codeText: 'return;' },
+      caption: 'End of void function: implicit `return;` pops into view (clickable between line 2 and `}`).',
     },
     {
       line: 5,
@@ -589,17 +637,18 @@ function buildScenarioBump(): FnScenario {
       slots: s8,
       pane: callPane,
       op: { kind: 'teardown', frameId: 'bump', callerFrameId: 'main' },
-      caption: 'Return to main and tear down bump’s variables together (6 lingers faintly; main’s a stays 5).',
+      caption: 'Return to main and tear down bump’s variables together (main’s a stays 5).',
     },
+    mainReturnStep(mainZone, bumpDead, s8),
   ];
 
   return {
     id: 'bump',
-    title: '2. Void function & shadowed name (implicit return)',
-    note: 'Reaching `}` in a `void` function pops an implicit `return;` into view — click between line 2 and `}` anytime to jump straight to it.',
+    title: '2. Void function & shadowed name (implicit returns)',
+    note: 'Implicit `return;` at the end of `bump` and implicit `return 0;` at the end of `main` — both clickable before `}`.',
     source,
     lineScopes,
-    voidReturnZones: [{ frameId: 'bump', afterLine: 1, closeBraceLine: 2 }],
+    implicitReturnZones: [bumpZone, mainZone],
     slivers: [stdSliver('slv-bump', 1, 68, 'main', 6)],
     structs: {},
     slotDefs,
@@ -609,7 +658,7 @@ function buildScenarioBump(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 3: Reference parameter (int&) — real 8-byte dashed cell with address
+// Scenario 3: Reference parameter (int&)
 // ============================================================================
 function buildScenarioRef(): FnScenario {
   const source = [
@@ -629,12 +678,18 @@ function buildScenarioRef(): FnScenario {
   const resetScope: LineScope = { frameId: 'reset', names: { amount: 'reset.amount' } };
   const mainScope: LineScope = { frameId: 'main', names: { apples: 'main.apples' } };
   const lineScopes = [resetScope, resetScope, resetScope, mainScope, mainScope, mainScope, mainScope];
+  const resetZone: ImplicitReturnZone = { frameId: 'reset', afterLine: 1, closeBraceLine: 2, codeText: 'return;' };
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 5, closeBraceLine: 6, codeText: 'return 0;' };
 
   const mainOnly: FrameSnapshot[] = [{ id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'active', phase: 'full' }];
   const callPane = 'reset(apples)';
   const callSpan: [number, number] = [0, callPane.length];
   const withReset: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'active', phase: 'full' },
+    { id: 'reset', depth: 1, fnName: 'reset', headerLine: 0, status: 'active', phase: 'params' },
+  ];
+  const pushedBeforeReset: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'paused', phase: 'full', pausedLine: 5, pausedPane: callPane, callSpan },
     { id: 'reset', depth: 1, fnName: 'reset', headerLine: 0, status: 'active', phase: 'params' },
   ];
   const inReset: FrameSnapshot[] = [
@@ -680,7 +735,7 @@ function buildScenarioRef(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'reset', callerFrameId: 'main' },
-      caption: 'Allocate reset’s frame for reference parameter amount (address 84).',
+      caption: 'Allocate reset’s reference parameter amount (address 84).',
     },
     {
       line: 5,
@@ -689,12 +744,17 @@ function buildScenarioRef(): FnScenario {
       slots: s2,
       pane: callPane,
       expr: callSpan,
-      op: {
-        kind: 'pass_arg',
-        frameId: 'reset',
-        arg: { destId: 'reset.amount', value: '64', fromSpan: spanOf(callPane, 'apples'), kind: 'ref', targetSlotId: 'main.apples' },
-      },
+      op: { kind: 'pass_arg', frameId: 'reset', arg: { destId: 'reset.amount', value: '64', fromSpan: spanOf(callPane, 'apples'), kind: 'ref', targetSlotId: 'main.apples' } },
       caption: 'Bind amount: stores address 64 in a dashed cell with a dashed arrow to main’s apples.',
+    },
+    {
+      line: 5,
+      activeFrameId: 'main',
+      frames: pushedBeforeReset,
+      slots: s2,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 1,
@@ -733,8 +793,8 @@ function buildScenarioRef(): FnScenario {
       slots: s5,
       pane: 'return;  /* implicit */',
       expr: [0, 7],
-      implicitReturn: { frameId: 'reset', afterLine: 1, closeBraceLine: 2 },
-      op: { kind: 'implicit_return', frameId: 'reset', afterLine: 1, closeBraceLine: 2 },
+      implicitReturn: resetZone,
+      op: { kind: 'implicit_return', frameId: 'reset', afterLine: 1, closeBraceLine: 2, codeText: 'return;' },
       caption: 'Implicit `return;` at the end of void function reset.',
     },
     {
@@ -746,6 +806,7 @@ function buildScenarioRef(): FnScenario {
       op: { kind: 'teardown', frameId: 'reset', callerFrameId: 'main' },
       caption: 'Return to main and tear down reset together; main’s apples keeps 0.',
     },
+    mainReturnStep(mainZone, resetDead, s6),
   ];
 
   return {
@@ -754,7 +815,7 @@ function buildScenarioRef(): FnScenario {
     note: 'Real 8-byte dashed cell holding target address `64` + dashed tangent-aligned arrow.',
     source,
     lineScopes,
-    voidReturnZones: [{ frameId: 'reset', afterLine: 1, closeBraceLine: 2 }],
+    implicitReturnZones: [resetZone, mainZone],
     slivers: [stdSliver('slv-ref', 1, 68, 'main', 6)],
     structs: {},
     slotDefs,
@@ -764,7 +825,7 @@ function buildScenarioRef(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 4: Pointer parameter (int*) — contrast with int&
+// Scenario 4: Pointer parameter (int*)
 // ============================================================================
 function buildScenarioPtr(): FnScenario {
   const source = [
@@ -784,12 +845,18 @@ function buildScenarioPtr(): FnScenario {
   const setScope: LineScope = { frameId: 'setOne', names: { p: 'setOne.p' } };
   const mainScope: LineScope = { frameId: 'main', names: { a: 'main.a' } };
   const lineScopes = [setScope, setScope, setScope, mainScope, mainScope, mainScope, mainScope];
+  const setZone: ImplicitReturnZone = { frameId: 'setOne', afterLine: 1, closeBraceLine: 2, codeText: 'return;' };
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 5, closeBraceLine: 6, codeText: 'return 0;' };
 
   const mainOnly: FrameSnapshot[] = [{ id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'active', phase: 'full' }];
   const callPane = 'setOne(64)';
   const callSpan: [number, number] = [0, callPane.length];
   const withSet: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'active', phase: 'full' },
+    { id: 'setOne', depth: 1, fnName: 'setOne', headerLine: 0, status: 'active', phase: 'params' },
+  ];
+  const pushedBeforeSet: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 3, status: 'paused', phase: 'full', pausedLine: 5, pausedPane: callPane, callSpan },
     { id: 'setOne', depth: 1, fnName: 'setOne', headerLine: 0, status: 'active', phase: 'params' },
   ];
   const inSet: FrameSnapshot[] = [
@@ -845,7 +912,7 @@ function buildScenarioPtr(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'setOne', callerFrameId: 'main' },
-      caption: 'Allocate setOne’s frame for pointer parameter p (address 84).',
+      caption: 'Allocate setOne’s pointer parameter p (address 84).',
     },
     {
       line: 5,
@@ -856,6 +923,15 @@ function buildScenarioPtr(): FnScenario {
       expr: callSpan,
       op: { kind: 'pass_arg', frameId: 'setOne', arg: { destId: 'setOne.p', value: '64', fromSpan: spanOf(callPane, '64'), kind: 'ptr', targetSlotId: 'main.a' } },
       caption: '64 flies into solid 8-byte pointer cell p with a solid arrow to main’s a.',
+    },
+    {
+      line: 5,
+      activeFrameId: 'main',
+      frames: pushedBeforeSet,
+      slots: s3,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 1,
@@ -894,8 +970,8 @@ function buildScenarioPtr(): FnScenario {
       slots: s6,
       pane: 'return;  /* implicit */',
       expr: [0, 7],
-      implicitReturn: { frameId: 'setOne', afterLine: 1, closeBraceLine: 2 },
-      op: { kind: 'implicit_return', frameId: 'setOne', afterLine: 1, closeBraceLine: 2 },
+      implicitReturn: setZone,
+      op: { kind: 'implicit_return', frameId: 'setOne', afterLine: 1, closeBraceLine: 2, codeText: 'return;' },
       caption: 'Implicit `return;` at the end of void function setOne.',
     },
     {
@@ -907,6 +983,7 @@ function buildScenarioPtr(): FnScenario {
       op: { kind: 'teardown', frameId: 'setOne', callerFrameId: 'main' },
       caption: 'Return to main and tear down setOne together; main’s a holds 1.',
     },
+    mainReturnStep(mainZone, setDead, s7),
   ];
 
   return {
@@ -915,7 +992,7 @@ function buildScenarioPtr(): FnScenario {
     note: 'Solid cell + solid arrow for explicit `int* p` vs dashed cell + dashed arrow for `int& amount`.',
     source,
     lineScopes,
-    voidReturnZones: [{ frameId: 'setOne', afterLine: 1, closeBraceLine: 2 }],
+    implicitReturnZones: [setZone, mainZone],
     slivers: [stdSliver('slv-ptr', 1, 68, 'main', 6)],
     structs: {},
     slotDefs,
@@ -925,7 +1002,7 @@ function buildScenarioPtr(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 5: Nested calls (main -> incDbl -> dbl, combined return + teardown!)
+// Scenario 5: Nested calls (main -> incDbl -> dbl, equal-width suspended panes)
 // ============================================================================
 function buildScenarioNested(): FnScenario {
   const source = [
@@ -951,6 +1028,7 @@ function buildScenarioNested(): FnScenario {
   const incScope: LineScope = { frameId: 'incDbl', names: { n: 'incDbl.n', d: 'incDbl.d' } };
   const mainScope: LineScope = { frameId: 'main', names: { r: 'main.r' } };
   const lineScopes = [dblScope, dblScope, dblScope, incScope, incScope, incScope, incScope, mainScope, mainScope, mainScope];
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 8, closeBraceLine: 9, codeText: 'return 0;' };
 
   const mainCall = 'int r = incDbl(3)';
   const mainCallSpan = spanOf(mainCall, 'incDbl(3)');
@@ -962,12 +1040,21 @@ function buildScenarioNested(): FnScenario {
     { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'active', phase: 'full' },
     { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'active', phase: 'params' },
   ];
+  const fPushInc: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'paused', phase: 'full', pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
+    { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'active', phase: 'params' },
+  ];
   const fInInc: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'paused', phase: 'full', pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
     { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'active', phase: 'full' },
   ];
   const fDblParams: FrameSnapshot[] = [
     ...fInInc,
+    { id: 'dbl', depth: 2, fnName: 'dbl', headerLine: 0, status: 'active', phase: 'params' },
+  ];
+  const fPushDbl: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'paused', phase: 'full', pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
+    { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'paused', phase: 'full', pausedLine: 4, pausedPane: incCall, callSpan: incCallSpan },
     { id: 'dbl', depth: 2, fnName: 'dbl', headerLine: 0, status: 'active', phase: 'params' },
   ];
   const fInDbl: FrameSnapshot[] = [
@@ -1015,7 +1102,7 @@ function buildScenarioNested(): FnScenario {
       pane: mainCall,
       expr: mainCallSpan,
       op: { kind: 'alloc_params', frameId: 'incDbl', callerFrameId: 'main' },
-      caption: 'Allocate incDbl’s frame for parameter n.',
+      caption: 'Allocate incDbl’s parameter n.',
     },
     {
       line: 8,
@@ -1026,6 +1113,15 @@ function buildScenarioNested(): FnScenario {
       expr: mainCallSpan,
       op: { kind: 'pass_arg', frameId: 'incDbl', arg: { destId: 'incDbl.n', value: '3', fromSpan: spanOf(mainCall, '3'), kind: 'val' } },
       caption: 'Argument 3 flies into incDbl’s parameter n.',
+    },
+    {
+      line: 8,
+      activeFrameId: 'main',
+      frames: fPushInc,
+      slots: s2,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan: mainCallSpan },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 4,
@@ -1065,7 +1161,7 @@ function buildScenarioNested(): FnScenario {
       pane: incCall,
       expr: incCallSpan,
       op: { kind: 'alloc_params', frameId: 'dbl', callerFrameId: 'incDbl' },
-      caption: 'Allocate dbl’s frame for parameter k (address 108).',
+      caption: 'Allocate dbl’s parameter k (address 108).',
     },
     {
       line: 4,
@@ -1078,6 +1174,15 @@ function buildScenarioNested(): FnScenario {
       caption: 'Argument 4 flies into dbl’s parameter k.',
     },
     {
+      line: 4,
+      activeFrameId: 'incDbl',
+      frames: fPushDbl,
+      slots: s7,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'incDbl', callSpan: incCallSpan },
+      caption: 'Push incDbl’s execution pane onto the suspended stack (same width as main’s).',
+    },
+    {
       line: 1,
       activeFrameId: 'dbl',
       frames: fInDbl,
@@ -1085,7 +1190,7 @@ function buildScenarioNested(): FnScenario {
       pane: 'return k + k',
       expr: spanOf('return k + k', 'k + k'),
       op: { kind: 'enter', frameId: 'dbl', callerFrameId: 'incDbl', callSpan: incCallSpan, enlarges: false },
-      caption: 'Jump to dbl: three frames live; suspended panes stack tidily above `return k + k`.',
+      caption: 'Jump to dbl: three frames live; uniform-width suspended panes stack above `return k + k`.',
     },
     {
       line: 1,
@@ -1115,7 +1220,7 @@ function buildScenarioNested(): FnScenario {
       pane: 'int d = 8',
       expr: spanOf('int d = 8', '8'),
       op: { kind: 'return_sub', frameId: 'dbl', callerFrameId: 'incDbl', value: '8', callSpan: incCallSpan },
-      caption: '8 replaces dbl(4), dbl’s variables tear down, and main’s pane glides smoothly down in sync.',
+      caption: '8 replaces dbl(4), dbl tears down, and main’s pane glides smoothly down in sync.',
     },
     {
       line: 4,
@@ -1155,7 +1260,7 @@ function buildScenarioNested(): FnScenario {
       pane: 'int r = 8',
       expr: spanOf('int r = 8', '8'),
       op: { kind: 'return_sub', frameId: 'incDbl', callerFrameId: 'main', value: '8', callSpan: mainCallSpan },
-      caption: '8 replaces incDbl(3) and tears down incDbl’s variables together in one animation.',
+      caption: '8 replaces incDbl(3) and tears down incDbl together in one animation.',
     },
     {
       line: 8,
@@ -1167,15 +1272,16 @@ function buildScenarioNested(): FnScenario {
       op: { kind: 'write', slotId: 'main.r', value: '8', span: spanOf('int r = 8', '8'), destSpan: spanOf('int r = 8', 'r') },
       caption: 'Store 8 into main’s r.',
     },
+    mainReturnStep(mainZone, fIncDead, s16),
   ];
 
   return {
     id: 'nested',
     title: '5. Nested calls (3 frames deep)',
-    note: 'Smooth synchronized return animation (no pane obstruction), combined return + teardown, and fixed `return d` highlight.',
+    note: 'Uniform-width suspended panes, separate push & enter steps, synchronized return drop, and implicit `return 0;` in `main`.',
     source,
     lineScopes,
-    voidReturnZones: [],
+    implicitReturnZones: [mainZone],
     slivers: [
       stdSliver('slv-n1', 1, 68, 'main', 9),
       stdSliver('slv-n2', 2, 92, 'incDbl', 5),
@@ -1188,7 +1294,7 @@ function buildScenarioNested(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 6: Struct by value — atomic init & pass + implicit return + horizontal wrapping
+// Scenario 6: Struct by value
 // ============================================================================
 function buildScenarioStruct(): FnScenario {
   const source = [
@@ -1207,28 +1313,8 @@ function buildScenarioStruct(): FnScenario {
     '}',
   ];
   const structs: Record<string, StructDef> = {
-    'main.box': {
-      id: 'main.box',
-      frameId: 'main',
-      name: 'box',
-      type: 'Box',
-      address: 72,
-      size: 8,
-      colorIdx: 2,
-      fieldIds: ['main.box.tag', 'main.box.val'],
-      isParam: false,
-    },
-    'tweak.b': {
-      id: 'tweak.b',
-      frameId: 'tweak',
-      name: 'b',
-      type: 'Box',
-      address: 96,
-      size: 8,
-      colorIdx: 3,
-      fieldIds: ['tweak.b.tag', 'tweak.b.val'],
-      isParam: true,
-    },
+    'main.box': { id: 'main.box', frameId: 'main', name: 'box', type: 'Box', address: 72, size: 8, colorIdx: 2, fieldIds: ['main.box.tag', 'main.box.val'], isParam: false },
+    'tweak.b': { id: 'tweak.b', frameId: 'tweak', name: 'b', type: 'Box', address: 96, size: 8, colorIdx: 3, fieldIds: ['tweak.b.tag', 'tweak.b.val'], isParam: true },
   };
   const slotDefs: Record<string, SlotDef> = {
     'main.n': { id: 'main.n', physId: 'p0', frameId: 'main', name: 'n', label: 'n', type: 'int', kind: 'val', isParam: false, address: 64, size: 4, colorIdx: 0 },
@@ -1248,12 +1334,18 @@ function buildScenarioStruct(): FnScenario {
     tweakScope, tweakScope, tweakScope,
     mainScope, mainScope, mainScope, mainScope, mainScope, mainScope,
   ];
+  const tweakZone: ImplicitReturnZone = { frameId: 'tweak', afterLine: 5, closeBraceLine: 6, codeText: 'return;' };
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 11, closeBraceLine: 12, codeText: 'return 0;' };
 
   const mainOnly: FrameSnapshot[] = [{ id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'active', phase: 'full' }];
   const callPane = "tweak({'A', 7})";
   const callSpan: [number, number] = [0, callPane.length];
   const withTweak: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'active', phase: 'full' },
+    { id: 'tweak', depth: 1, fnName: 'tweak', headerLine: 4, status: 'active', phase: 'params' },
+  ];
+  const pushedBeforeTweak: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'paused', phase: 'full', pausedLine: 11, pausedPane: callPane, callSpan },
     { id: 'tweak', depth: 1, fnName: 'tweak', headerLine: 4, status: 'active', phase: 'params' },
   ];
   const inTweak: FrameSnapshot[] = [
@@ -1332,7 +1424,7 @@ function buildScenarioStruct(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'tweak', callerFrameId: 'main' },
-      caption: 'Allocate tweak’s frame for struct parameter b (wraps cleanly onto a second row when horizontal width exceeds the row budget).',
+      caption: 'Allocate tweak’s struct parameter b (wraps cleanly onto row 2).',
     },
     {
       line: 11,
@@ -1343,6 +1435,15 @@ function buildScenarioStruct(): FnScenario {
       expr: callSpan,
       op: { kind: 'pass_arg', frameId: 'tweak', arg: { destId: 'tweak.b', value: "{'A', 7}", fromSpan: spanOf(callPane, "{'A', 7}"), kind: 'val', isStruct: true } },
       caption: 'Pass {\'A\', 7} by value into tweak’s parameter b in one motion.',
+    },
+    {
+      line: 11,
+      activeFrameId: 'main',
+      frames: pushedBeforeTweak,
+      slots: s6,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 5,
@@ -1371,8 +1472,8 @@ function buildScenarioStruct(): FnScenario {
       slots: s8,
       pane: 'return;  /* implicit */',
       expr: [0, 7],
-      implicitReturn: { frameId: 'tweak', afterLine: 5, closeBraceLine: 6 },
-      op: { kind: 'implicit_return', frameId: 'tweak', afterLine: 5, closeBraceLine: 6 },
+      implicitReturn: tweakZone,
+      op: { kind: 'implicit_return', frameId: 'tweak', afterLine: 5, closeBraceLine: 6, codeText: 'return;' },
       caption: 'Implicit `return;` at the end of void function tweak.',
     },
     {
@@ -1384,15 +1485,16 @@ function buildScenarioStruct(): FnScenario {
       op: { kind: 'teardown', frameId: 'tweak', callerFrameId: 'main' },
       caption: 'Return to main and tear down tweak together; main’s box remains {\'A\', 7}.',
     },
+    mainReturnStep(mainZone, tweakDead, s9),
   ];
 
   return {
     id: 'struct',
     title: '6. Struct by value (horizontal wrap & atomic struct copy)',
-    note: 'Demonstrates horizontal frame wrapping when a row gets too wide, original `scene.ts` struct layout, and implicit `return;`.',
+    note: 'Demonstrates horizontal wrapping, scrollable code when tall, atomic `{\'A\', 7}` copy, and implicit returns.',
     source,
     lineScopes,
-    voidReturnZones: [{ frameId: 'tweak', afterLine: 5, closeBraceLine: 6 }],
+    implicitReturnZones: [tweakZone, mainZone],
     slivers: [stdSliver('slv-struct', 1, 80, 'main', 12)],
     structs,
     slotDefs,
@@ -1402,7 +1504,7 @@ function buildScenarioStruct(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 7: Stack reuse & reading uninitialized memory (UB) + implicit returns
+// Scenario 7: Stack reuse & reading uninitialized memory (UB) — scrollable code!
 // ============================================================================
 function buildScenarioReuse(): FnScenario {
   const source = [
@@ -1439,14 +1541,24 @@ function buildScenarioReuse(): FnScenario {
     peekScope, peekScope, peekScope, peekScope, peekScope, peekScope,
     mainScope, mainScope, mainScope, mainScope, mainScope,
   ];
+  const seedZone: ImplicitReturnZone = { frameId: 'seed', afterLine: 1, closeBraceLine: 2, codeText: 'return;' };
+  const peekZone: ImplicitReturnZone = { frameId: 'peek', afterLine: 7, closeBraceLine: 8, codeText: 'return;' };
+  const mainZone: ImplicitReturnZone = { frameId: 'main', afterLine: 12, closeBraceLine: 13, codeText: 'return 0;' };
 
   const fMain: FrameSnapshot[] = [{ id: 'main', depth: 0, fnName: 'main', headerLine: 9, status: 'active', phase: 'full' }];
+  const fPushSeed: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 9, status: 'paused', phase: 'full', pausedLine: 11, pausedPane: 'seed()', callSpan: [0, 6] },
+  ];
   const fInSeed: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 9, status: 'paused', phase: 'full', pausedLine: 11, pausedPane: 'seed()', callSpan: [0, 6] },
     { id: 'seed', depth: 1, fnName: 'seed', headerLine: 0, status: 'active', phase: 'full' },
   ];
   const fSeedDead: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 9, status: 'active', phase: 'full' },
+    { id: 'seed', depth: 1, fnName: 'seed', headerLine: 0, status: 'dead', phase: 'full' },
+  ];
+  const fPushPeek: FrameSnapshot[] = [
+    { id: 'main', depth: 0, fnName: 'main', headerLine: 9, status: 'paused', phase: 'full', pausedLine: 12, pausedPane: 'peek()', callSpan: [0, 6] },
     { id: 'seed', depth: 1, fnName: 'seed', headerLine: 0, status: 'dead', phase: 'full' },
   ];
   const fInPeek: FrameSnapshot[] = [
@@ -1483,7 +1595,7 @@ function buildScenarioReuse(): FnScenario {
       pane: 'int base = 1',
       expr: spanOf('int base = 1', '1'),
       op: { kind: 'write', slotId: 'main.base', value: '1', span: spanOf('int base = 1', '1'), destSpan: spanOf('int base = 1', 'base') },
-      caption: 'main initializes base = 1 at address 64.',
+      caption: 'main initializes base = 1 at address 64 (code panel scrolls automatically & via mouse wheel).',
     },
     {
       line: 11,
@@ -1494,6 +1606,15 @@ function buildScenarioReuse(): FnScenario {
       expr: [0, 6],
       op: { kind: 'copy' },
       caption: 'main calls seed().',
+    },
+    {
+      line: 11,
+      activeFrameId: 'main',
+      frames: fPushSeed,
+      slots: s0,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan: [0, 6] },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 1,
@@ -1522,8 +1643,8 @@ function buildScenarioReuse(): FnScenario {
       slots: s3,
       pane: 'return;  /* implicit */',
       expr: [0, 7],
-      implicitReturn: { frameId: 'seed', afterLine: 1, closeBraceLine: 2 },
-      op: { kind: 'implicit_return', frameId: 'seed', afterLine: 1, closeBraceLine: 2 },
+      implicitReturn: seedZone,
+      op: { kind: 'implicit_return', frameId: 'seed', afterLine: 1, closeBraceLine: 2, codeText: 'return;' },
       caption: 'Implicit `return;` at the end of void function seed.',
     },
     {
@@ -1544,6 +1665,15 @@ function buildScenarioReuse(): FnScenario {
       expr: [0, 6],
       op: { kind: 'copy' },
       caption: 'main calls peek() — reusing address 84.',
+    },
+    {
+      line: 12,
+      activeFrameId: 'main',
+      frames: fPushPeek,
+      slots: s4,
+      pane: '',
+      op: { kind: 'push_pane', callerFrameId: 'main', callSpan: [0, 6] },
+      caption: 'Push main’s execution pane onto the suspended stack.',
     },
     {
       line: 6,
@@ -1632,8 +1762,8 @@ function buildScenarioReuse(): FnScenario {
       slots: s13,
       pane: 'return;  /* implicit */',
       expr: [0, 7],
-      implicitReturn: { frameId: 'peek', afterLine: 7, closeBraceLine: 8 },
-      op: { kind: 'implicit_return', frameId: 'peek', afterLine: 7, closeBraceLine: 8 },
+      implicitReturn: peekZone,
+      op: { kind: 'implicit_return', frameId: 'peek', afterLine: 7, closeBraceLine: 8, codeText: 'return;' },
       caption: 'Implicit `return;` at the end of void function peek.',
     },
     {
@@ -1645,18 +1775,16 @@ function buildScenarioReuse(): FnScenario {
       op: { kind: 'teardown', frameId: 'peek', callerFrameId: 'main' },
       caption: 'peek ends: names disappear while 42, ?, 43, ? linger in memory.',
     },
+    mainReturnStep(mainZone, fPeekDead, s14),
   ];
 
   return {
     id: 'reuse',
     title: '7. Stack reuse & uninitialized reads (UB)',
-    note: '`seed` leaves `42` at address `84`; `peek` claims `84` (`reused`) and `88` (`fresh`), with `⚠ UB` on uninitialized reads and implicit returns.',
+    note: 'Compact viewport height (≤ 76%) with scrollable code panel (wheel-scroll or drag scrollbar; auto-scrolls to active line), plus implicit `return 0;` in `main`.',
     source,
     lineScopes,
-    voidReturnZones: [
-      { frameId: 'seed', afterLine: 1, closeBraceLine: 2 },
-      { frameId: 'peek', afterLine: 7, closeBraceLine: 8 },
-    ],
+    implicitReturnZones: [seedZone, peekZone, mainZone],
     slivers: [stdSliver('slv-reuse', 1, 68, 'main', 12)],
     structs: {},
     slotDefs,

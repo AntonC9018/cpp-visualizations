@@ -28,6 +28,8 @@
     stroke: var(--cv-read);
     stroke-width: 1.8;
   }
+  .proto-scroll-thumb { cursor: grab; }
+  .proto-scroll-thumb:active { cursor: grabbing; }
   .proto-implicit-zone { cursor: pointer; outline: none; }
   .proto-implicit-zone .proto-implicit-hint { opacity: 0; transition: opacity 0.14s ease; pointer-events: none; }
   .proto-implicit-zone:hover .proto-implicit-hint,
@@ -71,18 +73,16 @@
 <main>
   <h1>PROTOTYPE · Function execution &amp; stack frames (#92)</h1>
   <p class="note">
-    Iteration 4: horizontal sharp <code>header</code> frames (auto-wrapping when too wide), combined return + teardown
-    animation, 3 parameter-allocation highlight styles (<code>alloc: flash / slide / beam</code>), pop-in implicit
-    <code>return;</code> on void functions (click between the last statement and <code>}</code>), clean gutter jump
-    arrows, and synchronized stacked-pane return animations.
+    Iteration 5: sharp <code>header</code> horizontal frames (auto-wrapping), <code>beam</code> parameter allocation,
+    original calm animation cadence, 2-step caller push → callee jump, equal-width stacked panes, implicit
+    <code>return 0;</code> in <code>main</code> &amp; <code>return;</code> in void functions, and ≤76%-viewport cap
+    with scrollable long code panels.
   </p>
   <div id="sections"></div>
 </main>
 <nav id="bar" aria-label="Prototype controls">
   <span>#92</span>
-  <button id="alloc" type="button"></button>
   <button id="frames" type="button"></button>
-  <button id="style" type="button"></button>
   <button id="spacing" type="button"></button>
   <button id="theme" type="button">theme</button>
 </nav>

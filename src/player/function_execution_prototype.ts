@@ -1,10 +1,14 @@
-// PROTOTYPE ONLY (issue #92, iteration 4): interactive shell with horizontal-wrapping frames,
-// header frame default, 3 param-allocation highlight iterations (flash / slide / beam),
-// and clickable implicit-return zones between void functions' last line and closing brace.
+// PROTOTYPE ONLY (issue #92, iteration 5): converged interactive shell with:
+// - 76% viewport height cap (matching player_view.ts DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION)
+// - Scrollable code panel (mouse wheel, draggable scrollbar thumb, and auto-scroll to active line)
+// - Clickable implicit-return zones for both void functions (`return;`) and `main` (`return 0;`)
+// - Exact calm animation timing matching model.ts
 
 import {
+  CHAR,
   FIELD_COLOURS,
   type IconName,
+  MAX_SCALE,
   PALETTE,
   type Palette,
   T,
@@ -17,20 +21,19 @@ import {
 import { esc } from './svg.ts';
 import { type FnScenario, SCENARIOS } from './fn_proto_scenarios.ts';
 import {
-  type AllocHighlightStyle,
   type CellSpacingMode,
-  type FrameDecorationStyle,
+  type CodeScrollInfo,
   type StackLayoutMode,
   type TooltipData,
   renderUnified,
   stepDuration,
 } from './fn_proto_renderer.ts';
 
+const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
+
 interface ProtoOptions {
   spacing: CellSpacingMode;
   stackLayout: StackLayoutMode;
-  frameStyle: FrameDecorationStyle;
-  allocStyle: AllocHighlightStyle;
 }
 
 class ProtoPlayer {
@@ -38,6 +41,10 @@ class ProtoPlayer {
   scenario: FnScenario;
   opts: ProtoOptions;
   index: number;
+  codeScrollY = 0;
+  lastScrollInfo: CodeScrollInfo | null = null;
+  lastStageWidth = 1;
+  lastStageHeight = 1;
   elapsed = 0;
   duration = 0;
   rate = 1;
@@ -50,6 +57,7 @@ class ProtoPlayer {
   P!: Palette;
   root!: HTMLDivElement;
   viewEl!: HTMLDivElement;
+  controlsEl!: HTMLDivElement;
   svg!: SVGSVGElement;
   sceneG!: SVGGElement;
   linesG!: SVGGElement;
@@ -110,6 +118,7 @@ class ProtoPlayer {
     this.host.append(root);
     this.root = root;
     this.viewEl = root.querySelector('.cv-view') as HTMLDivElement;
+    this.controlsEl = root.querySelector('.cv-controls') as HTMLDivElement;
     this.svg = root.querySelector('.cv-stage') as SVGSVGElement;
     this.sceneG = root.querySelector('.cv-scene') as SVGGElement;
     this.linesG = root.querySelector('.cv-lines') as SVGGElement;
@@ -170,6 +179,60 @@ class ProtoPlayer {
       }
     });
 
+    // Wheel-scroll over the code panel when code exceeds viewport height!
+    this.svg.addEventListener(
+      'wheel',
+      ev => {
+        const info = this.lastScrollInfo;
+        if (!info || info.maxScroll <= 0) return;
+        const rect = this.svg.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const scale = this.lastStageWidth / rect.width;
+        const svgX = (ev.clientX - rect.left) * scale;
+        const svgY = (ev.clientY - rect.top) * scale;
+        if (svgX < info.x || svgX > info.x + info.w || svgY < info.y || svgY > info.y + info.viewH) return;
+        const next = Math.max(0, Math.min(info.maxScroll, this.codeScrollY + ev.deltaY * scale * 0.7));
+        if (Math.abs(next - this.codeScrollY) > 0.5) {
+          ev.preventDefault();
+          this.codeScrollY = next;
+          this.render(this.animated, false);
+          if (this.animated) this.seek(this.elapsed);
+        }
+      },
+      { passive: false }
+    );
+
+    // Draggable SVG scrollbar thumb
+    this.svg.addEventListener('pointerdown', ev => {
+      const thumb = (ev.target as Element | null)?.closest('.proto-scroll-thumb');
+      const info = this.lastScrollInfo;
+      if (!thumb || !info || info.maxScroll <= 0) return;
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startScroll = this.codeScrollY;
+      const rect = this.svg.getBoundingClientRect();
+      const scale = this.lastStageWidth / Math.max(1, rect.width);
+      const trackH = info.viewH - 20;
+      const thumbH = Math.max(36, Math.round((info.viewH / info.contentH) * trackH));
+      const travelPx = Math.max(1, trackH - thumbH);
+
+      const onMove = (me: PointerEvent): void => {
+        const dySvg = (me.clientY - startY) * scale;
+        const next = Math.max(0, Math.min(info.maxScroll, startScroll + (dySvg / travelPx) * info.maxScroll));
+        if (Math.abs(next - this.codeScrollY) > 0.5) {
+          this.codeScrollY = next;
+          this.render(this.animated, false);
+          if (this.animated) this.seek(this.elapsed);
+        }
+      };
+      const onUp = (): void => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+
     const showFor = (target: Element | null): void => {
       const hit = target?.closest('[data-tip-id]') as Element | null;
       const tipId = hit?.getAttribute('data-tip-id');
@@ -209,6 +272,41 @@ class ProtoPlayer {
         this.hideTooltip();
       }
     });
+  }
+
+  applyViewportHeightCap(): void {
+    const controlsH = (this.controlsEl.offsetHeight || 78) + (this.captionEl.offsetHeight || 34) + 2;
+    const maxPlayerH = Math.floor(window.innerHeight * DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION);
+    const maxStageH = Math.max(220, maxPlayerH - controlsH);
+    let maxWidth = Math.ceil(this.lastStageWidth * MAX_SCALE);
+    if (this.lastStageHeight > 0) {
+      const heightLimitedW = Math.floor((maxStageH * this.lastStageWidth) / this.lastStageHeight);
+      maxWidth = Math.min(maxWidth, heightLimitedW);
+    }
+    this.svg.style.maxWidth = `min(100%, ${Math.max(1, maxWidth)}px)`;
+  }
+
+  ensureActiveLineVisible(info: CodeScrollInfo): boolean {
+    if (info.maxScroll <= 0) {
+      this.codeScrollY = 0;
+      return false;
+    }
+    const step = this.scenario.steps[this.index];
+    const targetLine = step.implicitReturn ? step.implicitReturn.closeBraceLine : step.line;
+    const rawY = info.rawLineOffsets[targetLine] ?? 0;
+    const padTop = 76;
+    const padBottom = 62;
+    let next = this.codeScrollY;
+    if (rawY - next < padTop) {
+      next = Math.max(0, rawY - padTop);
+    } else if (rawY - next > info.viewH - padBottom) {
+      next = Math.min(info.maxScroll, rawY - (info.viewH - padBottom));
+    }
+    if (Math.abs(next - this.codeScrollY) > 1) {
+      this.codeScrollY = next;
+      return true;
+    }
+    return false;
   }
 
   showTooltip(data: TooltipData, anchor: Element): void {
@@ -257,55 +355,77 @@ class ProtoPlayer {
 
   updateOptions(opts: ProtoOptions): void {
     this.opts = { ...opts };
-    this.render(this.animated);
+    this.render(this.animated, false);
     if (this.animated) this.seek(this.elapsed);
   }
 
   refreshTheme(): void {
     this.readPalette();
-    this.render(this.animated);
+    this.render(this.animated, false);
     if (this.animated) this.seek(this.elapsed);
   }
 
-  render(animate: boolean): void {
+  render(animate: boolean, autoScroll = true): void {
     this.hideTooltip();
-    const res = renderUnified({
+    let res = renderUnified({
       scenario: this.scenario,
       stepIndex: this.index,
       P: this.P,
       animate,
       spacing: this.opts.spacing,
       stackLayout: this.opts.stackLayout,
-      frameStyle: this.opts.frameStyle,
-      allocStyle: this.opts.allocStyle,
+      codeScrollY: this.codeScrollY,
     });
+    if (autoScroll && this.ensureActiveLineVisible(res.codeScroll)) {
+      res = renderUnified({
+        scenario: this.scenario,
+        stepIndex: this.index,
+        P: this.P,
+        animate,
+        spacing: this.opts.spacing,
+        stackLayout: this.opts.stackLayout,
+        codeScrollY: this.codeScrollY,
+      });
+    }
+
     this.animated = animate;
     this.tooltips = res.tooltips;
-    this.svg.setAttribute('viewBox', `0 0 ${Math.ceil(res.width)} ${Math.ceil(res.height)}`);
-    this.svg.style.maxWidth = `min(100%, ${Math.ceil(res.width * 0.72)}px)`;
+    this.lastScrollInfo = res.codeScroll;
+    this.lastStageWidth = Math.ceil(res.width);
+    this.lastStageHeight = Math.ceil(res.height);
+    this.svg.setAttribute('viewBox', `0 0 ${this.lastStageWidth} ${this.lastStageHeight}`);
+    this.applyViewportHeightCap();
     this.sceneG.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + res.svg;
 
-    // Regular clickable code lines + clickable implicit-return zones between last line & closing `}`!
+    const clipAttr = ` clip-path="url(#cv-code-clip-${esc(this.scenario.id)})"`;
+    const hitW = res.codeW - (res.codeScroll.maxScroll > 0 ? 30 : 20);
     const lineHitRects = res.lineYs
       .map(
         (ly, i) =>
           `<rect class="cv-line" data-line="${i}" x="${res.codeX + 10}" y="${ly - 28}" ` +
-          `width="${res.codeW - 20}" height="34" rx="6"/>`
+          `width="${hitW}" height="34" rx="6"/>`
       )
       .join('');
+    const activeImplicitId = this.scenario.steps[this.index].implicitReturn?.frameId ?? null;
     const implicitHitRects = res.implicitZones
-      .map(
-        z =>
+      .map(z => {
+        const pillW = Math.max(102, Math.ceil(z.codeText.length * 18 * CHAR + 20));
+        const hintMarkup =
+          activeImplicitId === z.frameId
+            ? ''
+            : `<rect class="proto-implicit-hint" x="${z.indentX - 6}" y="${z.midY - 12}" width="${pillW}" height="24" rx="5" ` +
+              `fill="${this.P.highlight}" stroke="${this.P.vars[4]}" stroke-width="1.2" stroke-dasharray="4 3"/>` +
+              `<text class="proto-implicit-hint" x="${z.indentX + 2}" y="${z.midY + 6}" font-size="18" fill="${this.P.vars[4]}" font-style="italic">${esc(z.codeText)}</text>`;
+        return (
           `<g class="proto-implicit-zone" data-implicit-frame="${esc(z.frameId)}" tabindex="0" role="button" ` +
-          `aria-label="Jump to implicit return in ${esc(z.frameId)}">` +
+          `aria-label="Jump to implicit ${esc(z.codeText)} in ${esc(z.frameId)}">` +
           `<rect class="proto-implicit-hit" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="5" fill="transparent"/>` +
-          `<rect class="proto-implicit-hint" x="${z.indentX - 6}" y="${z.midY - 12}" width="104" height="24" rx="5" ` +
-          `fill="${this.P.highlight}" stroke="${this.P.vars[4]}" stroke-width="1.2" stroke-dasharray="4 3"/>` +
-          `<text class="proto-implicit-hint" x="${z.indentX + 2}" y="${z.midY + 6}" font-size="18" fill="${this.P.vars[4]}" font-style="italic">return;</text>` +
+          hintMarkup +
           `</g>`
-      )
+        );
+      })
       .join('');
-    this.linesG.innerHTML = lineHitRects + implicitHitRects;
+    this.linesG.innerHTML = `<g${clipAttr}>${lineHitRects}${implicitHitRects}</g>`;
 
     this.finishPaths();
     this.seek(0);
@@ -319,7 +439,7 @@ class ProtoPlayer {
       const length = path.getTotalLength();
       const grow = path.dataset.grow !== undefined;
       const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-      const dur = grow ? 0.44 : T.follow;
+      const dur = grow ? Number(path.dataset.growDur || 0.6) : T.follow;
       path.setAttribute('stroke-dasharray', `${length} ${length}`);
       path.setAttribute('stroke-dashoffset', String(length));
       const add = (attrs: Record<string, string | number>): void => {
@@ -378,14 +498,14 @@ class ProtoPlayer {
     this.index = Math.max(0, Math.min(this.scenario.steps.length - 1, idx));
     this.elapsed = 0;
     this.duration = 0;
-    this.render(false);
+    this.render(false, true);
   }
 
   playStep(idx: number, continuous: boolean): void {
     this.stop();
     this.index = Math.max(0, Math.min(this.scenario.steps.length - 1, idx));
     if (this.instant) {
-      this.render(false);
+      this.render(false, true);
       if (continuous && this.index < this.scenario.steps.length - 1) {
         this.running = true;
         this.continuous = true;
@@ -396,7 +516,7 @@ class ProtoPlayer {
       }
       return;
     }
-    this.render(true);
+    this.render(true, true);
     this.running = true;
     this.continuous = continuous;
     this.elapsed = 0;
@@ -481,34 +601,17 @@ class ProtoPlayer {
 }
 
 // ============================================================================
-// Page bootstrap + live switches
+// Page bootstrap + controls
 // ============================================================================
 
 const params = new URLSearchParams(location.search);
 const opts: ProtoOptions = {
   spacing: params.get('spacing') === 'original' ? 'original' : 'flush',
   stackLayout: params.get('frames') === 'stacked' ? 'stacked' : 'horizontal',
-  frameStyle:
-    params.get('style') === 'brackets'
-      ? 'brackets'
-      : params.get('style') === 'spine'
-        ? 'spine'
-        : 'header',
-  allocStyle:
-    params.get('alloc') === 'slide'
-      ? 'slide'
-      : params.get('alloc') === 'beam'
-        ? 'beam'
-        : 'flash',
 };
 
-const FRAME_STYLES: FrameDecorationStyle[] = ['header', 'brackets', 'spine'];
-const ALLOC_STYLES: AllocHighlightStyle[] = ['flash', 'slide', 'beam'];
-
 const sectionsEl = document.getElementById('sections')!;
-const allocBtn = document.getElementById('alloc') as HTMLButtonElement;
 const framesBtn = document.getElementById('frames') as HTMLButtonElement;
-const styleBtn = document.getElementById('style') as HTMLButtonElement;
 const spacingBtn = document.getElementById('spacing') as HTMLButtonElement;
 const themeBtn = document.getElementById('theme') as HTMLButtonElement;
 
@@ -530,14 +633,10 @@ for (const sc of SCENARIOS) {
 }
 
 function syncBar(): void {
-  allocBtn.textContent = `alloc: ${opts.allocStyle}`;
   framesBtn.textContent = `frames: ${opts.stackLayout}`;
-  styleBtn.textContent = `frame: ${opts.frameStyle}`;
   spacingBtn.textContent = opts.spacing === 'flush' ? 'cells: flush' : 'cells: GAP';
   const url = new URL(location.href);
-  url.searchParams.set('alloc', opts.allocStyle);
   url.searchParams.set('frames', opts.stackLayout);
-  url.searchParams.set('style', opts.frameStyle);
   url.searchParams.set('spacing', opts.spacing);
   history.replaceState(null, '', url);
 }
@@ -548,26 +647,8 @@ function applyAll(): void {
   for (const p of players) p.updateOptions(opts);
 }
 
-allocBtn.addEventListener('click', () => {
-  const next = (ALLOC_STYLES.indexOf(opts.allocStyle) + 1) % ALLOC_STYLES.length;
-  opts.allocStyle = ALLOC_STYLES[next];
-  applyAll();
-  // Replay any player currently sitting on an `alloc_params` step so the new highlight is immediately visible!
-  for (const p of players) {
-    if (p.scenario.steps[p.index].op?.kind === 'alloc_params') {
-      p.playStep(p.index, false);
-    }
-  }
-});
-
 framesBtn.addEventListener('click', () => {
   opts.stackLayout = opts.stackLayout === 'horizontal' ? 'stacked' : 'horizontal';
-  applyAll();
-});
-
-styleBtn.addEventListener('click', () => {
-  const next = (FRAME_STYLES.indexOf(opts.frameStyle) + 1) % FRAME_STYLES.length;
-  opts.frameStyle = FRAME_STYLES[next];
   applyAll();
 });
 
@@ -580,4 +661,8 @@ themeBtn.addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
   for (const p of players) p.refreshTheme();
+});
+
+window.addEventListener('resize', () => {
+  for (const p of players) p.applyViewportHeightCap();
 });

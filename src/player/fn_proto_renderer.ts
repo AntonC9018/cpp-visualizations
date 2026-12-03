@@ -1,11 +1,11 @@
-// PROTOTYPE ONLY (issue #92, iteration 4): refined unified function-execution renderer.
-// - Horizontal stack frames by default (auto-wrapping onto next row if wider than row budget).
-// - Sharp `header` stack frame style by default (brackets / spine still toggleable).
-// - Combined return + callee variable teardown in ONE simultaneous animation.
-// - 3 switchable parameter-allocation highlight iterations (`flash` / `slide` / `beam`).
-// - Pop-in implicit `return;` between last line and `}` on void functions (clickable anytime).
-// - Clean curved jump arrow in code gutter (fixed fat-worm bug).
-// - Synchronized stacked-pane elevator drop on nested return (fixed obstruction bug).
+// PROTOTYPE ONLY (issue #92, iteration 5): converged unified renderer.
+// - Horizontal sharp `header` frames (auto-wrapping when too wide).
+// - `beam` parameter-allocation highlight.
+// - Exact original calm animation timing (matching model.ts T constants + reading hold).
+// - Two distinct steps on call entry: `push_pane` (shrinks caller pane) -> `enter` (jumps & allocates locals).
+// - Uniform equal-width suspended panes in the call stack.
+// - Implicit `return 0;` for `main` and `return;` for void functions (clickable before `}`).
+// - Scrollable code panel (with clip, scrollbar thumb, wheel/drag & auto-scroll) + 76% viewport height cap.
 
 import {
   CELL,
@@ -51,8 +51,6 @@ import type {
 
 export type CellSpacingMode = 'flush' | 'original';
 export type StackLayoutMode = 'horizontal' | 'stacked';
-export type FrameDecorationStyle = 'header' | 'brackets' | 'spine';
-export type AllocHighlightStyle = 'flash' | 'slide' | 'beam';
 
 export interface TooltipData {
   id: string;
@@ -61,12 +59,25 @@ export interface TooltipData {
 
 export interface ImplicitZoneRect {
   frameId: string;
+  codeText: string;
   x: number;
   y: number;
   w: number;
   h: number;
   indentX: number;
   midY: number;
+}
+
+export interface CodeScrollInfo {
+  x: number;
+  y: number;
+  w: number;
+  viewH: number;
+  contentH: number;
+  scrollY: number;
+  maxScroll: number;
+  /** Unscrolled Y of each source line relative to `codeY`. */
+  rawLineOffsets: number[];
 }
 
 export interface RenderInput {
@@ -76,8 +87,7 @@ export interface RenderInput {
   animate: boolean;
   spacing: CellSpacingMode;
   stackLayout: StackLayoutMode;
-  frameStyle: FrameDecorationStyle;
-  allocStyle: AllocHighlightStyle;
+  codeScrollY: number;
 }
 
 export interface RenderResult {
@@ -85,6 +95,7 @@ export interface RenderResult {
   height: number;
   codeX: number;
   codeW: number;
+  codeScroll: CodeScrollInfo;
   lineYs: number[];
   implicitZones: ImplicitZoneRect[];
   svg: string;
@@ -102,6 +113,8 @@ const SLIVER_H = 12;
 const SLIVER_W = 14;
 const STRUCT_BREAK = FRAME.side + FRAME.stroke + 4;
 const MAX_HORIZONTAL_ROW_W = 600;
+const STEP_HOLD = 0.75;
+const CODE_TOP_PAD = 46;
 
 function slotColor(P: Palette, def: SlotDef): string {
   if (def.fieldColorIdx !== undefined) {
@@ -114,36 +127,38 @@ function structColor(P: Palette, s: StructDef): string {
   return P.vars[s.colorIdx % P.vars.length];
 }
 
+/** Calm original cadence matching model.ts (`T.*` + reading hold). */
 export function stepDuration(step: FnStep): number {
   const op = step.op;
-  if (!op) return 0.4;
+  if (!op) return 0.75;
   switch (op.kind) {
     case 'copy':
-      return T.copyBegin + T.copyTravel + 0.15;
+      return 0.3 + T.copyTravel + 0.25 + STEP_HOLD;
     case 'alloc_params':
-      return 0.95;
+      return 0.9 + 0.45 + STEP_HOLD;
     case 'read':
     case 'addr':
-      return T.prepare + T.travel + T.settle;
+    case 'return_eval':
+      return T.prepare + T.travel + T.settle + STEP_HOLD;
     case 'eval':
-      return 1.05;
+      return T.evaluate + T.settle + STEP_HOLD;
     case 'write':
-      return T.prepare + T.travel + T.writeHold * 0.7;
+      return T.writeHold + T.travel + T.settle + 0.45 + STEP_HOLD;
     case 'pass_arg':
-      return T.prepare + T.travel + 0.35;
+      return T.writeHold + T.travel + T.settle + STEP_HOLD;
+    case 'push_pane':
+      return 0.85 + STEP_HOLD;
     case 'enter':
-      return 1.1;
+      return 1.6 + STEP_HOLD;
     case 'alias':
     case 'deref':
-      return T.prepare + T.follow + 0.5;
-    case 'return_eval':
-      return T.prepare + T.travel + 0.45;
+      return T.prepare + T.follow + T.settle + STEP_HOLD;
     case 'implicit_return':
-      return 0.75;
+      return 0.65 + STEP_HOLD;
     case 'return_sub':
-      return 1.45;
+      return 1.75 + STEP_HOLD;
     case 'teardown':
-      return 0.95;
+      return 0.85 + STEP_HOLD;
   }
 }
 
@@ -253,7 +268,7 @@ function flyingPill(
   const ch = size * CHAR;
   const half = Math.max(24, (value.length * ch) / 2 + 11);
   return (
-    `<g opacity="0">${fade(0, 0.55, 0.2, begin)}${fade(0.55, 0, 0.2, end - 0.15)}` +
+    `<g opacity="0">${fade(0, 0.55, 0.25, begin)}${fade(0.55, 0, 0.2, end - 0.18)}` +
     `<path d="${path}" fill="none" stroke="${color}" stroke-width="3"/></g>` +
     `<g opacity="0">${fade(0, 1, 0.12, begin)}${hide(end)}` +
     rect(-half, -22, 2 * half, 44, P.panel, color, 9, 2.5) +
@@ -282,6 +297,7 @@ function drawTangentArrow(
     dimmed?: boolean;
     strokeWidth?: number;
     growAt?: number | null;
+    growDur?: number;
     followAt?: number | null;
     fadeOutAt?: number | null;
   } = {}
@@ -303,18 +319,22 @@ function drawTangentArrow(
   const dFull = `M ${round(sx)} ${round(sy)} C ${round(c1x)} ${round(c1y)}, ${round(c2x)} ${round(c2y)}, ${round(ex)} ${round(ey)}`;
 
   const head = `<path d="M -11 -6 L 0 0 L -11 6 Z" fill="${color}" transform="translate(${round(ex)} ${round(ey)}) rotate(${round(angle)})"/>`;
-  const grow = opts.growAt !== null && opts.growAt !== undefined ? ` data-grow="${round(opts.growAt)}"` : '';
+  const growDur = opts.growDur ?? 0.6;
+  const grow =
+    opts.growAt !== null && opts.growAt !== undefined
+      ? ` data-grow="${round(opts.growAt)}" data-grow-dur="${round(growDur)}"`
+      : '';
   const dash = opts.dashed ? ' stroke-dasharray="7 5"' : '';
   const sw = opts.strokeWidth ?? 2.5;
 
   let g = '<g>';
   if (opts.fadeOutAt !== null && opts.fadeOutAt !== undefined) {
-    g += fade(1, 0, 0.35, opts.fadeOutAt);
+    g += fade(1, 0, 0.4, opts.fadeOutAt);
   }
   g += `<path d="${d}" fill="none" stroke="${P.bg}" stroke-width="${sw + 5}"${grow}/>`;
   g += `<path d="${d}" fill="none" stroke="${color}" stroke-width="${sw}"${dash}${grow}/>`;
   if (opts.growAt !== null && opts.growAt !== undefined) {
-    g += `<g opacity="0">${fade(0, 1, 0.14, opts.growAt + 0.42)}${head}</g>`;
+    g += `<g opacity="0">${fade(0, 1, 0.16, opts.growAt + growDur * 0.88)}${head}</g>`;
   } else {
     g += head;
   }
@@ -326,12 +346,12 @@ function drawTangentArrow(
 }
 
 // ============================================================================
-// Code Panel (crisp jump arrow, param-list highlight on alloc, pop-in implicit `return;`)
+// Scrollable Code Panel (auto-scrollable, wheel/thumb support, implicit returns)
 // ============================================================================
 
 function codePanelWidth(scenario: FnScenario): number {
   const maxChars = Math.max(...scenario.source.map(s => s.length));
-  return Math.max(390, Math.ceil(CODE_GUTTER + 22 + maxChars * CODE_CHAR + 32));
+  return Math.max(390, Math.ceil(CODE_GUTTER + 28 + maxChars * CODE_CHAR + 32));
 }
 
 interface ParamCodePos {
@@ -347,40 +367,57 @@ function renderCodePanel(
   prev: FnStep | null,
   P: Palette,
   animate: boolean,
+  uid: string,
   x: number,
   y: number,
   w: number,
-  h: number
+  viewH: number,
+  requestedScrollY: number
 ): {
   markup: string;
   lineYs: number[];
   implicitZones: ImplicitZoneRect[];
   activeTetherSrcY: number;
   allocParamCodePos: ParamCodePos[];
+  scrollInfo: CodeScrollInfo;
 } {
   const gutterExtra = 18;
-  const topPad = 48;
-  const lineYs = scenario.source.map((_, i) => y + topPad + i * LINE);
-  let out = rect(x, y, w, h, P.panel, 'none', 8);
+  const contentH = scenario.source.length * LINE + 38;
+  const maxScroll = Math.max(0, contentH - viewH);
+  const scrollY = Math.max(0, Math.min(maxScroll, requestedScrollY));
+  const rawLineOffsets = scenario.source.map((_, i) => CODE_TOP_PAD + i * LINE);
+  const lineYs = rawLineOffsets.map(off => y + off - scrollY);
+  const clampY = (val: number): number => Math.max(y + 16, Math.min(y + viewH - 16, val));
 
   const op = animate ? step.op : null;
+  const clipId = `cv-code-clip-${uid}`;
 
-  // Build clickable implicit-return zones between last statement and `}` for all void functions.
-  const implicitZones: ImplicitZoneRect[] = scenario.voidReturnZones.map(z => {
+  // Background panel
+  let out =
+    `<defs><clipPath id="${clipId}">` +
+    `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(viewH)}" rx="8"/>` +
+    `</clipPath></defs>` +
+    rect(x, y, w, viewH, P.panel, 'none', 8);
+
+  const implicitZones: ImplicitZoneRect[] = scenario.implicitReturnZones.map(z => {
     const bodyLine = scenario.source[z.afterLine] ?? '    ';
     const lead = bodyLine.length - bodyLine.trimStart().length;
     const indentX = x + CODE_GUTTER + gutterExtra + lead * CODE_CHAR;
     const midY = (lineYs[z.afterLine] + lineYs[z.closeBraceLine]) / 2 - 6;
     return {
       frameId: z.frameId,
+      codeText: z.codeText,
       x: x + 10,
       y: midY - 14,
-      w: w - 20,
+      w: w - (maxScroll > 0 ? 30 : 20),
       h: 28,
       indentX,
       midY,
     };
   });
+
+  // Everything inside the code box goes inside the clip-path so scrolling clips cleanly!
+  let inner = '';
 
   // Paused caller lines.
   const pausedFrames = step.frames.filter(f => f.status === 'paused' && f.pausedLine !== undefined);
@@ -391,14 +428,14 @@ function renderCodePanel(
     const lead = lineText.length - trimmed.length;
     const hlX = x + CODE_GUTTER + gutterExtra + lead * CODE_CHAR - 4;
     const hlW = trimmed.replace(/;\s*$/, '').length * CODE_CHAR + 8;
-    out += `<g opacity="0.42">${rect(hlX, py - 29, hlW, 38, P.highlight, 'none', 6)}</g>`;
-    out += rect(x + 8, py - 30, 4, 40, P.tether, 'none', 0);
+    inner += `<g opacity="0.42">${rect(hlX, py - 29, hlW, 38, P.highlight, 'none', 6)}</g>`;
+    inner += rect(x + 8, py - 30, 4, 40, P.tether, 'none', 0);
   }
 
   // Highlight parameter declarations on callee header line during `alloc_params`!
   const allocParamCodePos: ParamCodePos[] = [];
   if (step.op?.kind === 'alloc_params') {
-    const targetFrame = step.frames.find(f => f.id === step.op!.kind && false) ?? step.frames.find(f => f.id === (step.op as { frameId: string }).frameId);
+    const targetFrame = step.frames.find(f => f.id === (step.op as { frameId: string }).frameId);
     if (targetFrame) {
       const hdr = scenario.source[targetFrame.headerLine];
       const lParen = hdr.indexOf('(');
@@ -408,9 +445,8 @@ function renderCodePanel(
         const pw = (rParen - lParen - 1) * CODE_CHAR + 8;
         const py = lineYs[targetFrame.headerLine] - 28;
         const box = rect(px, py, pw, 36, P.writeFill, P.write, 5, 2);
-        out += animate ? `<g opacity="0">${fade(0, 1, 0.2, 0.05)}${box}</g>` : box;
+        inner += animate ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${box}</g>` : box;
 
-        // Locate individual parameter tokens inside `(int a, int b)` for beam iteration!
         const paramIds = scenario.slotOrder.filter(
           id => scenario.slotDefs[id].frameId === targetFrame.id && scenario.slotDefs[id].isParam
         );
@@ -427,7 +463,7 @@ function renderCodePanel(
             allocParamCodePos.push({
               paramId: destKey,
               x: x + CODE_GUTTER + gutterExtra + (idx + tokenName.length / 2) * CODE_CHAR,
-              y: lineYs[targetFrame.headerLine] - 8,
+              y: clampY(lineYs[targetFrame.headerLine] - 8),
               w: tokenName.length * CODE_CHAR,
             });
             searchFrom = idx + tokenName.length;
@@ -437,21 +473,30 @@ function renderCodePanel(
     }
   }
 
-  // Call-jump arcs (CLEAN 2.4px arrow — NO fat 7px worm!) & function-name highlight on header line.
+  // Highlight function names & collect call-jump arcs (drawn outside clip in left margin, clamped to viewH!)
   const activeFrame = step.frames.find(f => f.id === step.activeFrameId);
   const enteringNow = op?.kind === 'enter';
   const liveChain = step.frames.filter(f => f.status === 'paused' || f.status === 'active');
-  for (let i = 0; i < liveChain.length - 1; i++) {
-    const caller = liveChain[i];
-    const callee = liveChain[i + 1];
+  let jumpArcsMarkup = '';
+
+  // Only draw jump arc once we've actually entered the callee (NOT during `push_pane` before jump!)
+  const enteredChain =
+    step.op?.kind === 'push_pane'
+      ? liveChain.filter(f => f.phase === 'full' && f.id === step.activeFrameId)
+      : liveChain;
+
+  for (let i = 0; i < enteredChain.length - 1; i++) {
+    const caller = enteredChain[i];
+    const callee = enteredChain[i + 1];
     if (caller.pausedLine === undefined) continue;
+    // Skip callee if it's still only in params phase (not entered yet!)
+    if (callee.phase === 'params' && step.op?.kind !== 'enter') continue;
     const isLatestJump = enteringNow && op.frameId === callee.id;
-    const fromY = lineYs[caller.pausedLine] - 10;
-    const toHeaderY = lineYs[callee.headerLine] - 10;
+    const fromY = clampY(lineYs[caller.pausedLine] - 10);
+    const toHeaderY = clampY(lineYs[callee.headerLine] - 10);
     const anchorX = x + 22;
     const bulgeX = x - 14 - i * 8;
 
-    // Highlight function name on header line
     const hdrLine = scenario.source[callee.headerLine];
     const fnIdx = hdrLine.indexOf(callee.fnName);
     if (fnIdx >= 0) {
@@ -459,12 +504,12 @@ function renderCodePanel(
       const fnW = callee.fnName.length * CODE_CHAR + 8;
       const fnY = lineYs[callee.headerLine] - 28;
       if (isLatestJump) {
-        out +=
-          `<g opacity="0">${fade(0, 1, 0.16, 0.08)}${fade(1, 0.38, 0.35, 0.72)}` +
+        inner +=
+          `<g opacity="0">${fade(0, 1, 0.2, 0.15)}${fade(1, 0.38, 0.4, 0.95)}` +
           rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 2) +
           `</g>`;
       } else {
-        out += `<g opacity="0.35">${rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 1.5)}</g>`;
+        inner += `<g opacity="0.35">${rect(fnX, fnY, fnW, 36, P.readFill, P.read, 5, 1.5)}</g>`;
       }
     }
 
@@ -475,30 +520,30 @@ function renderCodePanel(
         const cx = x + CODE_GUTTER + gutterExtra + cIdx * CODE_CHAR - 4;
         const cw = callee.fnName.length * CODE_CHAR + 8;
         const cy = lineYs[caller.pausedLine] - 28;
-        out +=
-          `<g opacity="0">${fade(0, 1, 0.15, 0)}${fade(1, 0, 0.3, 0.6)}` +
+        inner +=
+          `<g opacity="0">${fade(0, 1, 0.18, 0)}${fade(1, 0, 0.35, 0.75)}` +
           rect(cx, cy, cw, 36, P.readFill, P.read, 5, 2) +
           `</g>`;
       }
     }
 
-    // Crisp curved jump arrow (growAt ONLY — no followAt worm!)
-    out += drawTangentArrow(anchorX, fromY, bulgeX, fromY, bulgeX, toHeaderY, anchorX + 2, toHeaderY, P.read, P, {
+    jumpArcsMarkup += drawTangentArrow(anchorX, fromY, bulgeX, fromY, bulgeX, toHeaderY, anchorX + 2, toHeaderY, P.read, P, {
       dashed: !isLatestJump,
       dimmed: !isLatestJump && callee.id !== step.activeFrameId,
       strokeWidth: isLatestJump ? 2.4 : 1.7,
-      growAt: isLatestJump ? 0.04 : null,
+      growAt: isLatestJump ? 0.05 : null,
+      growDur: 0.65,
     });
   }
 
-  // Active line stripe + highlight OR popped-in implicit `return;`!
-  let activeTetherSrcY = lineYs[step.line] - 10;
+  // Active line stripe + highlight OR popped-in implicit `return;` / `return 0;`!
+  let activeTetherSrcY = clampY(lineYs[step.line] - 10);
 
   if (step.implicitReturn) {
     const zone = implicitZones.find(z => z.frameId === step.implicitReturn!.frameId);
     if (zone) {
-      activeTetherSrcY = zone.midY;
-      const pillW = 104;
+      activeTetherSrcY = clampY(zone.midY);
+      const pillW = Math.max(102, Math.ceil(zone.codeText.length * 19 * CHAR + 20));
       const pillH = 26;
       const px = zone.indentX - 6;
       const py = zone.midY - pillH / 2;
@@ -506,16 +551,16 @@ function renderCodePanel(
       const pop =
         `<rect x="${round(px)}" y="${round(py)}" width="${pillW}" height="${pillH}" rx="5" ` +
         `fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/>` +
-        `<text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">return;</text>`;
+        `<text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">${esc(zone.codeText)}</text>`;
       if (animate && op?.kind === 'implicit_return') {
         const oldY = prev ? lineYs[prev.line] - 30 : py;
-        out += animated(stripe, animateAttr('y', oldY, py, 0.3));
-        out += `<g opacity="0">${fade(0, 1, 0.25, 0.15)}${scaleAbout(pop, px + pillW / 2, zone.midY, 0.72, 1, 0.15, 0.32)}</g>`;
+        inner += animated(stripe, animateAttr('y', oldY, py, 0.4));
+        inner += `<g opacity="0">${fade(0, 1, 0.3, 0.2)}${scaleAbout(pop, px + pillW / 2, zone.midY, 0.72, 1, 0.2, 0.42)}</g>`;
       } else {
-        out += stripe + pop;
+        inner += stripe + pop;
       }
     }
-  } else {
+  } else if (step.op?.kind !== 'push_pane') {
     const curY = lineYs[step.line];
     const srcLine = scenario.source[step.line];
     const trimmed = srcLine.trimStart();
@@ -538,13 +583,13 @@ function renderCodePanel(
     let hl = rect(hlX, curY - 29, hlW, 38, P.highlight, 'none', 6);
     if (enteringNow && activeFrame) {
       const hdrY = lineYs[activeFrame.headerLine];
-      stripe = animated(stripe, animateAttr('y', hdrY - 30, curY - 30, 0.35, 0.38));
-      hl = `<g opacity="0">${fade(0, 1, 0.25, 0.45)}${hl}</g>`;
+      stripe = animated(stripe, animateAttr('y', hdrY - 30, curY - 30, 0.45, 0.55));
+      hl = `<g opacity="0">${fade(0, 1, 0.3, 0.62)}${hl}</g>`;
     } else if (lineChanged && prev) {
       const oldY = prev.implicitReturn
         ? (implicitZones.find(z => z.frameId === prev.implicitReturn!.frameId)?.midY ?? lineYs[prev.line]) - 13
         : lineYs[prev.line] - 30;
-      stripe = animated(stripe, animateAttr('y', oldY, curY - 30, 0.35));
+      stripe = animated(stripe, animateAttr('y', oldY, curY - 30, 0.4));
       if (!prev.implicitReturn) {
         const oldLine = scenario.source[prev.line];
         const oldTrim = oldLine.trimStart();
@@ -553,36 +598,37 @@ function renderCodePanel(
         const oldHlW = oldTrim.replace(/;\s*$/, '').length * CODE_CHAR + 8;
         hl = animated(
           hl,
-          animateAttr('x', oldHlX, hlX, 0.35) +
-            animateAttr('y', lineYs[prev.line] - 29, curY - 29, 0.35) +
-            animateAttr('width', oldHlW, hlW, 0.35)
+          animateAttr('x', oldHlX, hlX, 0.4) +
+            animateAttr('y', lineYs[prev.line] - 29, curY - 29, 0.4) +
+            animateAttr('width', oldHlW, hlW, 0.4)
         );
       } else {
-        hl = `<g opacity="0">${fade(0, 1, 0.25, 0.1)}${hl}</g>`;
+        hl = `<g opacity="0">${fade(0, 1, 0.3, 0.12)}${hl}</g>`;
       }
     }
-    out += stripe + hl;
+    inner += stripe + hl;
   }
 
-  // Fade out previous implicit `return;` smoothly when tearing down from it!
+  // Fade out previous implicit return pill when tearing down from it
   if (animate && op?.kind === 'teardown' && prev?.implicitReturn) {
     const zone = implicitZones.find(z => z.frameId === prev.implicitReturn!.frameId);
     if (zone) {
+      const pillW = Math.max(102, Math.ceil(zone.codeText.length * 19 * CHAR + 20));
       const px = zone.indentX - 6;
       const py = zone.midY - 13;
-      out +=
-        `<g opacity="1">${fade(1, 0, 0.3, 0.05)}` +
-        `<rect x="${round(px)}" y="${round(py)}" width="104" height="26" rx="5" fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/>` +
-        `<text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">return;</text>` +
+      inner +=
+        `<g opacity="1">${fade(1, 0, 0.38, 0.08)}` +
+        `<rect x="${round(px)}" y="${round(py)}" width="${pillW}" height="26" rx="5" fill="${P.highlight}" stroke="${P.vars[4]}" stroke-width="1.5" stroke-dasharray="4 3"/>` +
+        `<text x="${round(zone.indentX + 2)}" y="${round(zone.midY + 6)}" font-size="19" fill="${P.vars[4]}" font-style="italic">${esc(zone.codeText)}</text>` +
         `</g>`;
     }
   }
 
-  // Source lines.
+  // Source lines
   scenario.source.forEach((line, i) => {
     const scope = scenario.lineScopes[i];
-    out += text(x + 28 + gutterExtra - 6, lineYs[i], i + 1, 18, P.muted);
-    out += renderColoredText(
+    inner += text(x + 28 + gutterExtra - 6, lineYs[i], i + 1, 18, P.muted);
+    inner += renderColoredText(
       x + CODE_GUTTER + gutterExtra,
       lineYs[i],
       line,
@@ -594,11 +640,34 @@ function renderCodePanel(
     );
   });
 
-  return { markup: out, lineYs, implicitZones, activeTetherSrcY, allocParamCodePos };
+  out += `<g clip-path="url(#${clipId})">${inner}</g>`;
+
+  // Scrollbar track + draggable thumb along right inner edge of code panel when content exceeds viewH!
+  if (maxScroll > 0) {
+    const trackX = x + w - 11;
+    const trackY = y + 10;
+    const trackH = viewH - 20;
+    const thumbH = Math.max(36, Math.round((viewH / contentH) * trackH));
+    const thumbY = trackY + Math.round((scrollY / maxScroll) * (trackH - thumbH));
+    out +=
+      `<rect x="${round(trackX)}" y="${round(trackY)}" width="6" height="${round(trackH)}" rx="3" fill="${P.bg}" opacity="0.55"/>` +
+      `<rect class="proto-scroll-thumb" x="${round(trackX)}" y="${round(thumbY)}" width="6" height="${round(thumbH)}" rx="3" fill="${P.tether}" opacity="0.85"/>`;
+  }
+
+  out += jumpArcsMarkup;
+
+  return {
+    markup: out,
+    lineYs,
+    implicitZones,
+    activeTetherSrcY,
+    allocParamCodePos,
+    scrollInfo: { x, y, w, viewH, contentH, scrollY, maxScroll, rawLineOffsets },
+  };
 }
 
 // ============================================================================
-// Frame & Cell Layout (horizontal with auto-wrapping default + stacked toggle)
+// Frame & Cell Layout
 // ============================================================================
 
 interface PlacedCell {
@@ -724,15 +793,12 @@ function slotHighlightColor(op: FnStepOp | null, slotId: string, scenario: FnSce
 }
 
 // ============================================================================
-// Sharp Stack Frame Decoration Renderer (default: `header`, rx = 0)
+// Sharp Header Stack Frame Renderer (rx = 0)
 // ============================================================================
 
-function renderSharpStackFrame(
+function renderHeaderStackFrame(
   fb: PlacedFrameBox,
   prevW: number | null,
-  style: FrameDecorationStyle,
-  allocStyle: AllocHighlightStyle,
-  uid: string,
   P: Palette,
   animate: boolean,
   op: FnStepOp | null
@@ -742,117 +808,40 @@ function renderSharpStackFrame(
   const dead = frame.status === 'dead';
   const stroke = active ? P.read : dead ? P.deadStroke : P.tether;
   const dash = dead ? ' stroke-dasharray="6 4"' : '';
-  const tabLabel = frame.fnName;
-  const tabW = Math.max(58, tabLabel.length * 16 * CHAR + 20);
-  const tabH = 22;
 
   const enlarging = animate && op?.kind === 'enter' && op.frameId === frame.id && prevW !== null && prevW !== w;
   const isAllocParams = animate && op?.kind === 'alloc_params' && op.frameId === frame.id;
   const opening =
-    animate &&
-    (isAllocParams || (op?.kind === 'enter' && op.frameId === frame.id && prevW === null));
-  // Combined return_sub + teardown fades out the callee frame simultaneously with return!
+    animate && (isAllocParams || (op?.kind === 'enter' && op.frameId === frame.id && prevW === null));
   const tearing =
     animate && ((op?.kind === 'teardown' && op.frameId === frame.id) || (op?.kind === 'return_sub' && op.frameId === frame.id));
-  const tearBeg = op?.kind === 'return_sub' ? 0.35 : 0.1;
+  const tearBeg = op?.kind === 'return_sub' ? 0.55 : 0.12;
 
   const wAnim = (fromW: number, toW: number): string =>
-    enlarging ? animateAttr('width', fromW, toW, 0.45, 0.08) : '';
+    enlarging ? animateAttr('width', fromW, toW, 0.7, 0.35) : '';
   const xAnim = (fromX: number, toX: number): string =>
-    enlarging ? animateAttr('x', fromX, toX, 0.45, 0.08) : '';
+    enlarging ? animateAttr('x', fromX, toX, 0.7, 0.35) : '';
 
   const startW = enlarging && prevW !== null ? prevW : w;
-  let box = '';
+  const fill = dead ? P.deadFill : active ? P.panel : 'none';
+  const fillOp = dead ? '0.65' : active ? '0.3' : '0';
+  const barH = 24;
 
-  if (style === 'header') {
-    const fill = dead ? P.deadFill : active ? P.panel : 'none';
-    const fillOp = dead ? '0.65' : active ? '0.3' : '0';
-    const barH = 24;
-    box +=
-      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
-      `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 2 : 1.4}"${dash}>` +
-      wAnim(startW, w) +
-      `</rect>` +
-      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${barH}" rx="0" ` +
-      `fill="${active ? P.readFill : P.panel}" stroke="${stroke}" stroke-width="1.4">` +
-      wAnim(startW, w) +
-      `</rect>` +
-      `<rect x="${round(x)}" y="${round(y)}" width="4" height="${barH}" rx="0" fill="${stroke}"/>` +
-      text(x + 12, y + 17, tabLabel, 15, active ? P.read : dead ? P.grey : P.muted) +
-      `<rect x="${round(x + startW - 6)}" y="${round(y + 9)}" width="2" height="6" fill="${stroke}" opacity="0.6">${xAnim(x + startW - 6, x + w - 6)}</rect>`;
-  } else if (style === 'brackets') {
-    const fill = dead ? P.deadFill : active ? P.panel : 'none';
-    const fillOp = dead ? '0.65' : active ? '0.35' : '0';
-    box +=
-      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
-      `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 1.8 : 1.3}"${dash}>` +
-      wAnim(startW, w) +
-      `</rect>`;
-    const arm = 12;
-    const bw = active ? 3.2 : 2.2;
-    box +=
-      `<path d="M ${round(x)} ${round(y + arm)} V ${round(y)} H ${round(x + arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>` +
-      `<path d="M ${round(x)} ${round(y + h - arm)} V ${round(y + h)} H ${round(x + arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>`;
-    const rightBrackets =
-      `<path d="M ${round(-arm)} 0 H 0 V ${round(arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>` +
-      `<path d="M ${round(-arm)} ${round(h)} H 0 V ${round(h - arm)}" fill="none" stroke="${stroke}" stroke-width="${bw}"/>`;
-    if (enlarging && prevW !== null) {
-      box +=
-        `<g transform="translate(${round(x + startW)} ${round(y)})">` +
-        `<animateTransform attributeName="transform" type="translate" from="${round(x + startW)} ${round(y)}" to="${round(x + w)} ${round(y)}" dur="0.45s" begin="0.08s" ${EASE} fill="freeze"/>` +
-        rightBrackets +
-        `</g>`;
-    } else {
-      box += `<g transform="translate(${round(x + w)} ${round(y)})">${rightBrackets}</g>`;
-    }
-    box +=
-      `<rect x="${round(x)}" y="${round(y - tabH)}" width="${round(tabW)}" height="${tabH}" rx="0" ` +
-      `fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` +
-      text(x + tabW / 2, y - 6, tabLabel, 15, active ? P.bg : dead ? P.grey : P.muted, 'middle');
-  } else {
-    const fill = dead ? P.deadFill : active ? P.panel : 'none';
-    const fillOp = dead ? '0.65' : active ? '0.32' : '0';
-    box +=
-      `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
-      `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 1.8 : 1.4}"${dash}>` +
-      wAnim(startW, w) +
-      `</rect>` +
-      `<rect x="${round(x)}" y="${round(y)}" width="5" height="${round(h)}" rx="0" fill="${stroke}"/>` +
-      `<rect x="${round(x)}" y="${round(y - tabH)}" width="${round(tabW)}" height="${tabH}" rx="0" ` +
-      `fill="${active ? P.read : P.panel}" stroke="${stroke}" stroke-width="1.5"/>` +
-      text(x + tabW / 2, y - 6, tabLabel, 15, active ? P.bg : dead ? P.grey : P.muted, 'middle');
-  }
+  const box =
+    `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${round(h)}" rx="0" ` +
+    `fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${active ? 2 : 1.4}"${dash}>` +
+    wAnim(startW, w) +
+    `</rect>` +
+    `<rect x="${round(x)}" y="${round(y)}" width="${round(startW)}" height="${barH}" rx="0" ` +
+    `fill="${active ? P.readFill : P.panel}" stroke="${stroke}" stroke-width="1.4">` +
+    wAnim(startW, w) +
+    `</rect>` +
+    `<rect x="${round(x)}" y="${round(y)}" width="4" height="${barH}" rx="0" fill="${stroke}"/>` +
+    text(x + 12, y + 17, frame.fnName, 15, active ? P.read : dead ? P.grey : P.muted) +
+    `<rect x="${round(x + startW - 6)}" y="${round(y + 9)}" width="2" height="6" fill="${stroke}" opacity="0.6">${xAnim(x + startW - 6, x + w - 6)}</rect>`;
 
-  // Highlighted parameter allocation iterations (`flash` / `slide` / `beam`)!
-  if (isAllocParams) {
-    if (allocStyle === 'flash') {
-      box +=
-        `<g opacity="0">${fade(0, 1, 0.18, 0.08)}${fade(1, 0, 0.35, 0.55)}` +
-        `<rect x="${round(x - 2)}" y="${round(y - 2)}" width="${round(w + 4)}" height="${round(h + 4)}" rx="0" fill="${P.write}" fill-opacity="0.14" stroke="${P.write}" stroke-width="3"/>` +
-        `</g>`;
-      return `<g opacity="0">${fade(0, 1, 0.25, 0.02)}${box}</g>`;
-    }
-    if (allocStyle === 'slide') {
-      const clipId = `cv-slide-${uid}-${frame.id}`;
-      const scanBar =
-        `<rect x="${round(x)}" y="${round(y - 2)}" width="4" height="${round(h + 4)}" fill="${P.write}" opacity="0.95">` +
-        animateAttr('x', x, x + w, 0.52, 0.06) +
-        `<animate attributeName="opacity" from="0.95" to="0" dur="0.2s" begin="0.56s" fill="freeze"/>` +
-        `</rect>`;
-      return (
-        `<defs><clipPath id="${clipId}">` +
-        `<rect x="${round(x - 4)}" y="${round(y - 30)}" width="0" height="${round(h + 40)}">` +
-        animateAttr('width', 0, w + 10, 0.52, 0.06) +
-        `</rect></clipPath></defs>` +
-        `<g clip-path="url(#${clipId})">${box}</g>${scanBar}`
-      );
-    }
-    // `beam`: frame fades in briskly while curved allocation beams land on each param cell
-    return `<g opacity="0">${fade(0, 1, 0.25, 0.04)}${box}</g>`;
-  }
-
-  if (opening) return `<g opacity="0">${fade(0, 1, 0.35, 0.05)}${box}</g>`;
-  if (tearing) return `<g opacity="1">${fade(1, 0.48, 0.45, tearBeg)}${box}</g>`;
+  if (opening) return `<g opacity="0">${fade(0, 1, 0.35, 0.08)}${box}</g>`;
+  if (tearing) return `<g opacity="1">${fade(1, 0.48, 0.55, tearBeg)}${box}</g>`;
   if (dead) return `<g opacity="0.48">${box}</g>`;
   return box;
 }
@@ -862,7 +851,7 @@ function renderSharpStackFrame(
 // ============================================================================
 
 export function renderUnified(input: RenderInput): RenderResult {
-  const { scenario, stepIndex, P, animate, spacing, stackLayout, frameStyle, allocStyle } = input;
+  const { scenario, stepIndex, P, animate, spacing, stackLayout, codeScrollY } = input;
   const step = scenario.steps[stepIndex];
   const prev = stepIndex > 0 ? scenario.steps[stepIndex - 1] : null;
   const op = animate ? step.op : null;
@@ -881,14 +870,13 @@ export function renderUnified(input: RenderInput): RenderResult {
   const hasArc = scenario.slotOrder.some(
     id => scenario.slotDefs[id].kind === 'ptr' || scenario.slotDefs[id].kind === 'ref'
   );
-  const headerInside = frameStyle === 'header';
 
   const maxDepth = Math.max(...scenario.steps.flatMap(st => st.frames.map(f => f.depth)));
   const maxPausedDepth = Math.max(1, ...scenario.steps.map(st => st.frames.filter(f => f.status === 'paused').length));
 
-  const cellOffsetInFrame = (headerInside ? 28 : 6) + (hasStruct ? 54 : 36);
+  const cellOffsetInFrame = 28 + (hasStruct ? 54 : 36);
   const frameH = cellOffsetInFrame + CELL + (hasStruct ? 68 : 38);
-  const tabClearance = headerInside ? 10 : 26;
+  const tabClearance = 10;
 
   const allFrameIds = Array.from(new Set(scenario.steps.flatMap(st => st.frames.map(f => f.id))));
   const frameMetrics = new Map<
@@ -912,7 +900,6 @@ export function renderUnified(input: RenderInput): RenderResult {
     }
   }
 
-  // Assign each depth `(row, x, y)` in either `horizontal` (with automatic wrapping!) or `stacked` mode!
   const depthPos = new Map<number, { row: number; x: number; y: number; wrappedFromPrev: boolean }>();
   const topY = hasArc && stackLayout === 'horizontal' ? 106 : MARGIN + tabClearance;
   const rowStep = frameH + SLIVER_H + tabClearance + 4;
@@ -1001,7 +988,7 @@ export function renderUnified(input: RenderInput): RenderResult {
         if (pos.wrappedFromPrev) {
           const prevDepthFrame = placedFrames.find(pf => pf.frame.depth === f.depth - 1);
           const sw = Math.min(prevDepthFrame?.w ?? fb.w, fb.w);
-          const sy = pos.y - tabClearance - SLIVER_H + (tabClearance > 12 ? 2 : 0);
+          const sy = pos.y - tabClearance - SLIVER_H;
           placedSlivers.push({ sliver, x: pos.x, y: sy, w: sw, h: SLIVER_H, horizontal: true });
         } else {
           const sx = pos.x - 6 - SLIVER_W;
@@ -1022,7 +1009,8 @@ export function renderUnified(input: RenderInput): RenderResult {
 
   const rightW = Math.max(480, maxRightX - rightX);
 
-  // Stacked suspended execution panes directly perched on top of the active pane!
+  // Uniform equal-width suspended execution panes!
+  const SUSP_W = Math.round(rightW * 0.86);
   const paneStackTopY = memBottomY + 24;
   const activePaneY = paneStackTopY + maxPausedDepth * (SUSP_H + SUSP_GAP);
   const pausedCallers = step.frames.filter(f => f.status === 'paused' && f.pausedPane && f.pausedLine !== undefined);
@@ -1031,19 +1019,22 @@ export function renderUnified(input: RenderInput): RenderResult {
     : [];
 
   const suspSlotY = (idx: number, total: number): number => activePaneY - (total - idx) * (SUSP_H + SUSP_GAP);
-  const suspSlotW = (idx: number, total: number): number => Math.round(rightW * (0.88 - (total - 1 - idx) * 0.06));
-
   const rightBottom = activePaneY + ACTIVE_PANE_H + 22;
-  const codeH = Math.max(scenario.source.length * LINE + 38, rightBottom - MARGIN);
-  const height = Math.max(MARGIN + codeH + MARGIN, rightBottom + MARGIN);
+
+  // Cap code panel viewport height so long programs (like Scenario 6/7) scroll cleanly without blowing up height!
+  const fullCodeH = scenario.source.length * LINE + 38;
+  const maxCodeViewH = Math.max(rightBottom - MARGIN, 600);
+  const codeViewH = fullCodeH > maxCodeViewH + 24 ? maxCodeViewH : fullCodeH;
+
+  const height = Math.max(MARGIN + codeViewH + MARGIN, rightBottom + MARGIN);
   const width = rightX + rightW + MARGIN;
 
   const stripeId = `cv-stripe-${uid}`;
   const uninitPatId = `cv-uninit-${uid}`;
   const sliverPatId = `cv-sliver-${uid}`;
   const stripeAnim =
-    animate && op?.kind === 'enter'
-      ? `<animate attributeName="x" from="0" to="16" dur="0.55s" begin="0.05s" ${EASE} fill="freeze"/>`
+    animate && op?.kind === 'push_pane'
+      ? `<animate attributeName="x" from="0" to="16" dur="0.75s" begin="0.06s" ${EASE} fill="freeze"/>`
       : '';
 
   let out =
@@ -1062,11 +1053,24 @@ export function renderUnified(input: RenderInput): RenderResult {
     `</pattern>` +
     `</defs>`;
 
-  // 1. Code Panel
-  const codeRendered = renderCodePanel(scenario, step, prev, P, animate, codeX, MARGIN, codeW, codeH);
+  // 1. Scrollable Code Panel
+  const codeRendered = renderCodePanel(
+    scenario,
+    step,
+    prev,
+    P,
+    animate,
+    uid,
+    codeX,
+    MARGIN,
+    codeW,
+    codeViewH,
+    codeScrollY
+  );
   out += codeRendered.markup;
 
-  // 2. Tethers (with synchronized drop on return_sub so nothing crosses/jumps early!)
+  // 2. Tethers (push_pane shrinks + dims caller tether; enter brings up callee's active tether!)
+  const clampCodeY = (val: number): number => Math.max(MARGIN + 16, Math.min(MARGIN + codeViewH - 16, val));
   const activeTetherX = codeX + codeW + tetherChannelW - 14;
   const pausedLaneX = (idx: number): number => codeX + codeW + 14 + idx * 10;
   const makeTetherPath = (srcY: number, laneX: number, targetY: number): string =>
@@ -1077,28 +1081,41 @@ export function renderUnified(input: RenderInput): RenderResult {
     animate && (op?.kind === 'return_sub' || op?.kind === 'teardown') && prev
       ? prevPausedCallers.find(f => f.id === op.callerFrameId)
       : undefined;
-  const returnExpBeg = op?.kind === 'return_sub' ? 0.78 : 0.12;
-  const returnExpDur = 0.44;
+  const returnExpBeg = op?.kind === 'return_sub' ? 1.05 : 0.14;
+  const returnExpDur = 0.62;
 
   pausedCallers.forEach((pf, idx) => {
     const lane = pausedLaneX(idx);
     const targetY = suspSlotY(idx, pausedCallers.length) + SUSP_H / 2;
-    const srcY = codeRendered.lineYs[pf.pausedLine!] - 10;
+    const srcY = clampCodeY(codeRendered.lineYs[pf.pausedLine!] - 10);
     const dNow = makeTetherPath(srcY, lane, targetY);
-    const justEntered = animate && op?.kind === 'enter' && pf.id === op.callerFrameId;
+    const justPushed = animate && op?.kind === 'push_pane' && pf.id === op.callerFrameId;
     const prevIdx = prevPausedCallers.findIndex(p => p.id === pf.id);
     const shiftingDown =
       animate &&
       Boolean(returningCallerFrame) &&
       prevIdx >= 0 &&
       prevPausedCallers.length > pausedCallers.length;
+    const shiftingUp =
+      animate &&
+      op?.kind === 'push_pane' &&
+      prevIdx >= 0 &&
+      pausedCallers.length > prevPausedCallers.length &&
+      !justPushed;
 
-    if (justEntered) {
+    if (justPushed) {
       const dFrom = makeTetherPath(srcY, activeTetherX, activeMidY);
       out +=
         `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2" opacity="1">` +
-        animateAttr('d', dFrom, dNow, 0.5, 0.05) +
-        `<animate attributeName="opacity" from="1" to="0.42" dur="0.5s" begin="0.05s" ${EASE} fill="freeze"/>` +
+        animateAttr('d', dFrom, dNow, 0.72, 0.08) +
+        `<animate attributeName="opacity" from="1" to="0.42" dur="0.72s" begin="0.08s" ${EASE} fill="freeze"/>` +
+        `</path>`;
+    } else if (shiftingUp) {
+      const oldY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
+      const dFrom = makeTetherPath(srcY, pausedLaneX(prevIdx), oldY);
+      out +=
+        `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="1.8" opacity="0.42">` +
+        animateAttr('d', dFrom, dNow, 0.72, 0.08) +
         `</path>`;
     } else if (shiftingDown) {
       const oldY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
@@ -1112,27 +1129,30 @@ export function renderUnified(input: RenderInput): RenderResult {
     }
   });
 
-  const activeD = makeTetherPath(codeRendered.activeTetherSrcY, activeTetherX, activeMidY);
-  if (animate && op?.kind === 'enter') {
-    out += `<g opacity="0">${fade(0, 1, 0.3, 0.35)}<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/></g>`;
-  } else if (returningCallerFrame) {
-    const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
-    const fromLane = pausedLaneX(prevIdx);
-    const fromY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
-    const dFrom = makeTetherPath(codeRendered.lineYs[returningCallerFrame.pausedLine!] - 10, fromLane, fromY);
-    out +=
-      `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2.2" opacity="0.42">` +
-      animateAttr('d', dFrom, activeD, returnExpDur, returnExpBeg) +
-      `<animate attributeName="opacity" from="0.42" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
-      `</path>`;
-  } else if (animate && prev && (prev.line !== step.line || Boolean(prev.implicitReturn) !== Boolean(step.implicitReturn))) {
-    const prevSrcY = prev.implicitReturn
-      ? (codeRendered.implicitZones.find(z => z.frameId === prev.implicitReturn!.frameId)?.midY ?? codeRendered.lineYs[prev.line] - 10)
-      : codeRendered.lineYs[prev.line] - 10;
-    const oldD = makeTetherPath(prevSrcY, activeTetherX, activeMidY);
-    out += animated(`<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`, animateAttr('d', oldD, activeD, 0.35));
-  } else {
-    out += `<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`;
+  // Active tether (omitted on `push_pane` while active pane waits empty before `enter`!)
+  if (step.op?.kind !== 'push_pane') {
+    const activeD = makeTetherPath(codeRendered.activeTetherSrcY, activeTetherX, activeMidY);
+    if (animate && op?.kind === 'enter') {
+      out += `<g opacity="0">${fade(0, 1, 0.35, 0.6)}<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/></g>`;
+    } else if (returningCallerFrame) {
+      const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
+      const fromLane = pausedLaneX(prevIdx);
+      const fromY = suspSlotY(prevIdx, prevPausedCallers.length) + SUSP_H / 2;
+      const dFrom = makeTetherPath(clampCodeY(codeRendered.lineYs[returningCallerFrame.pausedLine!] - 10), fromLane, fromY);
+      out +=
+        `<path d="${dFrom}" fill="none" stroke="${P.tether}" stroke-width="2.2" opacity="0.42">` +
+        animateAttr('d', dFrom, activeD, returnExpDur, returnExpBeg) +
+        `<animate attributeName="opacity" from="0.42" to="1" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
+        `</path>`;
+    } else if (animate && prev && prev.op?.kind !== 'push_pane' && (prev.line !== step.line || Boolean(prev.implicitReturn) !== Boolean(step.implicitReturn))) {
+      const prevSrcY = prev.implicitReturn
+        ? clampCodeY(codeRendered.implicitZones.find(z => z.frameId === prev.implicitReturn!.frameId)?.midY ?? codeRendered.lineYs[prev.line] - 10)
+        : clampCodeY(codeRendered.lineYs[prev.line] - 10);
+      const oldD = makeTetherPath(prevSrcY, activeTetherX, activeMidY);
+      out += animated(`<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`, animateAttr('d', oldD, activeD, 0.4));
+    } else {
+      out += `<path d="${activeD}" fill="none" stroke="${P.tether}" stroke-width="2.2"/>`;
+    }
   }
 
   // 3. Minimalist hoverable bookkeeping slivers
@@ -1155,11 +1175,11 @@ export function renderUnified(input: RenderInput): RenderResult {
       `</g>`;
   }
 
-  // 4. Sharp Stack Frame Containers (default: `header`)
+  // 4. Sharp Header Stack Frame Containers
   for (const fb of placedFrames) {
     const prevFrame = prev?.frames.find(pf => pf.id === fb.frame.id);
     const prevW = prevFrame ? (prevFrame.phase === 'params' ? fb.paramsW : fb.fullW) : null;
-    out += renderSharpStackFrame(fb, prevW, frameStyle, allocStyle, uid, P, animate, op);
+    out += renderHeaderStackFrame(fb, prevW, P, animate, op);
   }
 
   // 5. Original `scene.ts` alignment padding gaps inside structs
@@ -1183,11 +1203,11 @@ export function renderUnified(input: RenderInput): RenderResult {
     const frameBox = { x: ps.x - FRAME.side, y: ps.y - 30, w: ps.w + 2 * FRAME.side, h: ps.h + 62 };
     const isDimmed = f.status === 'paused' && !ps.def.fieldIds.some(id => isSlotTargeted(step, id, scenario));
     const tearing = animate && (op?.kind === 'teardown' || op?.kind === 'return_sub') && op.frameId === ps.def.frameId;
-    const tearBeg = op?.kind === 'return_sub' ? 0.35 : 0.1;
+    const tearBeg = op?.kind === 'return_sub' ? 0.55 : 0.12;
     const writeStruct =
       animate &&
       ((op?.kind === 'write' && op.slotId === ps.def.id) || (op?.kind === 'pass_arg' && op.arg.destId === ps.def.id));
-    const writeAt = T.prepare + T.travel;
+    const writeAt = T.writeHold + T.travel;
 
     let markup =
       rect(frameBox.x, frameBox.y, frameBox.w, frameBox.h, 'none', col, 6, FRAME.stroke) +
@@ -1198,12 +1218,12 @@ export function renderUnified(input: RenderInput): RenderResult {
     if (tearing) {
       markup =
         rect(frameBox.x, frameBox.y, frameBox.w, frameBox.h, 'none', col, 6, FRAME.stroke) +
-        `<g opacity="1">${fade(1, 0, 0.35, tearBeg)}` +
+        `<g opacity="1">${fade(1, 0, 0.45, tearBeg)}` +
         text(ps.x + ps.w / 2, frameBox.y + frameBox.h + 24, ps.def.name, 20, col, 'middle') +
         `</g>`;
     } else if (writeStruct) {
       markup +=
-        `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.25, writeAt + 0.35)}` +
+        `<g opacity="0">${fade(0, 1, 0.18, 0.12)}${fade(1, 0, 0.3, writeAt + 0.4)}` +
         rect(frameBox.x + 3, frameBox.y + 3, frameBox.w - 6, frameBox.h - 6, 'none', P.write, 6, 3) +
         `</g>`;
     }
@@ -1213,7 +1233,7 @@ export function renderUnified(input: RenderInput): RenderResult {
     out += markup;
   }
 
-  // 7. Memory Cells (with highlighted param allocation iterations & simultaneous return teardown!)
+  // 7. Memory Cells
   for (const cell of placedCells.values()) {
     const def = cell.def;
     const snap = step.slots[def.id];
@@ -1240,8 +1260,8 @@ export function renderUnified(input: RenderInput): RenderResult {
       ((op?.kind === 'write' && (op.slotId === def.id || (def.structId && op.slotId === def.structId))) ||
         (op?.kind === 'pass_arg' && (op.arg.destId === def.id || (def.structId && op.arg.destId === def.structId))));
     const isTearing = animate && (op?.kind === 'teardown' || op?.kind === 'return_sub') && op.frameId === def.frameId;
-    const tearBeg = op?.kind === 'return_sub' ? 0.38 : 0.1;
-    const writeAt = T.prepare + T.travel;
+    const tearBeg = op?.kind === 'return_sub' ? 0.55 : 0.12;
+    const writeAt = T.writeHold + T.travel;
 
     const framePaused = frame.status === 'paused' && !isSlotTargeted(step, def.id, scenario);
     const strokeCol = isLive || isUninit ? col : P.deadStroke;
@@ -1260,8 +1280,8 @@ export function renderUnified(input: RenderInput): RenderResult {
       cellMarkup += `<g>${hide(writeAt)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
       cellMarkup += `<g opacity="0">${show(writeAt)}${drawBox(P.panel, col, isRef)}</g>`;
     } else if (isTearing && prevSnap?.state === 'live') {
-      cellMarkup += `<g>${hide(tearBeg + 0.15)}${drawBox(P.panel, col, isRef)}</g>`;
-      cellMarkup += `<g opacity="0">${show(tearBeg + 0.15)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
+      cellMarkup += `<g>${hide(tearBeg + 0.18)}${drawBox(P.panel, col, isRef)}</g>`;
+      cellMarkup += `<g opacity="0">${show(tearBeg + 0.18)}${drawBox(P.deadFill, P.deadStroke, isRef)}</g>`;
     } else {
       cellMarkup += drawBox(fillCol, strokeCol, isRef);
     }
@@ -1292,7 +1312,7 @@ export function renderUnified(input: RenderInput): RenderResult {
     } else if (isTearing && curVal !== null) {
       cellMarkup +=
         `<g transform="translate(${round(valCx)} ${round(valCy)})">` +
-        `<g opacity="1">${fade(1, 0.55, 0.38, tearBeg)}${renderVal(curVal, false)}</g>` +
+        `<g opacity="1">${fade(1, 0.55, 0.45, tearBeg)}${renderVal(curVal, false)}</g>` +
         `</g>`;
     } else if (curVal !== null) {
       const ghost = isUninit || isDead;
@@ -1304,7 +1324,7 @@ export function renderUnified(input: RenderInput): RenderResult {
     const nameSize = def.structId ? 17 : 20;
     if (isTearing) {
       cellMarkup +=
-        `<g opacity="1">${fade(1, 0, 0.35, tearBeg)}` +
+        `<g opacity="1">${fade(1, 0, 0.42, tearBeg)}` +
         text(valCx, nameY, def.label, nameSize, col, 'middle') +
         `</g>`;
     } else if (!isDead) {
@@ -1317,23 +1337,21 @@ export function renderUnified(input: RenderInput): RenderResult {
       }
     }
 
-    // Highlighted parameter allocation cell emphasis (3 switchable iterations!)
+    // Beam landing pulse on newly allocated parameter cell!
     if (justAllocatedParam) {
-      const flashBegin = allocStyle === 'beam' ? 0.42 : allocStyle === 'slide' ? 0.28 : 0.1;
-      const paramAccent =
-        `<g opacity="0">${fade(0, 1, 0.16, flashBegin)}${fade(1, 0, 0.32, flashBegin + 0.38)}` +
-        `<rect x="${round(cell.x + 2)}" y="${round(cell.y + 2)}" width="${round(cell.w - 4)}" height="${round(cell.h - 4)}" fill="${col}" opacity="0.26"/>` +
+      cellMarkup +=
+        `<g opacity="0">${fade(0, 1, 0.2, 0.62)}${fade(1, 0, 0.4, 1.05)}` +
+        `<rect x="${round(cell.x + 2)}" y="${round(cell.y + 2)}" width="${round(cell.w - 4)}" height="${round(cell.h - 4)}" fill="${col}" opacity="0.28"/>` +
         `<rect x="${round(cell.x + 1.5)}" y="${round(cell.y + 1.5)}" width="${round(cell.w - 3)}" height="${round(cell.h - 3)}" fill="none" stroke="${col}" stroke-width="3"/>` +
         `</g>`;
-      cellMarkup += paramAccent;
     }
 
     const hlCol = slotHighlightColor(op, def.id, scenario, P);
     if (animate && hlCol && !def.structId) {
-      const hlBegin = op?.kind === 'deref' || op?.kind === 'alias' ? T.prepare + T.follow - 0.15 : 0.08;
-      const hlEnd = isWriting ? writeAt + 0.35 : T.prepare + T.travel;
+      const hlBegin = op?.kind === 'deref' || op?.kind === 'alias' ? T.prepare + T.follow - 0.15 : 0.12;
+      const hlEnd = isWriting ? writeAt + 0.4 : T.prepare + T.travel;
       cellMarkup +=
-        `<g opacity="0">${fade(0, 1, 0.15, hlBegin)}${fade(1, 0, 0.25, hlEnd)}` +
+        `<g opacity="0">${fade(0, 1, 0.18, hlBegin)}${fade(1, 0, 0.3, hlEnd)}` +
         `<rect x="${round(cell.x + 3)}" y="${round(cell.y + 3)}" width="${round(cell.w - 6)}" height="${round(cell.h - 6)}" fill="${hlCol}" opacity="0.22"/>` +
         `<rect x="${round(cell.x + 4.5)}" y="${round(cell.y + 4.5)}" width="${round(cell.w - 9)}" height="${round(cell.h - 9)}" fill="none" stroke="${hlCol}" stroke-width="3"/>` +
         `</g>`;
@@ -1346,19 +1364,14 @@ export function renderUnified(input: RenderInput): RenderResult {
       const badge =
         `<rect x="${round(bx - bw / 2)}" y="${round(by - 10)}" width="${bw}" height="20" rx="4" fill="${P.panel}" stroke="${P.error}" stroke-width="1.6"/>` +
         text(bx, by + 4, '⚠ UB', 12, P.error, 'middle');
-      cellMarkup += animate ? `<g opacity="0">${fade(0, 1, 0.18, 0.15)}${badge}</g>` : badge;
+      cellMarkup += animate ? `<g opacity="0">${fade(0, 1, 0.2, 0.18)}${badge}</g>` : badge;
     }
 
     if (justAllocatedLocal) {
       const targetOp = isUnused ? DIM : 1;
-      out += `<g opacity="0">${fade(0, targetOp, 0.35, 0.24)}${cellMarkup}</g>`;
+      out += `<g opacity="0">${fade(0, targetOp, 0.45, 0.55)}${cellMarkup}</g>`;
     } else if (justAllocatedParam) {
-      if (allocStyle === 'slide') {
-        const clipId = `cv-slide-${uid}-${def.frameId}`;
-        out += `<g clip-path="url(#${clipId})">${cellMarkup}</g>`;
-      } else {
-        out += `<g opacity="0">${fade(0, 1, 0.22, 0.06)}<animate attributeName="opacity" from="1" to="${DIM}" dur="0.3s" begin="0.65s" ${EASE} fill="freeze"/>${cellMarkup}</g>`;
-      }
+      out += `<g opacity="0">${fade(0, 1, 0.28, 0.12)}<animate attributeName="opacity" from="1" to="${DIM}" dur="0.38s" begin="1.02s" ${EASE} fill="freeze"/>${cellMarkup}</g>`;
     } else if (isUnused && !isWriting) {
       out += `<g opacity="${DIM}">${cellMarkup}</g>`;
     } else if (framePaused) {
@@ -1370,8 +1383,8 @@ export function renderUnified(input: RenderInput): RenderResult {
     }
   }
 
-  // `beam` iteration: shoot crisp curved allocation beams from the function header's parameter list -> each newly allocated parameter cell!
-  if (animate && op?.kind === 'alloc_params' && allocStyle === 'beam') {
+  // Beam allocation mode: curved color-matched beams from function header params -> newly allocated parameter cells!
+  if (animate && op?.kind === 'alloc_params') {
     codeRendered.allocParamCodePos.forEach((src, i) => {
       const st = placedStructs.get(src.paramId);
       const c = placedCells.get(src.paramId);
@@ -1380,11 +1393,12 @@ export function renderUnified(input: RenderInput): RenderResult {
       if (ex === null || ey === null) return;
       const col = st ? structColor(P, st.def) : c ? slotColor(P, c.def) : P.write;
       const midX = (src.x + ex) / 2;
-      const archY = Math.min(src.y, ey) - 34 - i * 10;
+      const archY = Math.min(src.y, ey) - 36 - i * 12;
       const d = `M ${round(src.x)} ${round(src.y)} C ${round(midX)} ${round(archY)}, ${round(ex - 24)} ${round(archY)}, ${round(ex)} ${round(ey)}`;
+      const beg = 0.08 + i * 0.12;
       out +=
-        `<g opacity="0">${fade(0, 0.9, 0.14, 0.05 + i * 0.08)}${fade(0.9, 0, 0.3, 0.65 + i * 0.08)}` +
-        `<path d="${d}" fill="none" stroke="${col}" stroke-width="2.6" stroke-dasharray="6 4" data-grow="${round(0.05 + i * 0.08)}"/>` +
+        `<g opacity="0">${fade(0, 0.92, 0.18, beg)}${fade(0.92, 0, 0.35, beg + 0.85)}` +
+        `<path d="${d}" fill="none" stroke="${col}" stroke-width="2.6" stroke-dasharray="6 4" data-grow="${round(beg)}" data-grow-dur="0.65"/>` +
         `</g>`;
     });
   }
@@ -1419,9 +1433,7 @@ export function renderUnified(input: RenderInput): RenderResult {
       c2y = ey + 14;
     } else {
       const fb = placedFrames.find(f => f.frame.id === def.frameId);
-      const tabW = Math.max(58, def.frameId.length * 16 * CHAR + 20);
-      const tabClearX = fb && !headerInside ? fb.x + tabW + 10 : cell.x + cell.w - 18;
-      sx = Math.min(cell.x + cell.w - 10, Math.max(cell.x + cell.w - 22, tabClearX));
+      sx = cell.x + cell.w - 18;
       sy = cell.y;
       ex = to.x + to.w - 18;
       ey = to.y - 2;
@@ -1442,22 +1454,22 @@ export function renderUnified(input: RenderInput): RenderResult {
         dashed: isDashed,
         strokeWidth: 2.5,
         dimmed: def.frameId !== step.activeFrameId && !isSlotTargeted(step, def.id, scenario),
-        growAt: growing ? T.prepare + T.travel : null,
+        growAt: growing ? T.writeHold + T.travel : null,
+        growDur: 0.6,
         followAt: following ? T.prepare : null,
       });
     } else if (snap.state === 'dead' && animate && (op?.kind === 'teardown' || op?.kind === 'return_sub') && wasLive) {
       out += drawTangentArrow(sx, sy, c1x, c1y, c2x, c2y, ex, ey, col, P, {
         dashed: isDashed,
         strokeWidth: 2.5,
-        fadeOutAt: op.kind === 'return_sub' ? 0.35 : 0.12,
+        fadeOutAt: op.kind === 'return_sub' ? 0.55 : 0.12,
       });
     }
   }
 
-  // 9. Tidy Stacked Suspended Caller Execution Panes (FIXED: synchronized drop on nested return!)
+  // 9. Equal-Width Tidy Stacked Suspended Caller Execution Panes!
   pausedCallers.forEach((pf, idx) => {
     const sy = suspSlotY(idx, pausedCallers.length);
-    const sw = suspSlotW(idx, pausedCallers.length);
     const pText = pf.pausedPane!;
     const pSpan = pf.callSpan;
     const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(pText.length, 14) * CHAR)));
@@ -1469,27 +1481,33 @@ export function renderUnified(input: RenderInput): RenderResult {
       exprBg(0, 0, pSpan, P, baseSize) +
       renderPaneText(0, 0, pText, 0, pText.length, pSpan, P, scenario, pf.id, baseSize);
 
-    const justEntered = animate && op?.kind === 'enter' && pf.id === op.callerFrameId;
+    const justPushed = animate && op?.kind === 'push_pane' && pf.id === op.callerFrameId;
     const prevIdx = prevPausedCallers.findIndex(p => p.id === pf.id);
+    const shiftingUp =
+      animate &&
+      op?.kind === 'push_pane' &&
+      prevIdx >= 0 &&
+      pausedCallers.length > prevPausedCallers.length &&
+      !justPushed;
     const shiftingDown =
       animate &&
       Boolean(returningCallerFrame) &&
       prevIdx >= 0 &&
       prevPausedCallers.length > pausedCallers.length;
 
-    if (justEntered) {
-      const dur = 0.5;
-      const beg = 0.06;
+    if (justPushed) {
+      const dur = 0.72;
+      const beg = 0.08;
       out +=
         `<rect x="${round(rightX)}" y="${round(activePaneY)}" width="${round(rightW)}" height="${ACTIVE_PANE_H}" rx="7" fill="url(#${stripeId})" opacity="0">` +
         animateAttr('y', activePaneY, sy, dur, beg) +
-        animateAttr('width', rightW, sw, dur, beg) +
+        animateAttr('width', rightW, SUSP_W, dur, beg) +
         animateAttr('height', ACTIVE_PANE_H, SUSP_H, dur, beg) +
-        `<animate attributeName="opacity" from="0" to="0.95" dur="0.45s" begin="${round(beg + 0.08)}s" ${EASE} fill="freeze"/>` +
+        `<animate attributeName="opacity" from="0" to="0.95" dur="0.58s" begin="${round(beg + 0.1)}s" ${EASE} fill="freeze"/>` +
         `</rect>` +
         `<rect x="${round(rightX + 3.5)}" y="${round(activePaneY + 3.5)}" width="${round(rightW - 7)}" height="${ACTIVE_PANE_H - 7}" rx="4" fill="${P.pane}">` +
         animateAttr('y', activePaneY + 3.5, sy + 3.5, dur, beg) +
-        animateAttr('width', rightW - 7, sw - 7, dur, beg) +
+        animateAttr('width', rightW - 7, SUSP_W - 7, dur, beg) +
         animateAttr('height', ACTIVE_PANE_H - 7, SUSP_H - 7, dur, beg) +
         `</rect>` +
         `<g transform="translate(${round(fullTx)} ${round(fullTy)})">` +
@@ -1498,27 +1516,38 @@ export function renderUnified(input: RenderInput): RenderResult {
         `<animateTransform attributeName="transform" type="scale" from="1" to="${SUSP_SCALE}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/>` +
         innerExpr +
         `</g></g>`;
-    } else if (shiftingDown) {
-      // Hold at old higher slot while callee returns, then glide cleanly down in lockstep with returning caller!
+    } else if (shiftingUp) {
       const oldSy = suspSlotY(prevIdx, prevPausedCallers.length);
-      const oldSw = suspSlotW(prevIdx, prevPausedCallers.length);
+      const oldTy = oldSy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
+      const dur = 0.72;
+      const beg = 0.08;
+      out +=
+        `<rect x="${round(rightX)}" y="${round(oldSy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
+        animateAttr('y', oldSy, sy, dur, beg) +
+        `</rect>` +
+        `<rect x="${round(rightX + 3.5)}" y="${round(oldSy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
+        animateAttr('y', oldSy + 3.5, sy + 3.5, dur, beg) +
+        `</rect>` +
+        `<g transform="translate(${round(smallTx)} ${round(oldTy)})">` +
+        `<animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(oldTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${dur}s" begin="${beg}s" ${EASE} fill="freeze"/>` +
+        `<g transform="scale(${SUSP_SCALE})">${innerExpr}</g></g>`;
+    } else if (shiftingDown) {
+      const oldSy = suspSlotY(prevIdx, prevPausedCallers.length);
       const oldTy = oldSy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
       out +=
-        `<rect x="${round(rightX)}" y="${round(oldSy)}" width="${round(oldSw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
+        `<rect x="${round(rightX)}" y="${round(oldSy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
         animateAttr('y', oldSy, sy, returnExpDur, returnExpBeg) +
-        animateAttr('width', oldSw, sw, returnExpDur, returnExpBeg) +
         `</rect>` +
-        `<rect x="${round(rightX + 3.5)}" y="${round(oldSy + 3.5)}" width="${round(oldSw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
+        `<rect x="${round(rightX + 3.5)}" y="${round(oldSy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
         animateAttr('y', oldSy + 3.5, sy + 3.5, returnExpDur, returnExpBeg) +
-        animateAttr('width', oldSw - 7, sw - 7, returnExpDur, returnExpBeg) +
         `</rect>` +
         `<g transform="translate(${round(smallTx)} ${round(oldTy)})">` +
         `<animateTransform attributeName="transform" type="translate" from="${round(smallTx)} ${round(oldTy)}" to="${round(smallTx)} ${round(smallTy)}" dur="${returnExpDur}s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
         `<g transform="scale(${SUSP_SCALE})">${innerExpr}</g></g>`;
     } else {
       out +=
-        `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95"/>` +
-        `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}"/>` +
+        `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95"/>` +
+        `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}"/>` +
         `<g transform="translate(${round(smallTx)} ${round(smallTy)}) scale(${SUSP_SCALE})">${innerExpr}</g>`;
     }
   });
@@ -1530,10 +1559,13 @@ export function renderUnified(input: RenderInput): RenderResult {
   const tx = rightX + 20;
   const ty = activePaneY + ACTIVE_PANE_H / 2 + paneSize * 0.34;
 
-  if (animate && op?.kind === 'return_sub' && prev && returningCallerFrame) {
+  if (step.op?.kind === 'push_pane') {
+    // Active pane box sits cleanly empty below the newly pushed suspended pane, ready for the callee's first statement!
+    const emptyBox = `<g opacity="0.45">${rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7)}</g>`;
+    out += animate ? `<g opacity="0">${fade(0, 1, 0.35, 0.45)}${emptyBox}</g>` : emptyBox;
+  } else if (animate && op?.kind === 'return_sub' && prev && returningCallerFrame) {
     const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
     const sy = suspSlotY(prevIdx, prevPausedCallers.length);
-    const sw = suspSlotW(prevIdx, prevPausedCallers.length);
     const before = returningCallerFrame.pausedPane!;
     const [s, e] = op.callSpan;
     const newLen = op.value.length;
@@ -1543,12 +1575,12 @@ export function renderUnified(input: RenderInput): RenderResult {
     const smallTy = sy + SUSP_H / 2 + baseSize * SUSP_SCALE * 0.34;
     const fullTx = rightX + 20;
     const fullTy = activePaneY + ACTIVE_PANE_H / 2 + baseSize * 0.34;
-    const landAt = 0.68;
+    const landAt = 0.92;
 
     const calleeSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(prev.pane.length, 14) * CHAR)));
     const calleeTy = activePaneY + ACTIVE_PANE_H / 2 + calleeSize * 0.34;
     out +=
-      `<g opacity="1">${fade(1, 0, 0.25, 0.52)}` +
+      `<g opacity="1">${fade(1, 0, 0.35, 0.68)}` +
       rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7) +
       exprBg(tx, calleeTy, prev.expr, P, calleeSize) +
       renderPaneText(tx, calleeTy, prev.pane, 0, prev.pane.length, prev.expr, P, scenario, prev.activeFrameId, calleeSize) +
@@ -1562,8 +1594,8 @@ export function renderUnified(input: RenderInput): RenderResult {
       -10,
       1,
       0.4,
-      landAt - 0.18,
-      0.18
+      landAt - 0.22,
+      0.22
     );
     const newVal = scaleAbout(
       renderPaneText(sxLocal, 0, step.pane, s, s + newLen, step.expr, P, scenario, op.callerFrameId, baseSize),
@@ -1572,7 +1604,7 @@ export function renderUnified(input: RenderInput): RenderResult {
       0.4,
       1,
       landAt,
-      0.22
+      0.28
     );
     const localContent =
       `<g>${hide(landAt)}${exprBg(0, 0, op.callSpan, P, baseSize)}</g>` +
@@ -1583,21 +1615,21 @@ export function renderUnified(input: RenderInput): RenderResult {
       glide(
         renderPaneText(e * bChar, 0, before, e, before.length, op.callSpan, P, scenario, op.callerFrameId, baseSize),
         dxLocal,
-        landAt + 0.04,
-        0.24
+        landAt + 0.05,
+        0.3
       );
 
     out +=
-      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
+      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
       animateAttr('y', sy, activePaneY, returnExpDur, returnExpBeg) +
-      animateAttr('width', sw, rightW, returnExpDur, returnExpBeg) +
+      animateAttr('width', SUSP_W, rightW, returnExpDur, returnExpBeg) +
       animateAttr('height', SUSP_H, ACTIVE_PANE_H, returnExpDur, returnExpBeg) +
-      `<animate attributeName="opacity" from="0.95" to="0" dur="0.35s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
+      `<animate attributeName="opacity" from="0.95" to="0" dur="0.45s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
       `</rect>` +
-      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
+      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
       animateAttr('x', rightX + 3.5, rightX, returnExpDur, returnExpBeg) +
       animateAttr('y', sy + 3.5, activePaneY, returnExpDur, returnExpBeg) +
-      animateAttr('width', sw - 7, rightW, returnExpDur, returnExpBeg) +
+      animateAttr('width', SUSP_W - 7, rightW, returnExpDur, returnExpBeg) +
       animateAttr('height', SUSP_H - 7, ACTIVE_PANE_H, returnExpDur, returnExpBeg) +
       `</rect>` +
       `<g transform="translate(${round(smallTx)} ${round(smallTy)})">` +
@@ -1616,8 +1648,8 @@ export function renderUnified(input: RenderInput): RenderResult {
       op.value,
       P.vars[4],
       `M ${round(fromX)} ${round(fromY)} C ${round(fromX)} ${round(midY)}, ${round(toX)} ${round(midY)}, ${round(toX)} ${round(toY)}`,
-      0.06,
-      0.6,
+      0.1,
+      0.8,
       landAt,
       P,
       paneSize
@@ -1625,7 +1657,6 @@ export function renderUnified(input: RenderInput): RenderResult {
   } else if (animate && op?.kind === 'teardown' && returningCallerFrame && prev) {
     const prevIdx = Math.max(0, prevPausedCallers.findIndex(f => f.id === returningCallerFrame.id));
     const sy = suspSlotY(prevIdx, prevPausedCallers.length);
-    const sw = suspSlotW(prevIdx, prevPausedCallers.length);
     const pText = step.pane;
     const baseSize = Math.min(PANE_SIZE, Math.max(20, (rightW - 40) / (Math.max(pText.length, 14) * CHAR)));
     const smallTx = rightX + 16;
@@ -1635,16 +1666,16 @@ export function renderUnified(input: RenderInput): RenderResult {
     const innerExpr = renderPaneText(0, 0, pText, 0, pText.length, step.expr, P, scenario, step.activeFrameId, baseSize);
 
     out +=
-      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(sw)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
+      `<rect x="${round(rightX)}" y="${round(sy)}" width="${round(SUSP_W)}" height="${SUSP_H}" rx="7" fill="url(#${stripeId})" opacity="0.95">` +
       animateAttr('y', sy, activePaneY, returnExpDur, returnExpBeg) +
-      animateAttr('width', sw, rightW, returnExpDur, returnExpBeg) +
+      animateAttr('width', SUSP_W, rightW, returnExpDur, returnExpBeg) +
       animateAttr('height', SUSP_H, ACTIVE_PANE_H, returnExpDur, returnExpBeg) +
-      `<animate attributeName="opacity" from="0.95" to="0" dur="0.35s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
+      `<animate attributeName="opacity" from="0.95" to="0" dur="0.45s" begin="${returnExpBeg}s" ${EASE} fill="freeze"/>` +
       `</rect>` +
-      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(sw - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
+      `<rect x="${round(rightX + 3.5)}" y="${round(sy + 3.5)}" width="${round(SUSP_W - 7)}" height="${SUSP_H - 7}" rx="4" fill="${P.pane}">` +
       animateAttr('x', rightX + 3.5, rightX, returnExpDur, returnExpBeg) +
       animateAttr('y', sy + 3.5, activePaneY, returnExpDur, returnExpBeg) +
-      animateAttr('width', sw - 7, rightW, returnExpDur, returnExpBeg) +
+      animateAttr('width', SUSP_W - 7, rightW, returnExpDur, returnExpBeg) +
       animateAttr('height', SUSP_H - 7, ACTIVE_PANE_H, returnExpDur, returnExpBeg) +
       `</rect>` +
       `<g transform="translate(${round(smallTx)} ${round(smallTy)})">` +
@@ -1657,12 +1688,12 @@ export function renderUnified(input: RenderInput): RenderResult {
     const srcLineStr = scenario.source[step.line] ?? '';
     const srcLead = srcLineStr.length - srcLineStr.trimStart().length;
     const srcX = codeX + CODE_GUTTER + 18 + srcLead * CODE_CHAR;
-    const srcY = codeRendered.lineYs[step.line];
+    const srcY = clampCodeY(codeRendered.lineYs[step.line]);
     const scale = CODE_SIZE / paneSize;
-    const beg = 0.42;
-    const dur = 0.55;
+    const beg = 0.65;
+    const dur = 0.85;
     out +=
-      `<g opacity="0">${fade(0, 1, 0.28, 0.3)}${rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7)}</g>` +
+      rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7) +
       `<g opacity="0">${show(beg)}` +
       `<animateMotion dur="${round(dur)}s" begin="${round(beg)}s" path="M ${round(srcX)} ${round(srcY)} L ${round(tx)} ${round(ty)}" keyPoints="0;1" ${EASE} fill="freeze"/>` +
       `<g transform="scale(${round(scale)})"><animateTransform attributeName="transform" type="scale" from="${round(scale)}" to="1" begin="${round(beg)}s" dur="${round(dur)}s" ${EASE} fill="freeze"/>` +
@@ -1670,11 +1701,12 @@ export function renderUnified(input: RenderInput): RenderResult {
       renderPaneText(0, 0, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize) +
       `</g></g>`;
   } else if (step.implicitReturn) {
-    let pMarkup =
+    const codeText = step.implicitReturn.codeText;
+    const pMarkup =
       rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7) +
-      `<text x="${round(tx)}" y="${round(ty)}" font-size="${round(paneSize)}" fill="${P.vars[4]}" font-style="italic">return;</text>` +
-      `<text x="${round(tx + 9 * paneChar)}" y="${round(ty)}" font-size="${round(paneSize * 0.78)}" fill="${P.muted}" font-style="italic">/* implicit */</text>`;
-    out += animate && op?.kind === 'implicit_return' ? `<g opacity="0">${fade(0, 1, 0.3, 0.2)}${pMarkup}</g>` : pMarkup;
+      `<text x="${round(tx)}" y="${round(ty)}" font-size="${round(paneSize)}" fill="${P.vars[4]}" font-style="italic">${esc(codeText)}</text>` +
+      `<text x="${round(tx + (codeText.length + 2) * paneChar)}" y="${round(ty)}" font-size="${round(paneSize * 0.78)}" fill="${P.muted}" font-style="italic">/* implicit */</text>`;
+    out += animate && op?.kind === 'implicit_return' ? `<g opacity="0">${fade(0, 1, 0.35, 0.25)}${pMarkup}</g>` : pMarkup;
   } else {
     let pMarkup = rect(rightX, activePaneY, rightW, ACTIVE_PANE_H, P.pane, 'none', 7);
     pMarkup += exprBg(tx, ty, step.expr, P, paneSize);
@@ -1683,14 +1715,14 @@ export function renderUnified(input: RenderInput): RenderResult {
       const before = prev.pane;
       const [s, e] = op.span;
       const newText = op.value;
-      const at = op.kind === 'eval' ? 0.52 : T.prepare + T.travel;
+      const at = op.kind === 'eval' ? T.evaluate : T.prepare + T.travel;
       const sx = tx + s * paneChar;
       const dx = (newText.length - (e - s)) * paneChar;
       const markColor = op.kind === 'read' && op.ub ? P.error : op.kind === 'eval' ? P.fg : P.read;
       const markFill = op.kind === 'eval' ? P.derefFill : P.readFill;
 
       pMarkup +=
-        `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.2, at - 0.05)}` +
+        `<g opacity="0">${fade(0, 1, 0.18, 0.1)}${fade(1, 0, 0.25, at - 0.05)}` +
         `${markBox(sx, ty, (e - s) * paneChar, markColor, markFill)}</g>`;
       pMarkup += renderPaneText(tx, ty, before, 0, s, prev.expr, P, scenario, step.activeFrameId, paneSize);
       const oldPart = scaleAbout(
@@ -1699,8 +1731,8 @@ export function renderUnified(input: RenderInput): RenderResult {
         ty - 10,
         1,
         0.4,
-        at - 0.2,
-        0.2
+        at - 0.22,
+        0.22
       );
       const newPart = scaleAbout(
         renderPaneText(sx, ty, step.pane, s, s + newText.length, step.expr, P, scenario, step.activeFrameId, paneSize),
@@ -1709,7 +1741,7 @@ export function renderUnified(input: RenderInput): RenderResult {
         0.4,
         1,
         at,
-        0.25
+        0.28
       );
       pMarkup += `<g>${hide(at)}${oldPart}</g>`;
       pMarkup += `<g opacity="0">${show(at)}${newPart}</g>`;
@@ -1717,7 +1749,7 @@ export function renderUnified(input: RenderInput): RenderResult {
         renderPaneText(tx + e * paneChar, ty, before, e, before.length, prev.expr, P, scenario, step.activeFrameId, paneSize),
         dx,
         at + 0.05,
-        0.28
+        0.3
       );
     } else if (animate && op && prev && (op.kind === 'alias' || op.kind === 'deref')) {
       const before = prev.pane;
@@ -1726,7 +1758,7 @@ export function renderUnified(input: RenderInput): RenderResult {
       const sx = tx + s * paneChar;
       const dx = (op.replacement.length - (e - s)) * paneChar;
       pMarkup +=
-        `<g opacity="0">${fade(0, 1, 0.15, 0.1)}${fade(1, 0, 0.2, at - 0.05)}` +
+        `<g opacity="0">${fade(0, 1, 0.18, 0.1)}${fade(1, 0, 0.25, at - 0.05)}` +
         `${markBox(sx, ty, (e - s) * paneChar, P.fg, P.derefFill)}</g>`;
       pMarkup += renderPaneText(tx, ty, before, 0, s, prev.expr, P, scenario, step.activeFrameId, paneSize);
       pMarkup += `<g>${hide(at)}${renderPaneText(sx, ty, before, s, e, prev.expr, P, scenario, step.activeFrameId, paneSize)}</g>`;
@@ -1735,12 +1767,12 @@ export function renderUnified(input: RenderInput): RenderResult {
         renderPaneText(tx + e * paneChar, ty, before, e, before.length, prev.expr, P, scenario, step.activeFrameId, paneSize),
         dx,
         at + 0.05,
-        0.28
+        0.3
       );
     } else if (animate && (op?.kind === 'write' || op?.kind === 'pass_arg')) {
       const [s, e] = op.kind === 'write' ? op.span : op.arg.fromSpan;
       pMarkup +=
-        `<g opacity="0">${fade(0, 1, 0.15, 0.08)}${fade(1, 0, 0.25, T.prepare + T.travel)}` +
+        `<g opacity="0">${fade(0, 1, 0.18, 0.1)}${fade(1, 0, 0.3, T.writeHold + T.travel)}` +
         `${markBox(tx + s * paneChar, ty, (e - s) * paneChar, P.write, P.writeFill)}</g>`;
       pMarkup += renderPaneText(tx, ty, step.pane, 0, step.pane.length, step.expr, P, scenario, step.activeFrameId, paneSize);
     } else {
@@ -1748,13 +1780,13 @@ export function renderUnified(input: RenderInput): RenderResult {
     }
 
     if (animate && op?.kind === 'copy') {
-      out += `<g opacity="0">${fade(0, 1, 0.3, T.copyBegin)}${pMarkup}</g>`;
+      out += `<g opacity="0">${fade(0, 1, 0.35, 0.3)}${pMarkup}</g>`;
     } else {
       out += pMarkup;
     }
   }
 
-  // 11. Value Flights
+  // 11. Value Flights (exact original T.prepare / T.writeHold + T.travel cadence!)
   const boxCentreOf = (id: string, isStruct?: boolean): [number, number] | null => {
     if (isStruct) {
       const st = placedStructs.get(id);
@@ -1814,9 +1846,9 @@ export function renderUnified(input: RenderInput): RenderResult {
           op.value,
           P.write,
           `M ${p(sx, flightTy)} C ${p(sx, midY)}, ${p(ex, midY)}, ${p(ex, ey)}`,
-          T.prepare,
+          T.writeHold,
           T.travel,
-          T.prepare + T.travel,
+          T.writeHold + T.travel,
           P,
           paneSize
         );
@@ -1830,9 +1862,9 @@ export function renderUnified(input: RenderInput): RenderResult {
           op.arg.value,
           P.write,
           `M ${p(sx, flightTy)} C ${p(sx, midY)}, ${p(ex, midY)}, ${p(ex, ey)}`,
-          T.prepare,
+          T.writeHold,
           T.travel,
-          T.prepare + T.travel,
+          T.writeHold + T.travel,
           P,
           paneSize
         );
@@ -1845,6 +1877,7 @@ export function renderUnified(input: RenderInput): RenderResult {
     height,
     codeX,
     codeW,
+    codeScroll: codeRendered.scrollInfo,
     lineYs: codeRendered.lineYs,
     implicitZones: codeRendered.implicitZones,
     svg: out,
