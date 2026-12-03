@@ -1,5 +1,6 @@
 // SVG and SMIL animation markup helpers for the browser player.
-import { CHAR, EASE } from './constants.ts';
+import { STANDARD, animateTransform, animateValue, setAttr } from './anim/track.ts';
+import { CHAR } from './constants.ts';
 
 export const round = (value: number): number => Math.round(value * 100) / 100;
 
@@ -58,15 +59,12 @@ export function rect(
   );
 }
 
-export const show = (at: number): string =>
-  `<set attributeName="opacity" to="1" begin="${round(at)}s" fill="freeze"/>`;
+export const show = (at: number): string => setAttr('opacity', 1, at);
 
-export const hide = (at: number): string =>
-  `<set attributeName="opacity" to="0" begin="${round(at)}s" fill="freeze"/>`;
+export const hide = (at: number): string => setAttr('opacity', 0, at);
 
 export const fade = (from: number, to: number, dur = 0.5, begin = 0): string =>
-  `<animate attributeName="opacity" from="${from}" ` +
-  `to="${to}" dur="${dur}s" begin="${round(begin)}s" ${EASE} fill="freeze"/>`;
+  animateValue({ attributeName: 'opacity', from, to, dur, begin });
 
 export const animateAttr = (
   name: string,
@@ -75,9 +73,7 @@ export const animateAttr = (
   dur = 0.45,
   begin = 0
 ): string =>
-  `<animate attributeName="${name}" ` +
-  `from="${typeof from === 'number' ? round(from) : from}" to="${typeof to === 'number' ? round(to) : to}" ` +
-  `dur="${dur}s" begin="${round(begin)}s" ${EASE} fill="freeze"/>`;
+  animateValue({ attributeName: name, from, to, dur, begin, roundValues: true });
 
 export const animated = (element: string, animations: string): string => {
   if (!animations) return element;
@@ -87,9 +83,14 @@ export const animated = (element: string, animations: string): string => {
 };
 
 export const pulse = (begin: number): string =>
-  `<animateTransform attributeName="transform" type="scale" values="1;1.14;1" ` +
-  `keyTimes="0;0.45;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" ` +
-  `begin="${round(begin)}s" dur="0.65s" fill="freeze"/>`;
+  animateTransform({
+    type: 'scale',
+    values: [1, 1.14, 1],
+    times: [0, 0.45, 1],
+    ease: [STANDARD, STANDARD],
+    begin,
+    dur: 0.65,
+  });
 
 export const markBox = (
   x: number,
@@ -104,15 +105,16 @@ export const markBox = (
 // Starts `from` units right of its place and slides home after `begin`.
 export const settle = (markup: string, from: number, begin: number): string =>
   from
-    ? `<g transform="translate(${round(from)} 0)"><animateTransform attributeName="transform" ` +
-      `type="translate" from="${round(from)} 0" to="0 0" begin="${round(begin)}s" dur="0.3s" ` +
-      `${EASE} fill="freeze"/>${markup}</g>`
+    ? `<g transform="translate(${round(from)} 0)">` +
+      animateTransform({ type: 'translate', from: `${round(from)} 0`, to: '0 0', begin, dur: 0.3 }) +
+      `${markup}</g>`
     : markup;
 
 export const glide = (markup: string, dx: number, begin: number, dur: number): string =>
   dx
-    ? `<g><animateTransform attributeName="transform" type="translate" from="0 0" to="${round(dx)} 0" ` +
-      `begin="${round(begin)}s" dur="${dur}s" ${EASE} fill="freeze"/>${markup}</g>`
+    ? `<g>` +
+      animateTransform({ type: 'translate', from: '0 0', to: `${round(dx)} 0`, begin, dur }) +
+      `${markup}</g>`
     : markup;
 
 // Scales markup about a point, from `from` to `to`, during [begin, begin + dur].
@@ -126,6 +128,6 @@ export const scaleAbout = (
   dur: number
 ): string =>
   `<g transform="translate(${round(x)} ${round(y)})">` +
-  `<g transform="scale(${from})"><animateTransform attributeName="transform" type="scale" ` +
-  `from="${from}" to="${to}" begin="${round(begin)}s" dur="${dur}s" ${EASE} fill="freeze"/>` +
+  `<g transform="scale(${from})">` +
+  animateTransform({ type: 'scale', from, to, begin, dur }) +
   `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;

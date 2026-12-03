@@ -42,7 +42,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     instantHold: 0.8
   };
   const KEYWORDS = /* @__PURE__ */ new Set(["int", "std", "cout", "endl", "struct", "auto", "const"]);
-  const EASE = 'calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1"';
   const PALETTE = [
     "bg",
     "panel",
@@ -156,6 +155,163 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function icon(name) {
     return `<svg class="cv-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false" fill="currentColor">${ICONS[name]}</svg>`;
   }
+  const STANDARD = [0.4, 0, 0.2, 1];
+  const LINEAR = [0, 0, 1, 1];
+  const round$1 = (value) => Math.round(value * 100) / 100;
+  function assertFinite(value, label) {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new RangeError(`SMIL ${label} must be a finite number, got ${String(value)}`);
+    }
+  }
+  function assertNonNegative(value, label) {
+    assertFinite(value, label);
+    if (value < 0) {
+      throw new RangeError(`SMIL ${label} must be >= 0, got ${value}`);
+    }
+  }
+  function assertPositive(value, label) {
+    assertFinite(value, label);
+    if (value <= 0) {
+      throw new RangeError(`SMIL ${label} must be > 0, got ${value}`);
+    }
+  }
+  function assertBezier(ease, label) {
+    if (!Array.isArray(ease) || ease.length !== 4) {
+      throw new RangeError(`SMIL ${label} must be a 4-tuple of cubic-bezier control points`);
+    }
+    for (let i = 0; i < 4; i++) {
+      const v = ease[i];
+      assertFinite(v, `${label}[${i}]`);
+      if (v < 0 || v > 1) {
+        throw new RangeError(`SMIL ${label}[${i}] must be in [0, 1], got ${v}`);
+      }
+    }
+  }
+  function assertKeyTimes(times, expectedCount) {
+    if (expectedCount < 2) {
+      throw new RangeError(`SMIL keyframes require at least 2 entries, got ${expectedCount}`);
+    }
+    if (times.length !== expectedCount) {
+      throw new RangeError(`SMIL keyTimes length (${times.length}) must match values length (${expectedCount})`);
+    }
+    for (let i = 0; i < times.length; i++) {
+      assertFinite(times[i], `keyTimes[${i}]`);
+      if (i > 0 && times[i] < times[i - 1]) {
+        throw new RangeError(`SMIL keyTimes must be monotonic: ${times[i - 1]} > ${times[i]} at index ${i}`);
+      }
+    }
+    if (times[0] !== 0 || times[times.length - 1] !== 1) {
+      throw new RangeError(`SMIL keyTimes must start at 0 and end at 1, got [${times[0]}..${times[times.length - 1]}]`);
+    }
+  }
+  function assertCleanString(value, label) {
+    if (typeof value !== "string" || value.length === 0) {
+      throw new RangeError(`SMIL ${label} must be a non-empty string`);
+    }
+    if (/\b(?:NaN|undefined|Infinity)\b/.test(value)) {
+      throw new RangeError(`SMIL ${label} contains invalid token: ${value}`);
+    }
+  }
+  function formatVal(value, label) {
+    if (typeof value === "number") {
+      assertFinite(value, label);
+      return String(round$1(value));
+    }
+    assertCleanString(value, label);
+    return value;
+  }
+  function formatRawVal(value, label) {
+    if (typeof value === "number") {
+      assertFinite(value, label);
+      return String(value);
+    }
+    assertCleanString(value, label);
+    return value;
+  }
+  function formatSplines(eases, segmentCount) {
+    if (eases.length !== segmentCount) {
+      throw new RangeError(`SMIL ease count (${eases.length}) must match segment count (${segmentCount})`);
+    }
+    return eases.map((e, i) => {
+      assertBezier(e, `ease[${i}]`);
+      return e.join(" ");
+    }).join(";");
+  }
+  function formatExtraAttrs(attrs) {
+    if (!attrs) return "";
+    let out = "";
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === void 0) continue;
+      assertCleanString(k, "attr key");
+      assertCleanString(v, `attr ${k}`);
+      out += ` ${k}="${v}"`;
+    }
+    return out;
+  }
+  function setAttr(attributeName, to, begin) {
+    assertCleanString(attributeName, "attributeName");
+    assertNonNegative(begin, "begin");
+    const toStr = formatRawVal(to, "to");
+    return `<set attributeName="${attributeName}" to="${toStr}" begin="${round$1(begin)}s" fill="freeze"/>`;
+  }
+  function animateValue(opts) {
+    assertCleanString(opts.attributeName, "attributeName");
+    assertPositive(opts.dur, "dur");
+    const begin = opts.begin ?? 0;
+    assertNonNegative(begin, "begin");
+    const ease = opts.ease ?? STANDARD;
+    assertBezier(ease, "ease");
+    const fmt = opts.roundValues ? formatVal : formatRawVal;
+    const fromStr = fmt(opts.from, "from");
+    const toStr = fmt(opts.to, "to");
+    return `<animate attributeName="${opts.attributeName}" from="${fromStr}" to="${toStr}" dur="${opts.dur}s" begin="${round$1(begin)}s" calcMode="spline" keyTimes="0;1" keySplines="${ease.join(" ")}"${formatExtraAttrs(opts.attrs)} fill="freeze"/>`;
+  }
+  function animateTransform(opts) {
+    assertPositive(opts.dur, "dur");
+    const begin = opts.begin ?? 0;
+    assertNonNegative(begin, "begin");
+    if ("values" in opts) {
+      assertKeyTimes(opts.times, opts.values.length);
+      const valuesStr = opts.values.map((v, i) => formatRawVal(v, `values[${i}]`)).join(";");
+      const splinesStr = formatSplines(opts.ease, opts.values.length - 1);
+      return `<animateTransform attributeName="transform" type="${opts.type}" values="${valuesStr}" keyTimes="${opts.times.join(";")}" calcMode="spline" keySplines="${splinesStr}" begin="${round$1(begin)}s" dur="${opts.dur}s"${formatExtraAttrs(opts.attrs)} fill="freeze"/>`;
+    }
+    const fromStr = formatRawVal(opts.from, "from");
+    const toStr = formatRawVal(opts.to, "to");
+    let timing = "";
+    if (opts.ease !== null) {
+      const ease = opts.ease ?? STANDARD;
+      assertBezier(ease, "ease");
+      timing = ` calcMode="spline" keyTimes="0;1" keySplines="${ease.join(" ")}"`;
+    }
+    return `<animateTransform attributeName="transform" type="${opts.type}" from="${fromStr}" to="${toStr}" begin="${round$1(begin)}s" dur="${opts.dur}s"${timing}${formatExtraAttrs(opts.attrs)} fill="freeze"/>`;
+  }
+  function animateMotion(opts) {
+    assertCleanString(opts.path, "path");
+    assertPositive(opts.dur, "dur");
+    const hasBegin = opts.begin !== void 0;
+    if (hasBegin) assertNonNegative(opts.begin, "begin");
+    const keyPoints = opts.keyPoints ?? [0, 1];
+    for (let i = 0; i < keyPoints.length; i++) {
+      assertFinite(keyPoints[i], `keyPoints[${i}]`);
+      if (keyPoints[i] < 0 || keyPoints[i] > 1) {
+        throw new RangeError(`SMIL keyPoints[${i}] must be in [0, 1], got ${keyPoints[i]}`);
+      }
+    }
+    const times = opts.times ?? [0, 1];
+    assertKeyTimes(times, keyPoints.length);
+    const calcMode = opts.calcMode ?? (opts.ease === null ? "linear" : "spline");
+    let modeAttrs = "";
+    if (calcMode === "linear") {
+      modeAttrs = ` keyTimes="${times.join(";")}" calcMode="linear"`;
+    } else {
+      const easeList = opts.ease === void 0 || opts.ease === null ? [STANDARD] : typeof opts.ease[0] === "number" ? [opts.ease] : opts.ease;
+      const splinesStr = formatSplines(easeList, keyPoints.length - 1);
+      modeAttrs = ` calcMode="spline" keyTimes="${times.join(";")}" keySplines="${splinesStr}"`;
+    }
+    const beginAttr = hasBegin ? ` begin="${round$1(opts.begin)}s"` : "";
+    return `<animateMotion${formatExtraAttrs(opts.attrs)}${beginAttr} dur="${round$1(opts.dur)}s" path="${opts.path}" keyPoints="${keyPoints.join(";")}"${modeAttrs} fill="freeze"/>`;
+  }
   const round = (value) => Math.round(value * 100) / 100;
   const ESC_MAP = {
     "&": "&amp;",
@@ -176,21 +332,28 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function rect(x, y, w, h, fill, stroke = "none", radius = 8, width = 3) {
     return `<rect x="${round(x)}" y="${round(y)}" width="${round(Math.max(0, w))}" height="${round(h)}" rx="${radius}" fill="${fill}" stroke="${stroke}" stroke-width="${width}"/>`;
   }
-  const show = (at) => `<set attributeName="opacity" to="1" begin="${round(at)}s" fill="freeze"/>`;
-  const hide = (at) => `<set attributeName="opacity" to="0" begin="${round(at)}s" fill="freeze"/>`;
-  const fade = (from, to, dur = 0.5, begin = 0) => `<animate attributeName="opacity" from="${from}" to="${to}" dur="${dur}s" begin="${round(begin)}s" ${EASE} fill="freeze"/>`;
-  const animateAttr = (name, from, to, dur = 0.45, begin = 0) => `<animate attributeName="${name}" from="${typeof from === "number" ? round(from) : from}" to="${typeof to === "number" ? round(to) : to}" dur="${dur}s" begin="${round(begin)}s" ${EASE} fill="freeze"/>`;
+  const show = (at) => setAttr("opacity", 1, at);
+  const hide = (at) => setAttr("opacity", 0, at);
+  const fade = (from, to, dur = 0.5, begin = 0) => animateValue({ attributeName: "opacity", from, to, dur, begin });
+  const animateAttr = (name, from, to, dur = 0.45, begin = 0) => animateValue({ attributeName: name, from, to, dur, begin, roundValues: true });
   const animated = (element, animations) => {
     if (!animations) return element;
     const tagMatch = element.match(/^<(\w+)/);
     const tag = tagMatch ? tagMatch[1] : "g";
     return element.replace(/\/>$/, ">" + animations + "</" + tag + ">");
   };
-  const pulse = (begin) => `<animateTransform attributeName="transform" type="scale" values="1;1.14;1" keyTimes="0;0.45;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" begin="${round(begin)}s" dur="0.65s" fill="freeze"/>`;
+  const pulse = (begin) => animateTransform({
+    type: "scale",
+    values: [1, 1.14, 1],
+    times: [0, 0.45, 1],
+    ease: [STANDARD, STANDARD],
+    begin,
+    dur: 0.65
+  });
   const markBox = (x, y, width, stroke, fill) => `<rect x="${round(x - 3)}" y="${round(y - 32)}" width="${round(width + 6)}" height="42" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`;
-  const settle = (markup, from, begin) => from ? `<g transform="translate(${round(from)} 0)"><animateTransform attributeName="transform" type="translate" from="${round(from)} 0" to="0 0" begin="${round(begin)}s" dur="0.3s" ${EASE} fill="freeze"/>${markup}</g>` : markup;
-  const glide = (markup, dx, begin, dur) => dx ? `<g><animateTransform attributeName="transform" type="translate" from="0 0" to="${round(dx)} 0" begin="${round(begin)}s" dur="${dur}s" ${EASE} fill="freeze"/>${markup}</g>` : markup;
-  const scaleAbout = (markup, x, y, from, to, begin, dur) => `<g transform="translate(${round(x)} ${round(y)})"><g transform="scale(${from})"><animateTransform attributeName="transform" type="scale" from="${from}" to="${to}" begin="${round(begin)}s" dur="${dur}s" ${EASE} fill="freeze"/><g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
+  const settle = (markup, from, begin) => from ? `<g transform="translate(${round(from)} 0)">` + animateTransform({ type: "translate", from: `${round(from)} 0`, to: "0 0", begin, dur: 0.3 }) + `${markup}</g>` : markup;
+  const glide = (markup, dx, begin, dur) => dx ? `<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} 0`, begin, dur }) + `${markup}</g>` : markup;
+  const scaleAbout = (markup, x, y, from, to, begin, dur) => `<g transform="translate(${round(x)} ${round(y)})"><g transform="scale(${from})">` + animateTransform({ type: "scale", from, to, begin, dur }) + `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
   const PADDING = "pad";
   const WIDEST = "widest";
   const WHOLE = "all";
@@ -1606,6 +1769,25 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return { now, before, begin };
   }
+  function inContext(step, span) {
+    return Boolean(step.expr) && (span[1] <= step.expr[0] || span[0] >= step.expr[1]);
+  }
+  function dim(c, name, markup) {
+    const { focus } = c;
+    const on = focus.now.has(name);
+    const was = focus.before.has(name);
+    const begin = focus.begin.get(name) ?? 0;
+    if (on === was) return on ? markup : `<g opacity="${DIM}">${markup}</g>`;
+    const from = was ? 1 : DIM;
+    return `<g opacity="${from}">` + animateValue({ attributeName: "opacity", from, to: on ? 1 : DIM, dur: 0.35, begin }) + `${markup}</g>`;
+  }
+  const typeColour = (c, type) => c.P.types[c.m.typeColours.get(type) ?? 0];
+  function typeLabel(c, cx, top, type, size, color) {
+    const w = typeLabelWidth(type, size);
+    const h = size + 7;
+    const label = (fill) => text(cx, top + size + 1, type, size, fill, "middle");
+    return c.P.typeLabel === "fill" ? rect(cx - w / 2, top, w, h, color, "none", h / 2) + label(c.P.bg) : rect(cx - w / 2, top, w, h, "none", color, h / 2, 1.5) + label(color);
+  }
   const SHOWN_DIGITS = 8;
   const FLOAT_DIGITS = 9;
   function shortestDecimal(value, size) {
@@ -1635,229 +1817,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (floatSize) return displayFloat(value, floatSize);
     return Object.is(value, -0) ? "-0" : String(value);
   }
-  function colored(c, x, y, value, size = c.g.paneSize, mute = true, member = false) {
-    let out = "";
-    let cx = x;
-    let isMember = member;
-    for (const token of value.split(/(\b[A-Za-z_]\w*\b)/)) {
-      if (!token) continue;
-      const owner = !isMember ? c.g.owner(token) : void 0;
-      const field = !owner ? c.g.field(token) : void 0;
-      const color = owner ? owner.color : field ? field.fieldColor ?? c.P.fg : mute && KEYWORDS.has(token) ? c.P.context : c.P.fg;
-      out += text(cx, y, token, size, color);
-      isMember = /(\.|->)$/.test(token);
-      cx += token.length * size * CHAR;
-    }
-    return out;
-  }
-  function paneText(c, x, y, pane2, a, b, expr) {
-    const member = /(\.|->)$/.test(pane2.slice(0, a));
-    if (!expr) return colored(c, x, y, pane2.slice(a, b), c.g.paneSize, true, member);
-    const cuts = [a, Math.min(b, Math.max(a, expr[0])), Math.min(b, Math.max(a, expr[1])), b];
-    let out = "";
-    for (let i = 0; i < 3; i++) {
-      const [from, to] = [cuts[i], cuts[i + 1]];
-      if (from >= to) continue;
-      const px = x + (from - a) * c.g.paneChar;
-      const part = pane2.slice(from, to);
-      out += i === 1 ? colored(c, px, y, part, c.g.paneSize, true, /(\.|->)$/.test(pane2.slice(0, from))) : text(px, y, part, c.g.paneSize, c.P.context);
-    }
-    return out;
-  }
-  function exprBackground(c, x, y, expr, from = null, begin = 0) {
-    if (!expr || expr[0] === expr[1]) return "";
-    const box = (e) => [
-      x + e[0] * c.g.paneChar - 4,
-      (e[1] - e[0]) * c.g.paneChar + 8
-    ];
-    const [bx, bw] = box(expr);
-    if (from && from[1] > from[0] && (from[0] !== expr[0] || from[1] !== expr[1])) {
-      const [fx, fw] = box(from);
-      const anims = animateAttr("x", fx, bx, 0.3, begin) + animateAttr("width", fw, bw, 0.3, begin);
-      return animated(rect(fx, y - 33, fw, 44, c.P.highlight, "none", 6), anims);
-    }
-    return rect(bx, y - 33, bw, 44, c.P.highlight, "none", 6);
-  }
-  const settledPane = (c, step, x, y) => exprBackground(c, x, y, step.expr) + paneText(c, x, y, step.pane, 0, step.pane.length, step.expr);
-  function inContext(step, span) {
-    return Boolean(step.expr) && (span[1] <= step.expr[0] || span[0] >= step.expr[1]);
-  }
-  function dim(c, name, markup) {
-    const { focus } = c;
-    const on = focus.now.has(name);
-    const was = focus.before.has(name);
-    const fade2 = (from2, to, begin2) => `<animate attributeName="opacity" from="${from2}" to="${to}" dur="0.35s" begin="${round(begin2)}s" ${EASE} fill="freeze"/>`;
-    const begin = focus.begin.get(name) ?? 0;
-    if (on === was) return on ? markup : `<g opacity="${DIM}">${markup}</g>`;
-    const from = was ? 1 : DIM;
-    return `<g opacity="${from}">${fade2(from, on ? 1 : DIM, begin)}${markup}</g>`;
-  }
-  const typeColour = (c, type) => c.P.types[c.m.typeColours.get(type) ?? 0];
-  function typeLabel(c, cx, top, type, size, color) {
-    const w = typeLabelWidth(type, size);
-    const h = size + 7;
-    const label = (fill) => text(cx, top + size + 1, type, size, fill, "middle");
-    return c.P.typeLabel === "fill" ? rect(cx - w / 2, top, w, h, color, "none", h / 2) + label(c.P.bg) : rect(cx - w / 2, top, w, h, "none", color, h / 2, 1.5) + label(color);
-  }
-  const labelTop = (y, label) => y - 70 - label.row * LABEL.row + (LABEL.pane - label.size) / 2;
-  function paneTypes(c, step, x, y) {
-    const { P } = c;
-    const op = step.op;
-    const clash = (op == null ? void 0 : op.kind) === "clash";
-    const labels = paneLabels(step, c.g.paneChar).map((label) => ({ ...label, cx: x + label.cx }));
-    const opStart = op && "span" in op ? op.span[0] : void 0;
-    const value = labels.find((label) => !label.slot && label.start === opStart);
-    const slot = labels.find((label) => label.slot);
-    let out = "";
-    for (const part of step.types ?? []) {
-      out += `<path d="M ${round(x + part.span[0] * c.g.paneChar)} ${y + 14} H ${round(x + part.span[1] * c.g.paneChar)}" stroke="${typeColour(c, part.type)}" stroke-width="3" stroke-linecap="round"/>`;
-    }
-    for (const label of labels) {
-      const top = labelTop(y, label);
-      const middle = top + (label.size + 7) / 2;
-      let mark = typeLabel(c, label.cx, top, label.type, label.size, typeColour(c, label.type));
-      const current = c.animate && step === c.step && label === value;
-      if (current && (op == null ? void 0 : op.kind) === "convert") {
-        mark = `<g transform="translate(${round(label.cx)} ${round(middle)})"><g>${pulse(arrival(op) + 0.2)}<g transform="translate(${round(-label.cx)} ${round(-middle)})">${mark}</g></g></g>`;
-      }
-      if (current && clash && slot) {
-        mark = `<g><animateMotion path="M 0 0 H ${round(slot.cx - label.cx)}" keyPoints="0;0.75;0" keyTimes="0;0.55;1" calcMode="linear" begin="0.35s" dur="${T.clash - 0.4}s" fill="freeze"/>${mark}</g>`;
-      }
-      out += `<g class="cv-pane-type">${mark}</g>`;
-      if (clash && (label === value || label === slot)) {
-        const w = typeLabelWidth(label.type, label.size);
-        const h = label.size + 7;
-        out += rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, "none", P.error, h / 2 + 4, 2.5);
-      }
-    }
-    if (clash && value && slot) out += text((slot.cx + value.cx) / 2, y - 48, "≠", 26, P.error, "middle");
-    return out;
-  }
-  function code(c, oldLine) {
-    const { m, g, P, step, op } = c;
-    const x = g.code.x;
-    let out = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
-    const boxes = (line) => {
-      const source = m.source[line];
-      const span = m.spans[line] || [0, source.replace(/;\s*$/, "").length];
-      const rows = g.codeRows[line];
-      const wrapped2 = rows.length > 1;
-      return rows.flatMap((row) => {
-        const start = Math.max(span[0], row.start);
-        const end = Math.min(span[1], row.end);
-        if (start >= end) return [];
-        return [[
-          x + CODE_GUTTER + (row.indent + start - row.start) * CODE_CHAR - 3,
-          row.y - (wrapped2 ? 24 : 30),
-          (end - start) * CODE_CHAR + 6,
-          wrapped2 ? 31 : 40
-        ]];
-      });
-    };
-    const y = g.lineY(step.line);
-    const spans = boxes(step.line);
-    const stripeColour = (op == null ? void 0 : op.kind) === "clash" ? P.error : (op == null ? void 0 : op.kind) === "write" ? P.write : P.read;
-    const continuationHeight = g.codeRows[step.line].at(-1).y - y;
-    let stripe = rect(x + 8, y - 32, 4, 44 + continuationHeight, stripeColour, "none", 0);
-    let highlight = spans.map(([x2, y2, w, h]) => rect(x2, y2, w, h, P.highlight, "none", 6)).join("");
-    if (oldLine !== null) {
-      const prev = boxes(oldLine);
-      stripe = animated(stripe, animateAttr("y", g.lineY(oldLine) - 32, y - 32));
-      if (prev.length === 1 && spans.length === 1) {
-        const [ox, oy, ow, oh] = prev[0];
-        const [nx, ny, nw, nh] = spans[0];
-        highlight = animated(
-          highlight,
-          animateAttr("x", ox, nx) + animateAttr("y", oy, ny) + animateAttr("width", ow, nw) + animateAttr("height", oh, nh)
-        );
-      }
-    }
-    out += stripe + highlight;
-    m.source.forEach((source, i) => {
-      out += text(x + 22, g.lineY(i), i + 1, 18, P.muted);
-      const definition = /^\s*struct\b/.test(source);
-      for (const row of g.codeRows[i]) {
-        out += colored(
-          c,
-          x + CODE_GUTTER + row.indent * CODE_CHAR,
-          row.y,
-          source.slice(row.start, row.end),
-          CODE_SIZE,
-          definition,
-          /(?:\.|->)\s*$/.test(source.slice(0, row.start))
-        );
-      }
-    });
-    for (const t of g.typeTargets) {
-      if (t.underline) {
-        out += `<path d="M ${round(t.x + 1)} ${round(t.y + t.h - 1)} h ${round(t.w - 2)}" stroke="${P.muted}" stroke-width="1.6" stroke-dasharray="1.5 3.5" stroke-linecap="round" opacity="0.6"/>`;
-      }
-    }
-    return out;
-  }
-  function tether(c, oldLine) {
-    const { g, P, step } = c;
-    const right = g.code.x + g.code.w;
-    const mid = g.pane.y + g.pane.h / 2;
-    const path = (line) => g.stacked ? `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 18)} V ${mid} H ${round(g.pane.x + g.pane.w)}` : `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 28)} V ${mid} H ${round(g.pane.x)}`;
-    const d = path(step.line);
-    return animated(
-      `<path d="${d}" fill="none" stroke="${P.tether}" stroke-width="2"/>`,
-      oldLine !== null ? animateAttr("d", path(oldLine), d) : ""
-    );
-  }
-  function lineTargets(m, S) {
-    return m.source.map(
-      (source, i) => `<rect class="cv-line" data-line="${i}" tabindex="0" role="button" aria-label="${esc(format(S.jump, { line: i + 1, code: source }))}" rx="6" height="48"/>`
-    ).join("");
-  }
-  function placeLineTargets(g, targets) {
-    targets.forEach((target, i) => {
-      target.setAttribute("x", String(g.code.x + 12));
-      target.setAttribute("y", String(g.lineY(i) - 34));
-      target.setAttribute("width", String(round(g.code.w - 24)));
-      target.setAttribute("height", String(48 + g.codeRows[i].at(-1).y - g.lineY(i)));
-    });
-  }
-  function linkMarkup(c, l, { grow = null, fadeOut = null } = {}) {
-    const [x, y] = l.head;
-    const color = l.from.color;
-    const head = `<path d="M -11 -6.5 L 0 0 L -11 6.5 Z" fill="${color}" transform="translate(${round(x)} ${y}) rotate(90)"/>`;
-    const growing = grow !== null ? ` data-grow="${round(grow)}"` : "";
+  function structFrame(c, s, on, arrayGroup) {
+    const { g, P } = c;
+    const f = frameOf(s);
+    const color = on ? arrayGroup ? s.color : s.fieldColor || s.color : null;
     return dim(
       c,
-      l.from.name,
-      `<g>` + (fadeOut !== null ? fade(1, 0, 0.3, fadeOut) : "") + `<path d="${l.d}" fill="none" stroke="${c.P.bg}" stroke-width="9"${growing}/><path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}/>` + (grow !== null ? `<g opacity="0">${fade(0, 1, 0.15, grow + 0.5)}${head}</g>` : head) + "</g>"
+      // A nested struct's frame dims on its own, the outermost with its variable.
+      s.parent ? s.name : s.top,
+      rect(f.x, f.y, f.w, f.h, "none", color || P.deadStroke, 6, FRAME.stroke) + (s.parent ? text(
+        s.x + s.w / 2,
+        f.y + f.h + 24,
+        s.label,
+        Math.min(g.fieldSize, 22),
+        color || P.grey,
+        "middle"
+      ) : text(s.x + s.w / 2, f.y + f.h + 32, s.name, g.nameSize, color || P.grey, "middle"))
     );
-  }
-  function arrows(c) {
-    const { g, step, prev, op } = c;
-    const now = links(g, step);
-    const writesPointer = op && op.kind === "write" && g.cellsOf(op.name).some((l) => l.kind === "ptr");
-    if (writesPointer && prev) {
-      const at = arrival(op);
-      const changed = new Set(g.cellsOf(op.name).map((l) => l.name));
-      let out2 = "";
-      for (const l of links(g, prev)) {
-        out2 += linkMarkup(c, l, changed.has(l.from.name) ? { fadeOut: at } : {});
-      }
-      for (const l of now) {
-        if (changed.has(l.from.name)) out2 += linkMarkup(c, l, { grow: at + 0.1 });
-      }
-      return out2;
-    }
-    let out = now.map((l) => linkMarkup(c, l)).join("");
-    if (op && op.kind === "deref") {
-      const l = now.find((link) => link.from.name === op.via);
-      if (l) {
-        out += dim(
-          c,
-          l.from.name,
-          `<path d="${l.d}" fill="none" stroke="${l.from.color}" stroke-width="7" stroke-linecap="round" data-follow="${T.prepare}"/>`
-        );
-      }
-    }
-    return out;
   }
   function outline(c, box, color) {
     if (c.g.isStruct(box)) {
@@ -1932,22 +1908,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     for (const s of g.groups) {
       const on = g.cellsOf(s.name).some(live);
-      const f = frameOf(s);
       const arrayGroup = arrays.has(s.name) || s.label.startsWith("[");
-      const color = on ? arrayGroup ? s.color : s.fieldColor || s.color : null;
-      out += dim(
-        c,
-        // A nested struct's frame dims on its own, the outermost with its variable.
-        s.parent ? s.name : s.top,
-        rect(f.x, f.y, f.w, f.h, "none", color || P.deadStroke, 6, FRAME.stroke) + (s.parent ? text(
-          s.x + s.w / 2,
-          f.y + f.h + 24,
-          s.label,
-          Math.min(g.fieldSize, 22),
-          color || P.grey,
-          "middle"
-        ) : text(s.x + s.w / 2, f.y + f.h + 32, s.name, g.nameSize, color || P.grey, "middle"))
-      );
+      out += structFrame(c, s, on, arrayGroup);
     }
     if (op && op.kind === "addr") {
       const cell = g.cellsOf(op.name)[0];
@@ -2053,75 +2015,90 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const moved = s >= op.span[1] && dx !== 0 ? glide(box, dx, at + 0.1, 0.3) : box;
     return `<g opacity="${opens ? 0 : 1}">${opens ? fade(0, 1, 0.25) : ""}${lasts ? "" : fade(1, 0, 0.3, at + 0.3)}${moved}</g>`;
   }
-  function valueBox(c, value, color, path, begin, travel, end) {
-    const half = Math.max(28, String(value).length * c.g.paneChar / 2 + 12);
-    return `<g opacity="0">${fade(0, 0.55, 0.25, begin)}${fade(0.55, 0, 0.2, end - 0.2)}<path d="${path}" fill="none" stroke="${color}" stroke-width="3"/></g><g opacity="0">${fade(0, 1, 0.12, begin)}${hide(end)}` + rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) + text(0, 11, value, c.g.paneSize, c.P.fg, "middle") + `<animateMotion begin="${round(begin)}s" dur="${travel}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+  function colored(c, x, y, value, size = c.g.paneSize, mute = true, member = false) {
+    let out = "";
+    let cx = x;
+    let isMember = member;
+    for (const token of value.split(/(\b[A-Za-z_]\w*\b)/)) {
+      if (!token) continue;
+      const owner = !isMember ? c.g.owner(token) : void 0;
+      const field = !owner ? c.g.field(token) : void 0;
+      const color = owner ? owner.color : field ? field.fieldColor ?? c.P.fg : mute && KEYWORDS.has(token) ? c.P.context : c.P.fg;
+      out += text(cx, y, token, size, color);
+      isMember = /(\.|->)$/.test(token);
+      cx += token.length * size * CHAR;
+    }
+    return out;
   }
-  function transfers(c) {
-    const { g, P, op } = c;
-    if (!op) return "";
-    const at = arrival(op);
-    const begin = departure(op);
-    const ty = g.ty - 11;
-    const below = g.below;
-    const spanCentre = (span) => g.tx + (span[0] + span[1]) / 2 * c.g.paneChar;
-    const p = (...values) => values.map(round).join(" ");
-    if (op.kind === "read") {
-      const [sx, sy] = valueCentre(g.box(op.name));
-      const dx = spanCentre(op.span);
-      return valueBox(
-        c,
-        op.value,
-        P.read,
-        `M ${p(sx, sy)} C ${p(sx, below)}, ${p(dx, below)}, ${p(dx, ty)}`,
-        begin,
-        T.travel,
-        at
-      );
+  function paneText(c, x, y, paneStr, a, b, expr) {
+    const member = /(\.|->)$/.test(paneStr.slice(0, a));
+    if (!expr) return colored(c, x, y, paneStr.slice(a, b), c.g.paneSize, true, member);
+    const cuts = [a, Math.min(b, Math.max(a, expr[0])), Math.min(b, Math.max(a, expr[1])), b];
+    let out = "";
+    for (let i = 0; i < 3; i++) {
+      const [from, to] = [cuts[i], cuts[i + 1]];
+      if (from >= to) continue;
+      const px = x + (from - a) * c.g.paneChar;
+      const part = paneStr.slice(from, to);
+      out += i === 1 ? colored(c, px, y, part, c.g.paneSize, true, /(\.|->)$/.test(paneStr.slice(0, from))) : text(px, y, part, c.g.paneSize, c.P.context);
     }
-    if (op.kind === "addr") {
-      const cell = g.cellsOf(op.name)[0];
-      const [sx, sy] = labelCentre(cell);
-      const dx = spanCentre(op.span);
-      const side = cell.x - 20;
-      return valueBox(
-        c,
-        op.value,
-        P.read,
-        `M ${p(sx, sy)} C ${p(side, sy)}, ${p(side, cell.y + CELL)}, ${p(side, below)} C ${p(side, ty)}, ${p(dx, ty - 60)}, ${p(dx, ty)}`,
-        begin,
-        T.travel,
-        at
-      );
+    return out;
+  }
+  function exprBackground(c, x, y, expr, from = null, begin = 0) {
+    if (!expr || expr[0] === expr[1]) return "";
+    const box = (e) => [
+      x + e[0] * c.g.paneChar - 4,
+      (e[1] - e[0]) * c.g.paneChar + 8
+    ];
+    const [bx, bw] = box(expr);
+    if (from && from[1] > from[0] && (from[0] !== expr[0] || from[1] !== expr[1])) {
+      const [fx, fw] = box(from);
+      const anims = animateAttr("x", fx, bx, 0.3, begin) + animateAttr("width", fw, bw, 0.3, begin);
+      return animated(rect(fx, y - 33, fw, 44, c.P.highlight, "none", 6), anims);
     }
-    if (op.kind === "write") {
-      const sx = spanCentre(op.span);
-      const [ex, ey] = valueCentre(g.box(op.name));
-      return valueBox(
-        c,
-        op.value,
-        P.write,
-        `M ${p(sx, ty)} C ${p(sx, below)}, ${p(ex, below)}, ${p(ex, ey)}`,
-        begin,
-        T.travel,
-        at
-      );
+    return rect(bx, y - 33, bw, 44, c.P.highlight, "none", 6);
+  }
+  const settledPane = (c, step, x, y) => exprBackground(c, x, y, step.expr) + paneText(c, x, y, step.pane, 0, step.pane.length, step.expr);
+  const labelTop = (y, label) => y - 70 - label.row * LABEL.row + (LABEL.pane - label.size) / 2;
+  function paneTypes(c, step, x, y) {
+    const { P } = c;
+    const op = step.op;
+    const clash = (op == null ? void 0 : op.kind) === "clash";
+    const labels = paneLabels(step, c.g.paneChar).map((label) => ({ ...label, cx: x + label.cx }));
+    const opStart = op && "span" in op ? op.span[0] : void 0;
+    const value = labels.find((label) => !label.slot && label.start === opStart);
+    const slot = labels.find((label) => label.slot);
+    let out = "";
+    for (const part of step.types ?? []) {
+      out += `<path d="M ${round(x + part.span[0] * c.g.paneChar)} ${y + 14} H ${round(x + part.span[1] * c.g.paneChar)}" stroke="${typeColour(c, part.type)}" stroke-width="3" stroke-linecap="round"/>`;
     }
-    if (op.kind === "bind") {
-      const tag = g.tags.find((t) => t.name === op.name);
-      const sx = spanCentre(op.destination);
-      const ey = tag.y - tag.style.size / 2 + 4;
-      return valueBox(
-        c,
-        op.name,
-        tag.color,
-        `M ${p(sx, ty)} C ${p(sx, ty - 70)}, ${p(tag.cx, ey + 70)}, ${p(tag.cx, ey)}`,
-        begin,
-        T.travel,
-        at
-      );
+    for (const label of labels) {
+      const top = labelTop(y, label);
+      const middle = top + (label.size + 7) / 2;
+      let mark = typeLabel(c, label.cx, top, label.type, label.size, typeColour(c, label.type));
+      const current = c.animate && step === c.step && label === value;
+      if (current && (op == null ? void 0 : op.kind) === "convert") {
+        mark = `<g transform="translate(${round(label.cx)} ${round(middle)})"><g>${pulse(arrival(op) + 0.2)}<g transform="translate(${round(-label.cx)} ${round(-middle)})">${mark}</g></g></g>`;
+      }
+      if (current && clash && slot) {
+        mark = `<g>` + animateMotion({
+          path: `M 0 0 H ${round(slot.cx - label.cx)}`,
+          keyPoints: [0, 0.75, 0],
+          times: [0, 0.55, 1],
+          calcMode: "linear",
+          begin: 0.35,
+          dur: T.clash - 0.4
+        }) + `${mark}</g>`;
+      }
+      out += `<g class="cv-pane-type">${mark}</g>`;
+      if (clash && (label === value || label === slot)) {
+        const w = typeLabelWidth(label.type, label.size);
+        const h = label.size + 7;
+        out += rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, "none", P.error, h / 2 + 4, 2.5);
+      }
     }
-    return "";
+    if (clash && value && slot) out += text((slot.cx + value.cx) / 2, y - 48, "≠", 26, P.error, "middle");
+    return out;
   }
   function pane(c, copying) {
     const { g, step, prev, op, animate } = c;
@@ -2149,7 +2126,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         out += `<g>${fade(1, 0, 0.3, begin + 0.2)}${settledPane(c, prev, tx, ty)}</g>`;
       }
       const scale = CODE_SIZE / c.g.paneSize;
-      out += `<g><animateMotion dur="${round(total)}s" path="M ${round(sx)} ${sy} L ${tx} ${ty}" keyPoints="0;0;1" keyTimes="0;${(begin / total).toFixed(4)};1" calcMode="spline" keySplines="0 0 1 1;0.4 0 0.2 1" fill="freeze"/><g transform="scale(${scale})"><animateTransform attributeName="transform" type="scale" from="${scale}" to="1" begin="${begin}s" dur="${T.copyTravel}s" ${EASE} fill="freeze"/><g opacity="0">${fade(0, 1, 0.15, begin - 0.15)}${fade(1, 0, 0.12, total)}` + rect(-8, -36, step.pane.length * c.g.paneChar + 16, 48, P.highlight, P.read, 7, 2) + "</g>" + settledPane(c, step, 0, 0) + "</g></g>";
+      out += `<g>` + animateMotion({
+        dur: total,
+        path: `M ${round(sx)} ${sy} L ${tx} ${ty}`,
+        keyPoints: [0, 0, 1],
+        times: [0, Number((begin / total).toFixed(4)), 1],
+        ease: [LINEAR, STANDARD]
+      }) + `<g transform="scale(${scale})">` + animateTransform({
+        type: "scale",
+        from: scale,
+        to: 1,
+        begin,
+        dur: T.copyTravel
+      }) + `<g opacity="0">${fade(0, 1, 0.15, begin - 0.15)}${fade(1, 0, 0.12, total)}` + rect(-8, -36, step.pane.length * c.g.paneChar + 16, 48, P.highlight, P.read, 7, 2) + "</g>" + settledPane(c, step, 0, 0) + "</g></g>";
       return out;
     }
     if ((op == null ? void 0 : op.kind) === "read" && op.compound && prev) {
@@ -2240,59 +2229,91 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return out + paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr);
   }
-  function output(c) {
-    const { g, P, S, step, prev, op } = c;
-    if (!step.stdout) return "";
-    const [ox, oy] = g.out;
-    const label = S.output;
-    const vx = ox + (label.length + 1) * 26 * CHAR;
-    const printing = op && op.kind === "print";
-    const shown = printing && prev ? prev.stdout : step.stdout;
-    let out = (printing && (!prev || !prev.stdout) ? `<g opacity="0">${fade(0, 1, 0.25)}` : "<g>") + text(ox, oy, label, 26, P.muted) + "</g>";
-    shown.split("\n").forEach((line, i) => {
-      out += text(vx, oy + i * 36, line, c.g.paneSize, P.fg);
+  function code(c, oldLine) {
+    const { m, g, P, step, op } = c;
+    const x = g.code.x;
+    let out = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
+    const boxes = (line) => {
+      const source = m.source[line];
+      const span = m.spans[line] || [0, source.replace(/;\s*$/, "").length];
+      const rows = g.codeRows[line];
+      const wrapped2 = rows.length > 1;
+      return rows.flatMap((row) => {
+        const start = Math.max(span[0], row.start);
+        const end = Math.min(span[1], row.end);
+        if (start >= end) return [];
+        return [[
+          x + CODE_GUTTER + (row.indent + start - row.start) * CODE_CHAR - 3,
+          row.y - (wrapped2 ? 24 : 30),
+          (end - start) * CODE_CHAR + 6,
+          wrapped2 ? 31 : 40
+        ]];
+      });
+    };
+    const y = g.lineY(step.line);
+    const spans = boxes(step.line);
+    const stripeColour = (op == null ? void 0 : op.kind) === "clash" ? P.error : (op == null ? void 0 : op.kind) === "write" ? P.write : P.read;
+    const continuationHeight = g.codeRows[step.line].at(-1).y - y;
+    let stripe = rect(x + 8, y - 32, 4, 44 + continuationHeight, stripeColour, "none", 0);
+    let highlight = spans.map(([bx, by, bw, bh]) => rect(bx, by, bw, bh, P.highlight, "none", 6)).join("");
+    if (oldLine !== null) {
+      const prev = boxes(oldLine);
+      stripe = animated(stripe, animateAttr("y", g.lineY(oldLine) - 32, y - 32));
+      if (prev.length === 1 && spans.length === 1) {
+        const [ox, oy, ow, oh] = prev[0];
+        const [nx, ny, nw, nh] = spans[0];
+        highlight = animated(
+          highlight,
+          animateAttr("x", ox, nx) + animateAttr("y", oy, ny) + animateAttr("width", ow, nw) + animateAttr("height", oh, nh)
+        );
+      }
+    }
+    out += stripe + highlight;
+    m.source.forEach((source, i) => {
+      out += text(x + 22, g.lineY(i), i + 1, 18, P.muted);
+      const definition = /^\s*struct\b/.test(source);
+      for (const row of g.codeRows[i]) {
+        out += colored(
+          c,
+          x + CODE_GUTTER + row.indent * CODE_CHAR,
+          row.y,
+          source.slice(row.start, row.end),
+          CODE_SIZE,
+          definition,
+          /(?:\.|->)\s*$/.test(source.slice(0, row.start))
+        );
+      }
     });
-    if (printing && op.kind === "print") {
-      const lines = shown.split("\n");
-      const x = vx + lines[lines.length - 1].length * c.g.paneChar;
-      const y = oy + (lines.length - 1) * 36;
-      const sx = g.tx + (op.span[0] + op.span[1]) / 2 * c.g.paneChar;
-      const w = op.value.length * c.g.paneChar;
-      const p = (...values) => values.map(round).join(" ");
-      out += valueBox(
-        c,
-        op.value.trim() ? op.value : glyphs(op.value),
-        P.muted,
-        `M ${p(sx, g.ty - 11)} C ${p(sx, y - 30)}, ${p(x + w / 2, g.ty + 20)}, ${p(x + w / 2, y - 11)}`,
-        0.2,
-        0.7,
-        0.9
-      );
-      out += `<g opacity="0">${show(0.9)}${text(x, y, op.value, c.g.paneSize, P.fg)}</g>`;
+    for (const t of g.typeTargets) {
+      if (t.underline) {
+        out += `<path d="M ${round(t.x + 1)} ${round(t.y + t.h - 1)} h ${round(t.w - 2)}" stroke="${P.muted}" stroke-width="1.6" stroke-dasharray="1.5 3.5" stroke-linecap="round" opacity="0.6"/>`;
+      }
     }
     return out;
   }
-  function scene(c) {
-    const { step, prev, animate } = c;
-    const lineChanged = animate && prev !== null && prev.line !== step.line;
-    const copying = animate && copies(c.m.steps, c.index);
-    const oldLine = lineChanged && prev ? prev.line : null;
-    return code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory$1(c) + pane(c, copying) + output(c) + transfers(c);
+  function tether(c, oldLine) {
+    const { g, P, step } = c;
+    const right = g.code.x + g.code.w;
+    const mid = g.pane.y + g.pane.h / 2;
+    const path = (line) => g.stacked ? `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 18)} V ${mid} H ${round(g.pane.x + g.pane.w)}` : `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 28)} V ${mid} H ${round(g.pane.x)}`;
+    const d = path(step.line);
+    return animated(
+      `<path d="${d}" fill="none" stroke="${P.tether}" stroke-width="2"/>`,
+      oldLine !== null ? animateAttr("d", path(oldLine), d) : ""
+    );
   }
-  function describe(c) {
-    const { m, S, step } = c;
-    const op = step.op;
-    if (!op) return format(S.copy, { line: step.line + 1, code: m.source[step.line] });
-    if (op.kind === "print" && S.blank[op.value]) return S.blank[op.value];
-    if (op.kind === "clash") {
-      return format(S.clash, {
-        ...op,
-        value: step.pane.slice(...op.span),
-        slot: step.pane.slice(...op.destination)
-      });
-    }
-    if (op.kind === "read" && op.compound) return format(S.compound, { ...op, name: codeName(op.name) });
-    return format(S[op.kind], op);
+  function lineTargets(m, S) {
+    return m.source.map(
+      (source, i) => `<rect class="cv-line" data-line="${i}" tabindex="0" role="button" aria-label="${esc(format(S.jump, { line: i + 1, code: source }))}" rx="6" height="48"/>`
+    ).join("");
+  }
+  function placeLineTargets(g, targets) {
+    targets.forEach((target, i) => {
+      target.setAttribute("x", String(g.code.x + 12));
+      target.setAttribute("y", String(g.lineY(i) - 34));
+      target.setAttribute("width", String(round(g.code.w - 24)));
+      target.setAttribute("height", String(48 + g.codeRows[i].at(-1).y - g.lineY(i)));
+    });
   }
   const hexByte = (byte) => (byte & 255).toString(16).toUpperCase().padStart(2, "0");
   function toBytesMSB(value, size) {
@@ -2804,6 +2825,291 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return out;
   }
+  function flight(opts) {
+    const end = opts.end ?? opts.begin + opts.dur;
+    const hideAt = opts.hideAt ?? end;
+    const ease = opts.ease ?? STANDARD;
+    const memAttr = opts.dataMemEnd ? { "data-mem-end": opts.dataMemEnd } : void 0;
+    let out = "";
+    if (opts.trail) {
+      const t = opts.trail;
+      const peak = t.opacity ?? 0.5;
+      const trailIn = t.fadeIn ?? 0.2;
+      const trailOut = t.fadeOut ?? 0.25;
+      const trailOutAt = t.fadeOutAt ?? end;
+      const trailMemAttr = t.dataMemEnd ?? opts.dataMemEnd;
+      const memTag = trailMemAttr ? ` data-mem-end="${trailMemAttr}"` : "";
+      out += `<g opacity="0">` + animateValue({ attributeName: "opacity", from: 0, to: peak, dur: trailIn, begin: opts.begin }) + animateValue({ attributeName: "opacity", from: peak, to: 0, dur: trailOut, begin: trailOutAt }) + `<path${memTag} d="${opts.path}" fill="none" stroke="${t.color}" stroke-width="${t.width ?? 2.4}"/></g>`;
+    }
+    const appear = opts.fadeIn !== void 0 ? animateValue({ attributeName: "opacity", from: 0, to: 1, dur: opts.fadeIn, begin: opts.begin }) : setAttr("opacity", 1, opts.begin);
+    out += `<g opacity="0">${appear}${setAttr("opacity", 0, hideAt)}` + opts.token + animateMotion({
+      path: opts.path,
+      begin: opts.begin,
+      dur: opts.dur,
+      ease,
+      attrs: memAttr
+    }) + "</g>";
+    return out;
+  }
+  function valueBox(c, value, color, path, begin, travel, end) {
+    const half = Math.max(28, String(value).length * c.g.paneChar / 2 + 12);
+    return flight({
+      path,
+      begin,
+      dur: travel,
+      end,
+      fadeIn: 0.12,
+      hideAt: end,
+      token: rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) + text(0, 11, value, c.g.paneSize, c.P.fg, "middle"),
+      trail: {
+        color,
+        width: 3,
+        opacity: 0.55,
+        fadeIn: 0.25,
+        fadeOut: 0.2,
+        fadeOutAt: end - 0.2
+      }
+    });
+  }
+  function transfers(c) {
+    const { g, P, op } = c;
+    if (!op) return "";
+    const at = arrival(op);
+    const begin = departure(op);
+    const ty = g.ty - 11;
+    const below = g.below;
+    const spanCentre = (span) => g.tx + (span[0] + span[1]) / 2 * c.g.paneChar;
+    const p = (...values) => values.map(round).join(" ");
+    if (op.kind === "read") {
+      const [sx, sy] = valueCentre(g.box(op.name));
+      const dx = spanCentre(op.span);
+      return valueBox(
+        c,
+        op.value,
+        P.read,
+        `M ${p(sx, sy)} C ${p(sx, below)}, ${p(dx, below)}, ${p(dx, ty)}`,
+        begin,
+        T.travel,
+        at
+      );
+    }
+    if (op.kind === "addr") {
+      const cell = g.cellsOf(op.name)[0];
+      const [sx, sy] = labelCentre(cell);
+      const dx = spanCentre(op.span);
+      const side = cell.x - 20;
+      return valueBox(
+        c,
+        op.value,
+        P.read,
+        `M ${p(sx, sy)} C ${p(side, sy)}, ${p(side, cell.y + CELL)}, ${p(side, below)} C ${p(side, ty)}, ${p(dx, ty - 60)}, ${p(dx, ty)}`,
+        begin,
+        T.travel,
+        at
+      );
+    }
+    if (op.kind === "write") {
+      const sx = spanCentre(op.span);
+      const [ex, ey] = valueCentre(g.box(op.name));
+      return valueBox(
+        c,
+        op.value,
+        P.write,
+        `M ${p(sx, ty)} C ${p(sx, below)}, ${p(ex, below)}, ${p(ex, ey)}`,
+        begin,
+        T.travel,
+        at
+      );
+    }
+    if (op.kind === "bind") {
+      const tag = g.tags.find((t) => t.name === op.name);
+      const sx = spanCentre(op.destination);
+      const ey = tag.y - tag.style.size / 2 + 4;
+      return valueBox(
+        c,
+        op.name,
+        tag.color,
+        `M ${p(sx, ty)} C ${p(sx, ty - 70)}, ${p(tag.cx, ey + 70)}, ${p(tag.cx, ey)}`,
+        begin,
+        T.travel,
+        at
+      );
+    }
+    return "";
+  }
+  function linkMarkup(c, l, { grow = null, fadeOut = null } = {}) {
+    const [x, y] = l.head;
+    const color = l.from.color;
+    const head = `<path d="M -11 -6.5 L 0 0 L -11 6.5 Z" fill="${color}" transform="translate(${round(x)} ${y}) rotate(90)"/>`;
+    const growing = grow !== null ? ` data-grow="${round(grow)}"` : "";
+    return dim(
+      c,
+      l.from.name,
+      `<g>` + (fadeOut !== null ? fade(1, 0, 0.3, fadeOut) : "") + `<path d="${l.d}" fill="none" stroke="${c.P.bg}" stroke-width="9"${growing}/><path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}/>` + (grow !== null ? `<g opacity="0">${fade(0, 1, 0.15, grow + 0.5)}${head}</g>` : head) + "</g>"
+    );
+  }
+  function arrows(c) {
+    const { g, step, prev, op } = c;
+    const now = links(g, step);
+    const writesPointer = op && op.kind === "write" && g.cellsOf(op.name).some((l) => l.kind === "ptr");
+    if (writesPointer && prev) {
+      const at = arrival(op);
+      const changed = new Set(g.cellsOf(op.name).map((l) => l.name));
+      let out2 = "";
+      for (const l of links(g, prev)) {
+        out2 += linkMarkup(c, l, changed.has(l.from.name) ? { fadeOut: at } : {});
+      }
+      for (const l of now) {
+        if (changed.has(l.from.name)) out2 += linkMarkup(c, l, { grow: at + 0.1 });
+      }
+      return out2;
+    }
+    let out = now.map((l) => linkMarkup(c, l)).join("");
+    if (op && op.kind === "deref") {
+      const l = now.find((link) => link.from.name === op.via);
+      if (l) {
+        out += dim(
+          c,
+          l.from.name,
+          `<path d="${l.d}" fill="none" stroke="${l.from.color}" stroke-width="7" stroke-linecap="round" data-follow="${T.prepare}"/>`
+        );
+      }
+    }
+    return out;
+  }
+  function routedArrows(c, opts) {
+    const { g, P, step, prev, op, animate } = c;
+    const { posOf, byteW, punNames, activeArcPtrs } = opts;
+    const at = op ? arrival(op) : 0;
+    const assignCrossTracks = (list) => {
+      const cross = list.filter((l) => Math.abs(l.from.y - posOf(l.to.address).y) >= 1).sort((a, b) => a.from.address - b.from.address || a.to.address - b.to.address);
+      const tracks = /* @__PURE__ */ new Map();
+      cross.forEach((l, i) => tracks.set(l, i));
+      return tracks;
+    };
+    const arcGeom = (l, isPun, crossTrack) => {
+      const toPos = posOf(l.to.address);
+      const ex = isPun ? toPos.x + byteW * 0.5 : l.head[0];
+      const ey = toPos.y - 26;
+      if (Math.abs(l.from.y - toPos.y) < 1) {
+        const sx2 = l.from.x + l.from.w / 2;
+        const sy2 = l.from.y - 2;
+        const apex = toPos.y - 92 - l.level * 36;
+        return {
+          d: `M ${round(sx2)} ${round(sy2)} C ${round(sx2)} ${round(apex)}, ${round(ex)} ${round(apex)}, ${round(ex)} ${round(ey - 8)}`,
+          hx: ex,
+          hy: ey
+        };
+      }
+      const gx = Math.max(10, g.memX - 24 - crossTrack * 14);
+      const topY = toPos.y - 54 - crossTrack * 18;
+      const hasLeftSibling = l.from.x > g.memX + 1;
+      if (!hasLeftSibling && l.from.y > toPos.y) {
+        const sx2 = l.from.x;
+        const sy2 = l.from.y + l.from.h * 0.5;
+        const r2 = Math.min(18, Math.max(6, sx2 - gx), Math.max(6, (sy2 - topY) / 2));
+        const er2 = Math.min(16, Math.max(6, (ex - gx) / 2));
+        return {
+          d: `M ${round(sx2)} ${round(sy2)} Q ${round(gx)} ${round(sy2)}, ${round(gx)} ${round(sy2 - r2)} L ${round(gx)} ${round(topY + r2)} Q ${round(gx)} ${round(topY)}, ${round(gx + r2)} ${round(topY)} L ${round(ex - er2)} ${round(topY)} Q ${round(ex)} ${round(topY)}, ${round(ex)} ${round(ey - 8)}`,
+          hx: ex,
+          hy: ey
+        };
+      }
+      const sx = l.from.x + l.from.w / 2;
+      const sy = l.from.y - 2;
+      const laneY = l.from.y - 34 - crossTrack * 14;
+      const dir = topY < laneY ? -1 : 1;
+      const r = Math.min(12, Math.abs(topY - laneY) / 2, Math.max(4, (sx - gx) / 2));
+      const er = Math.min(16, Math.max(6, (ex - gx) / 2));
+      return {
+        d: `M ${round(sx)} ${round(sy)} L ${round(sx)} ${round(laneY + 8)} Q ${round(sx)} ${round(laneY)}, ${round(sx - 8)} ${round(laneY)} L ${round(gx + r)} ${round(laneY)} Q ${round(gx)} ${round(laneY)}, ${round(gx)} ${round(laneY + dir * r)} L ${round(gx)} ${round(topY - dir * r)} Q ${round(gx)} ${round(topY)}, ${round(gx + r)} ${round(topY)} L ${round(ex - er)} ${round(topY)} Q ${round(ex)} ${round(topY)}, ${round(ex)} ${round(ey - 8)}`,
+        hx: ex,
+        hy: ey
+      };
+    };
+    const arcFor = (l, isPun, crossTrack, arcOpts = {}) => {
+      const col = l.from.color;
+      const { d, hx, hy } = arcGeom(l, isPun, crossTrack);
+      const grow = arcOpts.grow != null ? ` data-grow="${round(arcOpts.grow)}"` : "";
+      const head = `<path d="M -10 -6 L 0 0 L -10 6 Z" fill="${col}" transform="translate(${round(hx)} ${round(hy)}) rotate(90)"/>`;
+      const body = "<g>" + (arcOpts.fadeOut != null ? fade(1, 0, 0.3, arcOpts.fadeOut) : "") + `<path d="${d}" fill="none" stroke="${P.bg}" stroke-width="9"${grow}/><path d="${d}" fill="none" stroke="${col}" stroke-width="2.6"${grow}/>` + (arcOpts.grow != null ? `<g opacity="0">${fade(0, 1, 0.15, arcOpts.grow + 0.47)}${head}</g>` : head) + "</g>";
+      return arcOpts.keepBright ? body : dim(c, l.from.name, body);
+    };
+    const now = links(g, step);
+    const nowTracks = assignCrossTracks(now);
+    const writesPtr = animate && (op == null ? void 0 : op.kind) === "write" && g.cellsOf(op.name).some((l) => l.kind === "ptr");
+    if (writesPtr && prev) {
+      const prevPuns = opts.prevPunNames ? opts.prevPunNames() : punNames;
+      const changed = new Set(g.cellsOf(op.name).map((l) => l.name));
+      const prevLinks = links(g, prev);
+      const prevTracks = assignCrossTracks(prevLinks);
+      let out2 = "";
+      for (const l of prevLinks) {
+        const isOutgoing = changed.has(l.from.name);
+        const isPun = isOutgoing ? prevPuns.has(l.from.name) : punNames.has(l.from.name);
+        out2 += arcFor(l, isPun, prevTracks.get(l) ?? 0, {
+          ...isOutgoing ? { fadeOut: at } : {},
+          keepBright: activeArcPtrs.has(l.from.name)
+        });
+      }
+      for (const l of now) {
+        if (changed.has(l.from.name)) {
+          out2 += arcFor(l, punNames.has(l.from.name), nowTracks.get(l) ?? 0, {
+            grow: at + 0.08,
+            keepBright: activeArcPtrs.has(l.from.name)
+          });
+        }
+      }
+      return out2;
+    }
+    let out = now.map(
+      (l) => arcFor(l, punNames.has(l.from.name), nowTracks.get(l) ?? 0, {
+        keepBright: activeArcPtrs.has(l.from.name)
+      })
+    ).join("");
+    if (animate && (op == null ? void 0 : op.kind) === "deref") {
+      const l = now.find((link) => link.from.name === op.via);
+      if (l) {
+        const isPun = punNames.has(l.from.name);
+        const { d } = arcGeom(l, isPun, nowTracks.get(l) ?? 0);
+        const pulsePath = `<path d="${d}" fill="none" stroke="${l.from.color}" stroke-width="7" stroke-linecap="round" data-follow="${T.prepare}"/>`;
+        out += isPun ? pulsePath : dim(c, l.from.name, pulsePath);
+      }
+    }
+    return out;
+  }
+  function output(c) {
+    const { g, P, S, step, prev, op } = c;
+    if (!step.stdout) return "";
+    const [ox, oy] = g.out;
+    const label = S.output;
+    const vx = ox + (label.length + 1) * 26 * CHAR;
+    const printing = op && op.kind === "print";
+    const shown = printing && prev ? prev.stdout : step.stdout;
+    let out = (printing && (!prev || !prev.stdout) ? `<g opacity="0">${fade(0, 1, 0.25)}` : "<g>") + text(ox, oy, label, 26, P.muted) + "</g>";
+    shown.split("\n").forEach((line, i) => {
+      out += text(vx, oy + i * 36, line, c.g.paneSize, P.fg);
+    });
+    if (printing && op.kind === "print") {
+      const lines = shown.split("\n");
+      const x = vx + lines[lines.length - 1].length * c.g.paneChar;
+      const y = oy + (lines.length - 1) * 36;
+      const sx = g.tx + (op.span[0] + op.span[1]) / 2 * c.g.paneChar;
+      const w = op.value.length * c.g.paneChar;
+      const p = (...values) => values.map(round).join(" ");
+      out += valueBox(
+        c,
+        op.value.trim() ? op.value : glyphs(op.value),
+        P.muted,
+        `M ${p(sx, g.ty - 11)} C ${p(sx, y - 30)}, ${p(x + w / 2, g.ty + 20)}, ${p(x + w / 2, y - 11)}`,
+        0.2,
+        0.7,
+        0.9
+      );
+      out += `<g opacity="0">${show(0.9)}${text(x, y, op.value, c.g.paneSize, P.fg)}</g>`;
+    }
+    return out;
+  }
   function integerOf(m, spelling) {
     return integerSpelled(spelling ?? "int", m.trace.integers) ?? integerSpelled("int");
   }
@@ -3066,7 +3372,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           return;
         }
         const dropped = `<g opacity="0.48">` + drawByte(wb, bx, yBits, yHex, b, { bits: P.error, hex: P.error }) + `<line x1="${round(bx + 4)}" y1="${round(yBits - BIT_FONT * 0.85)}" x2="${round(bx + wb.byte - 4)}" y2="${round(yHex + 4)}" stroke="${P.error}" stroke-width="2"/></g>`;
-        out += animate ? `<g>${hide(at)}${drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g><g opacity="0">${show(at)}<animateTransform attributeName="transform" type="translate" from="0 -6" to="0 0" begin="${round(at)}s" dur="0.32s" fill="freeze"/>${dropped}</g>` : dropped;
+        out += animate ? `<g>${hide(at)}${drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: fromCol })}</g><g opacity="0">${show(at)}${animateTransform({ type: "translate", from: "0 -6", to: "0 0", begin: at, dur: 0.32, ease: null })}${dropped}</g>` : dropped;
       });
       const cutX = slotX(keep - 1) - wb.byteGap / 2;
       out += reveal(
@@ -3132,7 +3438,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const path = (x, y) => `M ${round(msbX)} ${round(startY)} Q ${round(ctrlX)} ${round(ctrlY)}, ${round(x)} ${round(y)}`;
         arcs += `<path d="${path(ex, ey)}" fill="none" stroke="${ext.stroke}" stroke-width="2.2" stroke-linecap="round" data-grow="${round(begin)}"/>`;
         arcs += `<g opacity="0">${show(land - 0.06)}${arrowheadAt(tipX, tipY, dx, dy, ext.stroke)}</g>`;
-        arcs += `<g opacity="0">${show(begin)}${hide(land + 0.04)}<circle r="10" fill="${ext.fill}" stroke="${ext.stroke}" stroke-width="1.6"/>` + text(0, 5, String(act.signBit), 15, ext.stroke, "middle") + `<animateMotion begin="${round(begin)}s" dur="${TRAVEL}s" path="${path(tipX, tipY)}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+        arcs += flight({
+          path: path(tipX, tipY),
+          begin,
+          dur: TRAVEL,
+          hideAt: land + 0.04,
+          token: `<circle r="10" fill="${ext.fill}" stroke="${ext.stroke}" stroke-width="1.6"/>` + text(0, 5, String(act.signBit), 15, ext.stroke, "middle")
+        });
         out += `<g opacity="0">${show(land)}${scaledAt(tipX, yBits, copy, land)}</g>`;
       }
       if (arcs) out += `<g>${fade(1, 0, 0.32, doneAt + 0.35)}${arcs}</g>`;
@@ -3161,14 +3473,48 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         flush: true
       };
     },
-    minSqueeze: 0.5,
-    stackBelow: 600,
-    maxScale: 0.78,
-    stackedMaxScale: 0.62,
-    minBytePx: 30,
+    sizing: {
+      minSqueeze: 0.5,
+      stackBelow: 600,
+      maxScale: 0.78,
+      stackedMaxScale: 0.62,
+      minBytePx: 30
+    },
     byteOrder: true,
     scene: bitsScene,
     stepSeconds: bitStepSeconds
+  };
+  function scene(c) {
+    const { step, prev, animate } = c;
+    const lineChanged = animate && prev !== null && prev.line !== step.line;
+    const copying = animate && copies(c.m.steps, c.index);
+    const oldLine = lineChanged && prev ? prev.line : null;
+    return code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory$1(c) + pane(c, copying) + output(c) + transfers(c);
+  }
+  function describe(c) {
+    const { m, S, step } = c;
+    const op = step.op;
+    if (!op) return format(S.copy, { line: step.line + 1, code: m.source[step.line] });
+    if (op.kind === "print" && S.blank[op.value]) return S.blank[op.value];
+    if (op.kind === "clash") {
+      return format(S.clash, {
+        ...op,
+        value: step.pane.slice(...op.span),
+        slot: step.pane.slice(...op.destination)
+      });
+    }
+    if (op.kind === "read" && op.compound) return format(S.compound, { ...op, name: codeName(op.name) });
+    return format(S[op.kind], op);
+  }
+  const DEFAULT_VIEW = {
+    sizing: {
+      stackBelow: STACK_BELOW,
+      maxScale: MAX_SCALE
+    },
+    byteOrder: false,
+    scene,
+    describe,
+    stepSeconds: (m, index) => stepSeconds(m.steps, index)
   };
   function canonicalIntName(spelling, aliases) {
     if (!spelling) return null;
@@ -3954,7 +4300,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       let wrapped2 = inner;
       if (isWritingPtr) {
         const lockBegin = at + 0.52;
-        wrapped2 = `<g opacity="0">${fade(0, 1, 0.14, lockBegin)}<g transform="translate(${round(cx)} ${round(cy)})"><g><animateTransform attributeName="transform" type="scale" values="1.28;0.96;1" keyTimes="0;0.74;1" calcMode="spline" keySplines="0.2 0 0.2 1;0.4 0 0.2 1" begin="${round(lockBegin)}s" dur="0.46s" fill="freeze"/><g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
+        wrapped2 = `<g opacity="0">${fade(0, 1, 0.14, lockBegin)}<g transform="translate(${round(cx)} ${round(cy)})"><g>` + animateTransform({
+          type: "scale",
+          values: [1.28, 0.96, 1],
+          times: [0, 0.74, 1],
+          ease: [[0.2, 0, 0.2, 1], STANDARD],
+          begin: lockBegin,
+          dur: 0.46
+        }) + `<g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
       } else if (isDeref) {
         wrapped2 = scaledAt(cx, cy, inner, at - 0.18);
       }
@@ -3963,108 +4316,22 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return `<g class="cv-pun-reticle" data-ptr="${ptr.ptrName}">${out}</g>`;
   }
   function punningArrows(c, sim, posOf, byteW) {
-    const { g, P, step, prev, op, animate } = c;
+    const { op } = c;
     const punNames = new Set(sim.punPointers.map((p) => p.ptrName));
-    const at = op ? arrival(op) : 0;
-    const assignCrossTracks = (list) => {
-      const cross = list.filter((l) => Math.abs(l.from.y - posOf(l.to.address).y) >= 1).sort((a, b) => a.from.address - b.from.address || a.to.address - b.to.address);
-      const tracks = /* @__PURE__ */ new Map();
-      cross.forEach((l, i) => tracks.set(l, i));
-      return tracks;
-    };
-    const arcGeom = (l, isPun, crossTrack) => {
-      const toPos = posOf(l.to.address);
-      const ex = isPun ? toPos.x + byteW * 0.5 : l.head[0];
-      const ey = toPos.y - 26;
-      if (Math.abs(l.from.y - toPos.y) < 1) {
-        const sx2 = l.from.x + l.from.w / 2;
-        const sy2 = l.from.y - 2;
-        const apex = toPos.y - 92 - l.level * 36;
-        return {
-          d: `M ${round(sx2)} ${round(sy2)} C ${round(sx2)} ${round(apex)}, ${round(ex)} ${round(apex)}, ${round(ex)} ${round(ey - 8)}`,
-          hx: ex,
-          hy: ey
-        };
-      }
-      const gx = Math.max(10, g.memX - 24 - crossTrack * 14);
-      const topY = toPos.y - 54 - crossTrack * 18;
-      const hasLeftSibling = l.from.x > g.memX + 1;
-      if (!hasLeftSibling && l.from.y > toPos.y) {
-        const sx2 = l.from.x;
-        const sy2 = l.from.y + l.from.h * 0.5;
-        const r2 = Math.min(18, Math.max(6, sx2 - gx), Math.max(6, (sy2 - topY) / 2));
-        const er2 = Math.min(16, Math.max(6, (ex - gx) / 2));
-        return {
-          d: `M ${round(sx2)} ${round(sy2)} Q ${round(gx)} ${round(sy2)}, ${round(gx)} ${round(sy2 - r2)} L ${round(gx)} ${round(topY + r2)} Q ${round(gx)} ${round(topY)}, ${round(gx + r2)} ${round(topY)} L ${round(ex - er2)} ${round(topY)} Q ${round(ex)} ${round(topY)}, ${round(ex)} ${round(ey - 8)}`,
-          hx: ex,
-          hy: ey
-        };
-      }
-      const sx = l.from.x + l.from.w / 2;
-      const sy = l.from.y - 2;
-      const laneY = l.from.y - 34 - crossTrack * 14;
-      const dir = topY < laneY ? -1 : 1;
-      const r = Math.min(12, Math.abs(topY - laneY) / 2, Math.max(4, (sx - gx) / 2));
-      const er = Math.min(16, Math.max(6, (ex - gx) / 2));
-      return {
-        d: `M ${round(sx)} ${round(sy)} L ${round(sx)} ${round(laneY + 8)} Q ${round(sx)} ${round(laneY)}, ${round(sx - 8)} ${round(laneY)} L ${round(gx + r)} ${round(laneY)} Q ${round(gx)} ${round(laneY)}, ${round(gx)} ${round(laneY + dir * r)} L ${round(gx)} ${round(topY - dir * r)} Q ${round(gx)} ${round(topY)}, ${round(gx + r)} ${round(topY)} L ${round(ex - er)} ${round(topY)} Q ${round(ex)} ${round(topY)}, ${round(ex)} ${round(ey - 8)}`,
-        hx: ex,
-        hy: ey
-      };
-    };
-    const arcFor = (l, isPun, crossTrack, opts = {}) => {
-      const col = l.from.color;
-      const { d, hx, hy } = arcGeom(l, isPun, crossTrack);
-      const grow = opts.grow != null ? ` data-grow="${round(opts.grow)}"` : "";
-      const head = `<path d="M -10 -6 L 0 0 L -10 6 Z" fill="${col}" transform="translate(${round(hx)} ${round(hy)}) rotate(90)"/>`;
-      const body = "<g>" + (opts.fadeOut != null ? fade(1, 0, 0.3, opts.fadeOut) : "") + `<path d="${d}" fill="none" stroke="${P.bg}" stroke-width="9"${grow}/><path d="${d}" fill="none" stroke="${col}" stroke-width="2.6"${grow}/>` + (opts.grow != null ? `<g opacity="0">${fade(0, 1, 0.15, opts.grow + 0.47)}${head}</g>` : head) + "</g>";
-      return opts.keepBright ? body : dim(c, l.from.name, body);
-    };
     const activeArcPtrs = /* @__PURE__ */ new Set();
     if (sim.activePun) activeArcPtrs.add(sim.activePun.pun.via);
     if (sim.storeAfterPunRead) activeArcPtrs.add(sim.storeAfterPunRead.pun.via);
     if ((op == null ? void 0 : op.kind) === "write" && punNames.has(op.name)) activeArcPtrs.add(op.name);
     if ((op == null ? void 0 : op.kind) === "deref" && punNames.has(op.via)) activeArcPtrs.add(op.via);
-    const now = links(g, step);
-    const nowTracks = assignCrossTracks(now);
-    const writesPtr = animate && (op == null ? void 0 : op.kind) === "write" && g.cellsOf(op.name).some((l) => l.kind === "ptr");
-    if (writesPtr && prev) {
-      const prevPunNames = new Set(
+    return routedArrows(c, {
+      posOf,
+      byteW,
+      punNames,
+      prevPunNames: () => new Set(
         simulatePunningTrace(c.m.trace, Math.max(0, c.index - 1), c.littleEndian).punPointers.map((p) => p.ptrName)
-      );
-      const changed = new Set(g.cellsOf(op.name).map((l) => l.name));
-      const prevLinks = links(g, prev);
-      const prevTracks = assignCrossTracks(prevLinks);
-      let out2 = "";
-      for (const l of prevLinks) {
-        const isOutgoing = changed.has(l.from.name);
-        const isPun = isOutgoing ? prevPunNames.has(l.from.name) : punNames.has(l.from.name);
-        out2 += arcFor(l, isPun, prevTracks.get(l) ?? 0, {
-          ...isOutgoing ? { fadeOut: at } : {},
-          keepBright: activeArcPtrs.has(l.from.name)
-        });
-      }
-      for (const l of now) {
-        if (changed.has(l.from.name)) {
-          out2 += arcFor(l, punNames.has(l.from.name), nowTracks.get(l) ?? 0, {
-            grow: at + 0.08,
-            keepBright: activeArcPtrs.has(l.from.name)
-          });
-        }
-      }
-      return out2;
-    }
-    let out = now.map((l) => arcFor(l, punNames.has(l.from.name), nowTracks.get(l) ?? 0, { keepBright: activeArcPtrs.has(l.from.name) })).join("");
-    if (animate && (op == null ? void 0 : op.kind) === "deref") {
-      const l = now.find((link) => link.from.name === op.via);
-      if (l) {
-        const isPun = punNames.has(l.from.name);
-        const { d } = arcGeom(l, isPun, nowTracks.get(l) ?? 0);
-        const pulsePath = `<path d="${d}" fill="none" stroke="${l.from.color}" stroke-width="7" stroke-linecap="round" data-follow="${T.prepare}"/>`;
-        out += isPun ? pulsePath : dim(c, l.from.name, pulsePath);
-      }
-    }
-    return out;
+      ),
+      activeArcPtrs
+    });
   }
   function punningScene(c) {
     var _a, _b, _c, _d, _e, _f, _g;
@@ -4279,7 +4546,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       belowOverlay += triggersNow ? `<g opacity="0">${fade(0, 1, 0.25, dep)}${cal}</g>` : cal;
     }
     let wb = "";
-    let flight = "";
+    let flight$1 = "";
     const stripSource = isPunWrite || isPunRead ? {
       bytes: sim.activePun.bytes,
       targetAddress: sim.activePun.targetAddress,
@@ -4339,46 +4606,73 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const stroke = isBad ? P.error : baseStroke;
         const fill = isBad ? P.panel : baseFill;
         const tileMarkup = rect(tx, stripY, tileW, tileH, fill, stroke, 5, 2) + text(tx + tileW / 2, stripY + 20, label, 15.5, stroke, "middle");
-        if (animate && stripSource.mode === "read") {
-          const sp = posOf(addr);
-          const sx = sp.x + byteW / 2;
-          const sy = sp.y + byteRowOffset;
-          const ex = tx + tileW / 2;
-          const ey = stripY + tileH / 2;
+        const tileFlight = (sx, sy, ex, ey, begin, dur, end, col, dataMemEnd) => {
           const midY = (sy + ey) / 2;
           const path = `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(midY)}, ${round(ex)} ${round(midY)}, ${round(ex)} ${round(ey)}`;
+          return flight({
+            path,
+            begin,
+            dur,
+            end,
+            fadeIn: 0.1,
+            hideAt: end + 0.05,
+            dataMemEnd,
+            token: rect(-20, -14, 40, 28, P.panel, col, 6, 2) + text(0, 6, label, 15, col, "middle"),
+            trail: { color: col, width: 2.4, opacity: 0.5, fadeIn: 0.2, fadeOut: 0.25, fadeOutAt: end }
+          });
+        };
+        if (animate && stripSource.mode === "read") {
+          const sp = posOf(addr);
           const begin = dep + k * readStagger;
           const end = begin + readDur;
           const flyCol = isOobSlot || bval === "?" ? P.error : P.read;
           wb += `<g opacity="0">${show(end)}${tileMarkup}</g>`;
-          flight += `<g opacity="0">${fade(0, 0.5, 0.2, begin)}${fade(0.5, 0, 0.25, end)}<path data-mem-end="start" d="${path}" fill="none" stroke="${flyCol}" stroke-width="2.4"/></g><g opacity="0">${fade(0, 1, 0.1, begin)}${hide(end + 0.05)}` + rect(-20, -14, 40, 28, P.panel, flyCol, 6, 2) + text(0, 6, label, 15, flyCol, "middle") + `<animateMotion data-mem-end="start" begin="${round(begin)}s" dur="${round(readDur)}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+          flight$1 += tileFlight(
+            sp.x + byteW / 2,
+            sp.y + byteRowOffset,
+            tx + tileW / 2,
+            stripY + tileH / 2,
+            begin,
+            readDur,
+            end,
+            flyCol,
+            "start"
+          );
         } else {
           wb += tileMarkup;
           if (animate && stripSource.mode === "write") {
             const ep = posOf(addr);
-            const sx = tx + tileW / 2;
-            const sy = stripY;
-            const ex = ep.x + byteW / 2;
-            const ey = ep.y + byteRowOffset;
-            const midY = (sy + ey) / 2;
-            const path = `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(midY)}, ${round(ex)} ${round(midY)}, ${round(ex)} ${round(ey)}`;
             const dur = 0.85;
             const end = at + k * 0.08;
             const begin = Math.max(0.2, end - dur);
             const flyCol = isOobSlot ? P.error : P.write;
-            flight += `<g opacity="0">${fade(0, 0.5, 0.2, begin)}${fade(0.5, 0, 0.25, end)}<path data-mem-end="end" d="${path}" fill="none" stroke="${flyCol}" stroke-width="2.4"/></g><g opacity="0">${fade(0, 1, 0.1, begin)}${hide(end + 0.05)}` + rect(-20, -14, 40, 28, P.panel, flyCol, 6, 2) + text(0, 6, label, 15, flyCol, "middle") + `<animateMotion data-mem-end="end" begin="${round(begin)}s" dur="${dur}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+            flight$1 += tileFlight(
+              tx + tileW / 2,
+              stripY,
+              ep.x + byteW / 2,
+              ep.y + byteRowOffset,
+              begin,
+              dur,
+              end,
+              flyCol,
+              "end"
+            );
           } else if (animate && stripSource.mode === "store" && stripSource.destVar) {
             const ep = posOf(stripSource.destVar.address + k);
-            const sx = tx + tileW / 2;
-            const sy = stripY;
-            const ex = ep.x + byteW / 2;
-            const ey = ep.y + byteRowOffset;
-            const midY = (sy + ey) / 2;
-            const path = `M ${round(sx)} ${round(sy)} C ${round(sx)} ${round(midY)}, ${round(ex)} ${round(midY)}, ${round(ex)} ${round(ey)}`;
             const dur = 0.85;
             const end = at + k * 0.08;
             const begin = Math.max(0.2, end - dur);
-            flight += `<g opacity="0">${fade(0, 0.5, 0.2, begin)}${fade(0.5, 0, 0.25, end)}<path data-mem-end="end" d="${path}" fill="none" stroke="${stroke}" stroke-width="2.4"/></g><g opacity="0">${fade(0, 1, 0.1, begin)}${hide(end + 0.05)}` + rect(-20, -14, 40, 28, P.panel, stroke, 6, 2) + text(0, 6, label, 15, stroke, "middle") + `<animateMotion data-mem-end="end" begin="${round(begin)}s" dur="${dur}s" path="${path}" keyPoints="0;1" ${EASE} fill="freeze"/></g>`;
+            flight$1 += tileFlight(
+              tx + tileW / 2,
+              stripY,
+              ep.x + byteW / 2,
+              ep.y + byteRowOffset,
+              begin,
+              dur,
+              end,
+              stroke,
+              "end"
+            );
           }
         }
       }
@@ -4394,7 +4688,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const paneMarkup = colorPoisonHexInSvg(pane(c, animate && copies(c.m.steps, c.index)), P.error);
     const outputMarkup = colorPoisonHexInSvg(output(c), P.error);
     const transferMarkup = !animate || isPunWrite || isPunRead || isPoisonRead || byteTileStore ? "" : colorPoisonHexInSvg(transfers(c), P.error);
-    return defs + code(c, oldLine) + tether(c, oldLine) + arcMarkup + mem + accessFlash + scopeReticles + belowOverlay + paneMarkup + wb + outputMarkup + transferMarkup + flight;
+    return defs + code(c, oldLine) + tether(c, oldLine) + arcMarkup + mem + accessFlash + scopeReticles + belowOverlay + paneMarkup + wb + outputMarkup + transferMarkup + flight$1;
   }
   const PUNNING_VIEW = {
     geometry(m) {
@@ -4412,10 +4706,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         minEndAddress: punningMinEndAddress(m.trace)
       };
     },
-    stackBelow: 600,
-    maxScale: 0.72,
-    stackedMaxScale: 0.62,
-    minBytePx: 26,
+    sizing: {
+      stackBelow: 600,
+      maxScale: 0.72,
+      stackedMaxScale: 0.62,
+      minBytePx: 26
+    },
     byteOrder: true,
     resolveContext(c) {
       const sim = simulatePunningTrace(c.m.trace, c.index, c.littleEndian);
@@ -4423,13 +4719,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     },
     scene: punningScene,
     stepSeconds: punningStepSeconds
-  };
-  const DEFAULT_VIEW = {
-    stackBelow: STACK_BELOW,
-    maxScale: MAX_SCALE,
-    byteOrder: false,
-    scene,
-    stepSeconds: (m, index) => stepSeconds(m.steps, index)
   };
   const viewOf = (m) => m.trace.punning ? PUNNING_VIEW : m.trace.bits ? BITS_VIEW : DEFAULT_VIEW;
   const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
@@ -4529,7 +4818,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.S = strings();
       this.view = viewOf(this.m);
       this.layoutConfig = { ...layoutConfig };
-      this.effectiveMaxScale = this.view.maxScale;
+      this.effectiveMaxScale = this.view.sizing.maxScale;
       this.index = 0;
       this.elapsed = 0;
       this.duration = 0;
@@ -4780,7 +5069,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const cfg = this.resolvedLayoutConfig();
       const { view, m } = this;
       const baseOpts = ((_a = view.geometry) == null ? void 0 : _a.call(view, m, 1)) ?? {};
-      const squeezable = view.geometry && view.minSqueeze !== void 0 && view.minSqueeze < 1 ? { squeezed: { min: view.minSqueeze, options: (squeeze) => view.geometry(m, squeeze) } } : {};
+      const squeezable = view.geometry && view.sizing.minSqueeze !== void 0 && view.sizing.minSqueeze < 1 ? { squeezed: { min: view.sizing.minSqueeze, options: (squeeze) => view.geometry(m, squeeze) } } : {};
       const commonOpts = {
         ...baseOpts,
         ...squeezable,
@@ -4791,8 +5080,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ...cfg.wrapFlushAbove !== void 0 ? { wrapFlushAbove: cfg.wrapFlushAbove } : {}
       };
       const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
-      const sideMaxScale = cfg.maxScale ?? this.view.maxScale;
-      const stackedMaxScale = cfg.maxScale ?? (narrowContainer ? this.view.maxScale : this.view.stackedMaxScale ?? this.view.maxScale);
+      const sideMaxScale = cfg.maxScale ?? this.view.sizing.maxScale;
+      const stackedMaxScale = cfg.maxScale ?? (narrowContainer ? this.view.sizing.maxScale : this.view.sizing.stackedMaxScale ?? this.view.sizing.maxScale);
       const buildSide = (squeeze = true) => {
         const opts = { ...commonOpts, maxScale: sideMaxScale };
         if (!squeeze) delete opts.squeezed;
@@ -4803,21 +5092,21 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const g = geometry(this.m, this.P, true, width, {
           ...commonOpts,
           maxScale: stackedMaxScale,
-          ...commonOpts.minBytePx === void 0 && this.view.minBytePx !== void 0 ? { minBytePx: this.view.minBytePx } : {}
+          ...commonOpts.minBytePx === void 0 && this.view.sizing.minBytePx !== void 0 ? { minBytePx: this.view.sizing.minBytePx } : {}
         });
         return { g, stacked: true, maxScale: stackedMaxScale };
       };
       const mode = cfg.layout ?? "auto";
       if (mode === "stacked") return buildStacked();
       if (mode === "side-by-side") return buildSide();
-      if (width > 0 && width < this.view.stackBelow) return buildStacked();
+      if (width > 0 && width < this.view.sizing.stackBelow) return buildStacked();
       if (!baseOpts.flush || width <= 0) return buildSide();
       const side = buildSide(false);
       const sideScale = Math.min(sideMaxScale, width / side.g.width);
       const sideCodePx = CODE_SIZE * sideScale;
       const sideBytePx = side.g.byteWidth * sideScale;
       const minCodePx = cfg.minCodePx ?? DEFAULT_MIN_CODE_PX;
-      const minBytePx = cfg.minBytePx ?? this.view.minBytePx ?? 26;
+      const minBytePx = cfg.minBytePx ?? this.view.sizing.minBytePx ?? 26;
       if (sideCodePx >= minCodePx && sideBytePx >= minBytePx) {
         return squeezable.squeezed ? buildSide() : side;
       }
@@ -4948,7 +5237,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.continuous = autoplay;
       this.index = index;
       this.elapsed = 0;
-      this.duration = this.instant ? autoplay ? T.instantHold : 0 : this.view.stepSeconds(this.m, index);
+      this.duration = this.instant ? autoplay ? T.instantHold : 0 : this.view.stepSeconds ? this.view.stepSeconds(this.m, index) : stepSeconds(this.m.steps, index);
       this.render(!this.instant);
       if (this.duration > 0 || autoplay) this.resume();
     }

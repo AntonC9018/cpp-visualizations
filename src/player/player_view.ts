@@ -24,10 +24,10 @@ import {
   type TypeTarget,
   geometry,
 } from './geometry.ts';
-import { type PreparedModel, prepare, stepFocus, stepWalkSeconds } from './model.ts';
-import { type SceneContext, describe, lineTargets, placeLineTargets } from './scene.ts';
+import { type PreparedModel, prepare, stepFocus, stepSeconds, stepWalkSeconds } from './model.ts';
+import { lineTargets, placeLineTargets } from './parts/code_panel.ts';
+import { type SceneContext, type TraceView, describe, viewOf } from './views/index.ts';
 import { esc } from './svg.ts';
-import { type TraceView, viewOf } from './views.ts';
 
 const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
 const DEFAULT_MIN_CODE_PX = 12;
@@ -132,7 +132,7 @@ export class Player {
     this.S = strings();
     this.view = viewOf(this.m);
     this.layoutConfig = { ...layoutConfig };
-    this.effectiveMaxScale = this.view.maxScale;
+    this.effectiveMaxScale = this.view.sizing.maxScale;
     this.index = 0;
     this.elapsed = 0;
     this.duration = 0;
@@ -446,8 +446,8 @@ export class Player {
     const { view, m } = this;
     const baseOpts: GeometryOptions = view.geometry?.(m, 1) ?? {};
     const squeezable: GeometryOptions =
-      view.geometry && view.minSqueeze !== undefined && view.minSqueeze < 1
-        ? { squeezed: { min: view.minSqueeze, options: (squeeze: number) => view.geometry!(m, squeeze) } }
+      view.geometry && view.sizing.minSqueeze !== undefined && view.sizing.minSqueeze < 1
+        ? { squeezed: { min: view.sizing.minSqueeze, options: (squeeze: number) => view.geometry!(m, squeeze) } }
         : {};
     const commonOpts: GeometryOptions = {
       ...baseOpts,
@@ -459,10 +459,10 @@ export class Player {
       ...(cfg.wrapFlushAbove !== undefined ? { wrapFlushAbove: cfg.wrapFlushAbove } : {}),
     };
     const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
-    const sideMaxScale = cfg.maxScale ?? this.view.maxScale;
+    const sideMaxScale = cfg.maxScale ?? this.view.sizing.maxScale;
     const stackedMaxScale =
       cfg.maxScale ??
-      (narrowContainer ? this.view.maxScale : (this.view.stackedMaxScale ?? this.view.maxScale));
+      (narrowContainer ? this.view.sizing.maxScale : (this.view.sizing.stackedMaxScale ?? this.view.sizing.maxScale));
 
     const buildSide = (squeeze = true) => {
       const opts = { ...commonOpts, maxScale: sideMaxScale };
@@ -474,8 +474,8 @@ export class Player {
       const g = geometry(this.m, this.P, true, width, {
         ...commonOpts,
         maxScale: stackedMaxScale,
-        ...(commonOpts.minBytePx === undefined && this.view.minBytePx !== undefined
-          ? { minBytePx: this.view.minBytePx }
+        ...(commonOpts.minBytePx === undefined && this.view.sizing.minBytePx !== undefined
+          ? { minBytePx: this.view.sizing.minBytePx }
           : {}),
       });
       return { g, stacked: true, maxScale: stackedMaxScale };
@@ -484,7 +484,7 @@ export class Player {
     const mode = cfg.layout ?? 'auto';
     if (mode === 'stacked') return buildStacked();
     if (mode === 'side-by-side') return buildSide();
-    if (width > 0 && width < this.view.stackBelow) return buildStacked();
+    if (width > 0 && width < this.view.sizing.stackBelow) return buildStacked();
     if (!baseOpts.flush || width <= 0) return buildSide();
 
     // Flush views (bits, punning) on medium/desktop widths: prefer side-by-side when both code
@@ -495,7 +495,7 @@ export class Player {
     const sideCodePx = CODE_SIZE * sideScale;
     const sideBytePx = side.g.byteWidth * sideScale;
     const minCodePx = cfg.minCodePx ?? DEFAULT_MIN_CODE_PX;
-    const minBytePx = cfg.minBytePx ?? this.view.minBytePx ?? 26;
+    const minBytePx = cfg.minBytePx ?? this.view.sizing.minBytePx ?? 26;
     if (sideCodePx >= minCodePx && sideBytePx >= minBytePx) {
       return squeezable.squeezed ? buildSide() : side;
     }
@@ -633,7 +633,7 @@ export class Player {
     this.index = index;
     this.elapsed = 0;
     // Instant, a step shows settled; playing, it holds there a moment before the next.
-    this.duration = this.instant ? (autoplay ? T.instantHold : 0) : this.view.stepSeconds(this.m, index);
+    this.duration = this.instant ? (autoplay ? T.instantHold : 0) : (this.view.stepSeconds ? this.view.stepSeconds(this.m, index) : stepSeconds(this.m.steps, index));
     this.render(!this.instant);
     if (this.duration > 0 || autoplay) this.resume();
   }
