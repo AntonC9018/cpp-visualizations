@@ -1,5 +1,6 @@
-// PROTOTYPE ONLY (issue #92, iteration 3): interactive shell with stacked/horizontal frame toggle,
-// sharp frame decoration switcher (brackets / spine / header), flush/GAP toggle, and clean bookkeeping tooltips.
+// PROTOTYPE ONLY (issue #92, iteration 4): interactive shell with horizontal-wrapping frames,
+// header frame default, 3 param-allocation highlight iterations (flash / slide / beam),
+// and clickable implicit-return zones between void functions' last line and closing brace.
 
 import {
   FIELD_COLOURS,
@@ -16,6 +17,7 @@ import {
 import { esc } from './svg.ts';
 import { type FnScenario, SCENARIOS } from './fn_proto_scenarios.ts';
 import {
+  type AllocHighlightStyle,
   type CellSpacingMode,
   type FrameDecorationStyle,
   type StackLayoutMode,
@@ -28,6 +30,7 @@ interface ProtoOptions {
   spacing: CellSpacingMode;
   stackLayout: StackLayoutMode;
   frameStyle: FrameDecorationStyle;
+  allocStyle: AllocHighlightStyle;
 }
 
 class ProtoPlayer {
@@ -156,6 +159,11 @@ class ProtoPlayer {
     });
 
     this.svg.addEventListener('click', ev => {
+      const impEl = (ev.target as Element | null)?.closest('[data-implicit-frame]') as HTMLElement | null;
+      if (impEl?.dataset.implicitFrame) {
+        this.jumpToImplicitReturn(impEl.dataset.implicitFrame);
+        return;
+      }
       const el = (ev.target as Element | null)?.closest('[data-line]') as HTMLElement | null;
       if (el?.dataset.line !== undefined) {
         this.jumpToLine(Number(el.dataset.line));
@@ -269,19 +277,36 @@ class ProtoPlayer {
       spacing: this.opts.spacing,
       stackLayout: this.opts.stackLayout,
       frameStyle: this.opts.frameStyle,
+      allocStyle: this.opts.allocStyle,
     });
     this.animated = animate;
     this.tooltips = res.tooltips;
     this.svg.setAttribute('viewBox', `0 0 ${Math.ceil(res.width)} ${Math.ceil(res.height)}`);
     this.svg.style.maxWidth = `min(100%, ${Math.ceil(res.width * 0.72)}px)`;
     this.sceneG.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + res.svg;
-    this.linesG.innerHTML = res.lineYs
+
+    // Regular clickable code lines + clickable implicit-return zones between last line & closing `}`!
+    const lineHitRects = res.lineYs
       .map(
         (ly, i) =>
-          `<rect class="cv-line" data-line="${i}" x="${res.codeX + 10}" y="${ly - 32}" ` +
-          `width="${res.codeW - 20}" height="46" rx="6"/>`
+          `<rect class="cv-line" data-line="${i}" x="${res.codeX + 10}" y="${ly - 28}" ` +
+          `width="${res.codeW - 20}" height="34" rx="6"/>`
       )
       .join('');
+    const implicitHitRects = res.implicitZones
+      .map(
+        z =>
+          `<g class="proto-implicit-zone" data-implicit-frame="${esc(z.frameId)}" tabindex="0" role="button" ` +
+          `aria-label="Jump to implicit return in ${esc(z.frameId)}">` +
+          `<rect class="proto-implicit-hit" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="5" fill="transparent"/>` +
+          `<rect class="proto-implicit-hint" x="${z.indentX - 6}" y="${z.midY - 12}" width="104" height="24" rx="5" ` +
+          `fill="${this.P.highlight}" stroke="${this.P.vars[4]}" stroke-width="1.2" stroke-dasharray="4 3"/>` +
+          `<text class="proto-implicit-hint" x="${z.indentX + 2}" y="${z.midY + 6}" font-size="18" fill="${this.P.vars[4]}" font-style="italic">return;</text>` +
+          `</g>`
+      )
+      .join('');
+    this.linesG.innerHTML = lineHitRects + implicitHitRects;
+
     this.finishPaths();
     this.seek(0);
     this.syncControls();
@@ -294,7 +319,7 @@ class ProtoPlayer {
       const length = path.getTotalLength();
       const grow = path.dataset.grow !== undefined;
       const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-      const dur = grow ? 0.48 : T.follow;
+      const dur = grow ? 0.44 : T.follow;
       path.setAttribute('stroke-dasharray', `${length} ${length}`);
       path.setAttribute('stroke-dashoffset', String(length));
       const add = (attrs: Record<string, string | number>): void => {
@@ -439,34 +464,49 @@ class ProtoPlayer {
   }
 
   jumpToLine(line: number): void {
-    const idx = this.scenario.steps.findIndex((s, i) => i > this.index && s.line === line);
-    const target = idx >= 0 ? idx : this.scenario.steps.findIndex(s => s.line === line);
+    const idx = this.scenario.steps.findIndex((s, i) => i > this.index && s.line === line && !s.implicitReturn);
+    const target = idx >= 0 ? idx : this.scenario.steps.findIndex(s => s.line === line && !s.implicitReturn);
     if (target >= 0) {
       this.stop();
       this.settle(target);
     }
   }
+
+  jumpToImplicitReturn(frameId: string): void {
+    const target = this.scenario.steps.findIndex(s => s.implicitReturn?.frameId === frameId);
+    if (target >= 0) {
+      this.playStep(target, false);
+    }
+  }
 }
 
 // ============================================================================
-// Page bootstrap + live switches (stack layout, sharp frame style, cell spacing, theme)
+// Page bootstrap + live switches
 // ============================================================================
 
 const params = new URLSearchParams(location.search);
 const opts: ProtoOptions = {
   spacing: params.get('spacing') === 'original' ? 'original' : 'flush',
-  stackLayout: params.get('frames') === 'horizontal' ? 'horizontal' : 'stacked',
+  stackLayout: params.get('frames') === 'stacked' ? 'stacked' : 'horizontal',
   frameStyle:
-    params.get('style') === 'spine'
-      ? 'spine'
-      : params.get('style') === 'header'
-        ? 'header'
-        : 'brackets',
+    params.get('style') === 'brackets'
+      ? 'brackets'
+      : params.get('style') === 'spine'
+        ? 'spine'
+        : 'header',
+  allocStyle:
+    params.get('alloc') === 'slide'
+      ? 'slide'
+      : params.get('alloc') === 'beam'
+        ? 'beam'
+        : 'flash',
 };
 
-const FRAME_STYLES: FrameDecorationStyle[] = ['brackets', 'spine', 'header'];
+const FRAME_STYLES: FrameDecorationStyle[] = ['header', 'brackets', 'spine'];
+const ALLOC_STYLES: AllocHighlightStyle[] = ['flash', 'slide', 'beam'];
 
 const sectionsEl = document.getElementById('sections')!;
+const allocBtn = document.getElementById('alloc') as HTMLButtonElement;
 const framesBtn = document.getElementById('frames') as HTMLButtonElement;
 const styleBtn = document.getElementById('style') as HTMLButtonElement;
 const spacingBtn = document.getElementById('spacing') as HTMLButtonElement;
@@ -490,10 +530,12 @@ for (const sc of SCENARIOS) {
 }
 
 function syncBar(): void {
+  allocBtn.textContent = `alloc: ${opts.allocStyle}`;
   framesBtn.textContent = `frames: ${opts.stackLayout}`;
   styleBtn.textContent = `frame: ${opts.frameStyle}`;
   spacingBtn.textContent = opts.spacing === 'flush' ? 'cells: flush' : 'cells: GAP';
   const url = new URL(location.href);
+  url.searchParams.set('alloc', opts.allocStyle);
   url.searchParams.set('frames', opts.stackLayout);
   url.searchParams.set('style', opts.frameStyle);
   url.searchParams.set('spacing', opts.spacing);
@@ -506,8 +548,20 @@ function applyAll(): void {
   for (const p of players) p.updateOptions(opts);
 }
 
+allocBtn.addEventListener('click', () => {
+  const next = (ALLOC_STYLES.indexOf(opts.allocStyle) + 1) % ALLOC_STYLES.length;
+  opts.allocStyle = ALLOC_STYLES[next];
+  applyAll();
+  // Replay any player currently sitting on an `alloc_params` step so the new highlight is immediately visible!
+  for (const p of players) {
+    if (p.scenario.steps[p.index].op?.kind === 'alloc_params') {
+      p.playStep(p.index, false);
+    }
+  }
+});
+
 framesBtn.addEventListener('click', () => {
-  opts.stackLayout = opts.stackLayout === 'stacked' ? 'horizontal' : 'stacked';
+  opts.stackLayout = opts.stackLayout === 'horizontal' ? 'stacked' : 'horizontal';
   applyAll();
 });
 

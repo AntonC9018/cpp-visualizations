@@ -1,10 +1,8 @@
-// PROTOTYPE ONLY (issue #92, iteration 3): refined unified scenarios.
-// - Uncalled frames do not appear in memory ahead of time.
-// - Two-phase frame allocation: params frame first (args fly in one by one), then enter allocates
-//   all locals at once (enlarging the stack frame).
-// - Struct init and pass-by-value are single atomic steps.
-// - References (int&) use real 8-byte dashed cells with addresses (Variant B style).
-// - Scenario 7 cleanly shows leftover stack reuse (42 -> 43, UB) vs untouched garbage (? -> ?, UB).
+// PROTOTYPE ONLY (issue #92, iteration 4): refined unified scenarios.
+// - Combined return + teardown into a single atomic step/animation.
+// - Implicit `return;` step popped into view between last statement and `}` for void functions
+//   (clickable in the code panel between last line and closing brace).
+// - Fixed Scenario 5 missing `copy` step before `return d` + span consistency audit.
 
 export type VarKind = 'val' | 'ptr' | 'ref';
 export type SlotState = 'unused' | 'live' | 'uninit' | 'dead';
@@ -25,11 +23,9 @@ export interface StructDef {
 
 export interface SlotDef {
   id: string;
-  /** Physical stack address key (shared when sequential calls reuse the same stack address). */
   physId: string;
   frameId: string;
   name: string;
-  /** Display label under the cell (field name for struct fields, var name otherwise). */
   label: string;
   type: string;
   kind: VarKind;
@@ -48,18 +44,24 @@ export interface BookkeepingEntry {
 
 export interface BookkeepingSliver {
   id: string;
-  /** Placed immediately before this stack depth (1 = between depth 0 and depth 1, etc.). */
   beforeDepth: number;
   startAddress: number;
   size: number;
   entries: BookkeepingEntry[];
 }
 
+export interface VoidReturnZone {
+  frameId: string;
+  /** Last body statement line index (0-based). */
+  afterLine: number;
+  /** Closing `}` line index (0-based). */
+  closeBraceLine: number;
+}
+
 export interface SlotSnapshot {
   state: SlotState;
   value: string | null;
   targetId?: string;
-  /** For `uninit` cells holding stale bytes from a previous call. */
   reused?: boolean;
 }
 
@@ -67,10 +69,8 @@ export interface FrameSnapshot {
   id: string;
   depth: number;
   fnName: string;
-  /** Line index of the function's header (`int add(int a, int b) {`) for jump visualization. */
   headerLine: number;
   status: FrameStatus;
-  /** `params` while receiving arguments; `full` once locals are allocated on entry. */
   phase: FramePhase;
   pausedLine?: number;
   pausedPane?: string;
@@ -78,7 +78,6 @@ export interface FrameSnapshot {
 }
 
 export interface ArgFlight {
-  /** Destination slot id (or struct id for aggregate struct copy). */
   destId: string;
   value: string;
   fromSpan: [number, number];
@@ -108,7 +107,9 @@ export type FnStepOp =
   | { kind: 'alias'; refSlotId: string; targetSlotId: string; span: [number, number]; replacement: string }
   | { kind: 'deref'; ptrSlotId: string; targetSlotId: string; span: [number, number]; replacement: string }
   | { kind: 'return_eval'; frameId: string; value: string; span: [number, number]; readSlotId?: string }
+  | { kind: 'implicit_return'; frameId: string; afterLine: number; closeBraceLine: number }
   | {
+      /** Combined return substitution + callee variable teardown in a single animation! */
       kind: 'return_sub';
       frameId: string;
       callerFrameId: string;
@@ -120,13 +121,12 @@ export type FnStepOp =
 export interface FnStep {
   line: number;
   activeFrameId: string;
-  /** Only frames that have been entered/allocated (or just torn down with lingering values). */
   frames: FrameSnapshot[];
   slots: Record<string, SlotSnapshot>;
   pane: string;
   expr?: [number, number];
-  /** Optional raw lingering memory cells after a frame has completely vanished (for reuse demo). */
-  lingering?: Array<{ physId: string; depth: number; address: number; size: number; value: string }>;
+  /** Popped-in implicit `return;` line currently active (for void functions). */
+  implicitReturn?: { frameId: string; afterLine: number; closeBraceLine: number };
   op: FnStepOp | null;
   caption: string;
 }
@@ -142,6 +142,7 @@ export interface FnScenario {
   note: string;
   source: string[];
   lineScopes: LineScope[];
+  voidReturnZones: VoidReturnZone[];
   slivers: BookkeepingSliver[];
   structs: Record<string, StructDef>;
   slotDefs: Record<string, SlotDef>;
@@ -192,7 +193,7 @@ function stdSliver(
 }
 
 // ============================================================================
-// Scenario 1: Value parameters, locals enlarge frame, return value, teardown
+// Scenario 1: Value parameters, locals enlarge frame, combined return + teardown
 // ============================================================================
 function buildScenarioAdd(): FnScenario {
   const source = [
@@ -231,10 +232,6 @@ function buildScenarioAdd(): FnScenario {
     { id: 'main', depth: 0, fnName: 'main', headerLine: 4, status: 'paused', phase: 'full', pausedLine: 7, pausedPane: callPane, callSpan },
     { id: 'add', depth: 1, fnName: 'add', headerLine: 0, status: 'active', phase: 'full' },
   ];
-  const addReturning: FrameSnapshot[] = [
-    { id: 'main', depth: 0, fnName: 'main', headerLine: 4, status: 'active', phase: 'full' },
-    { id: 'add', depth: 1, fnName: 'add', headerLine: 0, status: 'active', phase: 'full' },
-  ];
   const addDead: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 4, status: 'active', phase: 'full' },
     { id: 'add', depth: 1, fnName: 'add', headerLine: 0, status: 'dead', phase: 'full' },
@@ -261,7 +258,7 @@ function buildScenarioAdd(): FnScenario {
       pane: 'int x = 1',
       expr: spanOf('int x = 1', '1'),
       op: { kind: 'write', slotId: 'main.x', value: '1', span: spanOf('int x = 1', '1'), destSpan: spanOf('int x = 1', 'x') },
-      caption: 'Only main’s frame exists at startup (all its locals x, y, s are allocated together, dimmed until written).',
+      caption: 'Only main’s frame exists at startup (all locals x, y, s allocated together, dimmed until written).',
     },
     {
       line: 6,
@@ -311,7 +308,7 @@ function buildScenarioAdd(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'add', callerFrameId: 'main' },
-      caption: 'Step 1 of call: allocate add’s frame for parameters a and b (addresses bumped +16 B for call bookkeeping).',
+      caption: 'Allocate add’s frame for parameters a and b (switch `alloc:` style in bottom bar to compare highlights).',
     },
     {
       line: 7,
@@ -341,7 +338,7 @@ function buildScenarioAdd(): FnScenario {
       pane: 'int sum = a + b',
       expr: spanOf('int sum = a + b', 'a + b'),
       op: { kind: 'enter', frameId: 'add', callerFrameId: 'main', callSpan, enlarges: true },
-      caption: 'Step 2 of call: jump to add — locals (sum) allocate all at once, enlarging add’s frame; main’s pane shrinks with striped borders.',
+      caption: 'Jump to add: local sum allocates, enlarging add’s frame; main’s pane shrinks with striped borders.',
     },
     {
       line: 1,
@@ -406,22 +403,12 @@ function buildScenarioAdd(): FnScenario {
     {
       line: 7,
       activeFrameId: 'main',
-      frames: addReturning,
-      slots: s10,
-      pane: 'int s = 7',
-      expr: spanOf('int s = 7', '7'),
-      op: { kind: 'return_sub', frameId: 'add', callerFrameId: 'main', value: '7', callSpan },
-      caption: 'Return value 7 replaces add(1, 6) as main’s pane expands back to full size.',
-    },
-    {
-      line: 7,
-      activeFrameId: 'main',
       frames: addDead,
       slots: s13,
       pane: 'int s = 7',
       expr: spanOf('int s = 7', '7'),
-      op: { kind: 'teardown', frameId: 'add', callerFrameId: 'main' },
-      caption: 'add ends: names disappear while 1, 6, 7 linger faintly in memory.',
+      op: { kind: 'return_sub', frameId: 'add', callerFrameId: 'main', value: '7', callSpan },
+      caption: 'Return 7 replaces add(1, 6) and tears down add’s variables together in one animation.',
     },
     {
       line: 7,
@@ -438,9 +425,10 @@ function buildScenarioAdd(): FnScenario {
   return {
     id: 'add',
     title: '1. Value parameters & return value',
-    note: 'Two-phase allocation (params frame first, then locals enlarge the frame on jump), animated call jump to `add`, tidy stacked frames, and clean bookkeeping hover.',
+    note: 'Header-style sharp horizontal frames, highlighted param allocation (3 switchable iterations), and combined return + teardown.',
     source,
     lineScopes,
+    voidReturnZones: [],
     slivers: [stdSliver('slv-add', 1, 76, 'main', 8)],
     structs: {},
     slotDefs,
@@ -450,7 +438,7 @@ function buildScenarioAdd(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 2: Void function & shadowed parameter name (pass by value)
+// Scenario 2: Void function & shadowed name + implicit `return;`
 // ============================================================================
 function buildScenarioBump(): FnScenario {
   const source = [
@@ -584,22 +572,34 @@ function buildScenarioBump(): FnScenario {
       caption: 'Write 6 into bump’s a; main’s a stays 5.',
     },
     {
+      line: 2,
+      activeFrameId: 'bump',
+      frames: inBump,
+      slots: s7,
+      pane: 'return;  /* implicit */',
+      expr: [0, 7],
+      implicitReturn: { frameId: 'bump', afterLine: 1, closeBraceLine: 2 },
+      op: { kind: 'implicit_return', frameId: 'bump', afterLine: 1, closeBraceLine: 2 },
+      caption: 'End of void function: implicit `return;` pops into view (also clickable between line 2 and `}`).',
+    },
+    {
       line: 5,
       activeFrameId: 'main',
       frames: bumpDead,
       slots: s8,
       pane: callPane,
       op: { kind: 'teardown', frameId: 'bump', callerFrameId: 'main' },
-      caption: 'bump returns void: 6 lingers in dead memory while main’s a is still 5.',
+      caption: 'Return to main and tear down bump’s variables together (6 lingers faintly; main’s a stays 5).',
     },
   ];
 
   return {
     id: 'bump',
-    title: '2. Void function & shadowed name (pass by value)',
-    note: 'Same variable name `a` in two stacked frames at distinct addresses (64 vs 84).',
+    title: '2. Void function & shadowed name (implicit return)',
+    note: 'Reaching `}` in a `void` function pops an implicit `return;` into view — click between line 2 and `}` anytime to jump straight to it.',
     source,
     lineScopes,
+    voidReturnZones: [{ frameId: 'bump', afterLine: 1, closeBraceLine: 2 }],
     slivers: [stdSliver('slv-bump', 1, 68, 'main', 6)],
     structs: {},
     slotDefs,
@@ -609,7 +609,7 @@ function buildScenarioBump(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 3: Reference parameter (int&) — real 8-byte dashed cell with address!
+// Scenario 3: Reference parameter (int&) — real 8-byte dashed cell with address
 // ============================================================================
 function buildScenarioRef(): FnScenario {
   const source = [
@@ -713,13 +713,7 @@ function buildScenarioRef(): FnScenario {
       slots: s2,
       pane: 'apples = 0',
       expr: spanOf('apples = 0', '0'),
-      op: {
-        kind: 'alias',
-        refSlotId: 'reset.amount',
-        targetSlotId: 'main.apples',
-        span: spanOf('amount = 0', 'amount'),
-        replacement: 'apples',
-      },
+      op: { kind: 'alias', refSlotId: 'reset.amount', targetSlotId: 'main.apples', span: spanOf('amount = 0', 'amount'), replacement: 'apples' },
       caption: 'Follow reference amount (address 64) → main’s apples.',
     },
     {
@@ -729,15 +723,19 @@ function buildScenarioRef(): FnScenario {
       slots: s5,
       pane: 'apples = 0',
       expr: spanOf('apples = 0', '0'),
-      op: {
-        kind: 'write',
-        slotId: 'main.apples',
-        value: '0',
-        span: spanOf('apples = 0', '0'),
-        destSpan: spanOf('apples = 0', 'apples'),
-        viaRefId: 'reset.amount',
-      },
+      op: { kind: 'write', slotId: 'main.apples', value: '0', span: spanOf('apples = 0', '0'), destSpan: spanOf('apples = 0', 'apples'), viaRefId: 'reset.amount' },
       caption: 'Write 0 directly into main’s apples (address 64).',
+    },
+    {
+      line: 2,
+      activeFrameId: 'reset',
+      frames: inReset,
+      slots: s5,
+      pane: 'return;  /* implicit */',
+      expr: [0, 7],
+      implicitReturn: { frameId: 'reset', afterLine: 1, closeBraceLine: 2 },
+      op: { kind: 'implicit_return', frameId: 'reset', afterLine: 1, closeBraceLine: 2 },
+      caption: 'Implicit `return;` at the end of void function reset.',
     },
     {
       line: 5,
@@ -746,16 +744,17 @@ function buildScenarioRef(): FnScenario {
       slots: s6,
       pane: callPane,
       op: { kind: 'teardown', frameId: 'reset', callerFrameId: 'main' },
-      caption: 'reset ends: amount disappears (64 lingers faintly) and main’s apples holds 0.',
+      caption: 'Return to main and tear down reset together; main’s apples keeps 0.',
     },
   ];
 
   return {
     id: 'ref',
     title: '3. Reference parameter (int&)',
-    note: 'Real 8-byte dashed cell holding target address `64` + dashed tangent-aligned arrow (no extra "alias"/"ref" text).',
+    note: 'Real 8-byte dashed cell holding target address `64` + dashed tangent-aligned arrow.',
     source,
     lineScopes,
+    voidReturnZones: [{ frameId: 'reset', afterLine: 1, closeBraceLine: 2 }],
     slivers: [stdSliver('slv-ref', 1, 68, 'main', 6)],
     structs: {},
     slotDefs,
@@ -889,13 +888,24 @@ function buildScenarioPtr(): FnScenario {
       caption: 'Write 1 into main’s a.',
     },
     {
+      line: 2,
+      activeFrameId: 'setOne',
+      frames: inSet,
+      slots: s6,
+      pane: 'return;  /* implicit */',
+      expr: [0, 7],
+      implicitReturn: { frameId: 'setOne', afterLine: 1, closeBraceLine: 2 },
+      op: { kind: 'implicit_return', frameId: 'setOne', afterLine: 1, closeBraceLine: 2 },
+      caption: 'Implicit `return;` at the end of void function setOne.',
+    },
+    {
       line: 5,
       activeFrameId: 'main',
       frames: setDead,
       slots: s7,
       pane: callPane,
       op: { kind: 'teardown', frameId: 'setOne', callerFrameId: 'main' },
-      caption: 'setOne ends: pointer cell p loses its name (64 lingers faintly) and main’s a holds 1.',
+      caption: 'Return to main and tear down setOne together; main’s a holds 1.',
     },
   ];
 
@@ -905,6 +915,7 @@ function buildScenarioPtr(): FnScenario {
     note: 'Solid cell + solid arrow for explicit `int* p` vs dashed cell + dashed arrow for `int& amount`.',
     source,
     lineScopes,
+    voidReturnZones: [{ frameId: 'setOne', afterLine: 1, closeBraceLine: 2 }],
     slivers: [stdSliver('slv-ptr', 1, 68, 'main', 6)],
     structs: {},
     slotDefs,
@@ -914,7 +925,7 @@ function buildScenarioPtr(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 5: Nested calls (main -> incDbl -> dbl, 3 frames deep)
+// Scenario 5: Nested calls (main -> incDbl -> dbl, combined return + teardown!)
 // ============================================================================
 function buildScenarioNested(): FnScenario {
   const source = [
@@ -964,19 +975,10 @@ function buildScenarioNested(): FnScenario {
     { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'paused', phase: 'full', pausedLine: 4, pausedPane: incCall, callSpan: incCallSpan },
     { id: 'dbl', depth: 2, fnName: 'dbl', headerLine: 0, status: 'active', phase: 'full' },
   ];
-  const fDblRet: FrameSnapshot[] = [
-    { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'paused', phase: 'full', pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
-    { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'active', phase: 'full' },
-    { id: 'dbl', depth: 2, fnName: 'dbl', headerLine: 0, status: 'active', phase: 'full' },
-  ];
   const fDblDead: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'paused', phase: 'full', pausedLine: 8, pausedPane: mainCall, callSpan: mainCallSpan },
     { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'active', phase: 'full' },
     { id: 'dbl', depth: 2, fnName: 'dbl', headerLine: 0, status: 'dead', phase: 'full' },
-  ];
-  const fIncRet: FrameSnapshot[] = [
-    { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'active', phase: 'full' },
-    { id: 'incDbl', depth: 1, fnName: 'incDbl', headerLine: 3, status: 'active', phase: 'full' },
   ];
   const fIncDead: FrameSnapshot[] = [
     { id: 'main', depth: 0, fnName: 'main', headerLine: 7, status: 'active', phase: 'full' },
@@ -986,13 +988,13 @@ function buildScenarioNested(): FnScenario {
   const s0 = initSlots(slotOrder);
   const s2 = cloneSlots(s0, { 'incDbl.n': { state: 'live', value: '3' } });
   const s7 = cloneSlots(s2, { 'dbl.k': { state: 'live', value: '4' } });
-  const s12 = cloneSlots(s7, { 'dbl.k': { state: 'dead', value: '4' } });
-  const s13 = cloneSlots(s12, { 'incDbl.d': { state: 'live', value: '8' } });
-  const s16 = cloneSlots(s13, {
+  const s11 = cloneSlots(s7, { 'dbl.k': { state: 'dead', value: '4' } });
+  const s12 = cloneSlots(s11, { 'incDbl.d': { state: 'live', value: '8' } });
+  const s15 = cloneSlots(s12, {
     'incDbl.n': { state: 'dead', value: '3' },
     'incDbl.d': { state: 'dead', value: '8' },
   });
-  const s17 = cloneSlots(s16, { 'main.r': { state: 'live', value: '8' } });
+  const s16 = cloneSlots(s15, { 'main.r': { state: 'live', value: '8' } });
 
   const steps: FnStep[] = [
     {
@@ -1083,7 +1085,7 @@ function buildScenarioNested(): FnScenario {
       pane: 'return k + k',
       expr: spanOf('return k + k', 'k + k'),
       op: { kind: 'enter', frameId: 'dbl', callerFrameId: 'incDbl', callSpan: incCallSpan, enlarges: false },
-      caption: 'Jump to dbl: three frames stacked tidily on top of each other.',
+      caption: 'Jump to dbl: three frames live; suspended panes stack tidily above `return k + k`.',
     },
     {
       line: 1,
@@ -1108,28 +1110,18 @@ function buildScenarioNested(): FnScenario {
     {
       line: 4,
       activeFrameId: 'incDbl',
-      frames: fDblRet,
-      slots: s7,
+      frames: fDblDead,
+      slots: s11,
       pane: 'int d = 8',
       expr: spanOf('int d = 8', '8'),
       op: { kind: 'return_sub', frameId: 'dbl', callerFrameId: 'incDbl', value: '8', callSpan: incCallSpan },
-      caption: '8 replaces dbl(4) as incDbl’s pane expands back.',
+      caption: '8 replaces dbl(4), dbl’s variables tear down, and main’s pane glides smoothly down in sync.',
     },
     {
       line: 4,
       activeFrameId: 'incDbl',
       frames: fDblDead,
       slots: s12,
-      pane: 'int d = 8',
-      expr: spanOf('int d = 8', '8'),
-      op: { kind: 'teardown', frameId: 'dbl', callerFrameId: 'incDbl' },
-      caption: 'dbl ends (k’s name fades, 4 lingers); main stays paused above incDbl.',
-    },
-    {
-      line: 4,
-      activeFrameId: 'incDbl',
-      frames: fDblDead,
-      slots: s13,
       pane: 'int d = 8',
       expr: spanOf('int d = 8', '8'),
       op: { kind: 'write', slotId: 'incDbl.d', value: '8', span: spanOf('int d = 8', '8'), destSpan: spanOf('int d = 8', 'd') },
@@ -1139,7 +1131,17 @@ function buildScenarioNested(): FnScenario {
       line: 5,
       activeFrameId: 'incDbl',
       frames: fDblDead,
-      slots: s13,
+      slots: s12,
+      pane: 'return d',
+      expr: spanOf('return d', 'd'),
+      op: { kind: 'copy' },
+      caption: 'Move to return d.',
+    },
+    {
+      line: 5,
+      activeFrameId: 'incDbl',
+      frames: fDblDead,
+      slots: s12,
       pane: 'return 8',
       expr: spanOf('return 8', '8'),
       op: { kind: 'return_eval', frameId: 'incDbl', value: '8', span: spanOf('return d', 'd'), readSlotId: 'incDbl.d' },
@@ -1148,28 +1150,18 @@ function buildScenarioNested(): FnScenario {
     {
       line: 8,
       activeFrameId: 'main',
-      frames: fIncRet,
-      slots: s13,
+      frames: fIncDead,
+      slots: s15,
       pane: 'int r = 8',
       expr: spanOf('int r = 8', '8'),
       op: { kind: 'return_sub', frameId: 'incDbl', callerFrameId: 'main', value: '8', callSpan: mainCallSpan },
-      caption: '8 replaces incDbl(3) as main’s pane expands back.',
+      caption: '8 replaces incDbl(3) and tears down incDbl’s variables together in one animation.',
     },
     {
       line: 8,
       activeFrameId: 'main',
       frames: fIncDead,
       slots: s16,
-      pane: 'int r = 8',
-      expr: spanOf('int r = 8', '8'),
-      op: { kind: 'teardown', frameId: 'incDbl', callerFrameId: 'main' },
-      caption: 'incDbl ends: n and d fade out.',
-    },
-    {
-      line: 8,
-      activeFrameId: 'main',
-      frames: fIncDead,
-      slots: s17,
       pane: 'int r = 8',
       expr: spanOf('int r = 8', '8'),
       op: { kind: 'write', slotId: 'main.r', value: '8', span: spanOf('int r = 8', '8'), destSpan: spanOf('int r = 8', 'r') },
@@ -1180,9 +1172,10 @@ function buildScenarioNested(): FnScenario {
   return {
     id: 'nested',
     title: '5. Nested calls (3 frames deep)',
-    note: 'Frames stacked tidily on top of each other, both in memory and in the suspended execution pane stack.',
+    note: 'Smooth synchronized return animation (no pane obstruction), combined return + teardown, and fixed `return d` highlight.',
     source,
     lineScopes,
+    voidReturnZones: [],
     slivers: [
       stdSliver('slv-n1', 1, 68, 'main', 9),
       stdSliver('slv-n2', 2, 92, 'incDbl', 5),
@@ -1195,7 +1188,7 @@ function buildScenarioNested(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 6: Struct by value — single atomic init & pass, original scene.ts style
+// Scenario 6: Struct by value — atomic init & pass + implicit return + horizontal wrapping
 // ============================================================================
 function buildScenarioStruct(): FnScenario {
   const source = [
@@ -1274,21 +1267,10 @@ function buildScenarioStruct(): FnScenario {
 
   const s0 = cloneSlots(initSlots(slotOrder), { 'main.n': { state: 'live', value: '2' } });
   const s1 = cloneSlots(s0, { 'main.m': { state: 'live', value: '5' } });
-  // Atomic single-step struct initialization!
-  const s2 = cloneSlots(s1, {
-    'main.box.tag': { state: 'live', value: "'A'" },
-    'main.box.val': { state: 'live', value: '7' },
-  });
-  // Atomic single-step struct argument copy!
-  const s6 = cloneSlots(s2, {
-    'tweak.b.tag': { state: 'live', value: "'A'" },
-    'tweak.b.val': { state: 'live', value: '7' },
-  });
+  const s2 = cloneSlots(s1, { 'main.box.tag': { state: 'live', value: "'A'" }, 'main.box.val': { state: 'live', value: '7' } });
+  const s6 = cloneSlots(s2, { 'tweak.b.tag': { state: 'live', value: "'A'" }, 'tweak.b.val': { state: 'live', value: '7' } });
   const s8 = cloneSlots(s6, { 'tweak.b.val': { state: 'live', value: '99' } });
-  const s9 = cloneSlots(s8, {
-    'tweak.b.tag': { state: 'dead', value: "'A'" },
-    'tweak.b.val': { state: 'dead', value: '99' },
-  });
+  const s9 = cloneSlots(s8, { 'tweak.b.tag': { state: 'dead', value: "'A'" }, 'tweak.b.val': { state: 'dead', value: '99' } });
 
   const initPane = "Box box = {'A', 7}";
   const steps: FnStep[] = [
@@ -1310,7 +1292,7 @@ function buildScenarioStruct(): FnScenario {
       pane: 'int m = 5',
       expr: spanOf('int m = 5', '5'),
       op: { kind: 'write', slotId: 'main.m', value: '5', span: spanOf('int m = 5', '5'), destSpan: spanOf('int m = 5', 'm') },
-      caption: 'm sits flush against n; struct `box` breaks the pairing for its rounded frame (plain dashed gap for alignment padding).',
+      caption: 'm sits flush against n; struct `box` breaks the pairing for its rounded frame.',
     },
     {
       line: 10,
@@ -1319,14 +1301,7 @@ function buildScenarioStruct(): FnScenario {
       slots: s2,
       pane: initPane,
       expr: spanOf(initPane, "{'A', 7}"),
-      op: {
-        kind: 'write',
-        slotId: 'main.box',
-        value: "{'A', 7}",
-        span: spanOf(initPane, "{'A', 7}"),
-        destSpan: spanOf(initPane, 'box'),
-        isStruct: true,
-      },
+      op: { kind: 'write', slotId: 'main.box', value: "{'A', 7}", span: spanOf(initPane, "{'A', 7}"), destSpan: spanOf(initPane, 'box'), isStruct: true },
       caption: 'Initialize box = {\'A\', 7} as a single value in one step.',
     },
     {
@@ -1357,7 +1332,7 @@ function buildScenarioStruct(): FnScenario {
       pane: callPane,
       expr: callSpan,
       op: { kind: 'alloc_params', frameId: 'tweak', callerFrameId: 'main' },
-      caption: 'Allocate tweak’s frame for struct parameter b (address 96).',
+      caption: 'Allocate tweak’s frame for struct parameter b (wraps cleanly onto a second row when horizontal width exceeds the row budget).',
     },
     {
       line: 11,
@@ -1366,11 +1341,7 @@ function buildScenarioStruct(): FnScenario {
       slots: s6,
       pane: callPane,
       expr: callSpan,
-      op: {
-        kind: 'pass_arg',
-        frameId: 'tweak',
-        arg: { destId: 'tweak.b', value: "{'A', 7}", fromSpan: spanOf(callPane, "{'A', 7}"), kind: 'val', isStruct: true },
-      },
+      op: { kind: 'pass_arg', frameId: 'tweak', arg: { destId: 'tweak.b', value: "{'A', 7}", fromSpan: spanOf(callPane, "{'A', 7}"), kind: 'val', isStruct: true } },
       caption: 'Pass {\'A\', 7} by value into tweak’s parameter b in one motion.',
     },
     {
@@ -1394,22 +1365,34 @@ function buildScenarioStruct(): FnScenario {
       caption: 'Write 99 into tweak’s b.val; main’s box.val stays 7.',
     },
     {
+      line: 6,
+      activeFrameId: 'tweak',
+      frames: inTweak,
+      slots: s8,
+      pane: 'return;  /* implicit */',
+      expr: [0, 7],
+      implicitReturn: { frameId: 'tweak', afterLine: 5, closeBraceLine: 6 },
+      op: { kind: 'implicit_return', frameId: 'tweak', afterLine: 5, closeBraceLine: 6 },
+      caption: 'Implicit `return;` at the end of void function tweak.',
+    },
+    {
       line: 11,
       activeFrameId: 'main',
       frames: tweakDead,
       slots: s9,
       pane: callPane,
       op: { kind: 'teardown', frameId: 'tweak', callerFrameId: 'main' },
-      caption: 'tweak ends: b disappears while main’s box remains {\'A\', 7}.',
+      caption: 'Return to main and tear down tweak together; main’s box remains {\'A\', 7}.',
     },
   ];
 
   return {
     id: 'struct',
-    title: '6. Struct by value (single-step init & pass)',
-    note: 'Matches original `scene.ts` struct frames & plain dashed padding gap (no extra text), with atomic `{\'A\', 7}` init and pass.',
+    title: '6. Struct by value (horizontal wrap & atomic struct copy)',
+    note: 'Demonstrates horizontal frame wrapping when a row gets too wide, original `scene.ts` struct layout, and implicit `return;`.',
     source,
     lineScopes,
+    voidReturnZones: [{ frameId: 'tweak', afterLine: 5, closeBraceLine: 6 }],
     slivers: [stdSliver('slv-struct', 1, 80, 'main', 12)],
     structs,
     slotDefs,
@@ -1419,7 +1402,7 @@ function buildScenarioStruct(): FnScenario {
 }
 
 // ============================================================================
-// Scenario 7: Stack reuse & reading uninitialized memory (UB)
+// Scenario 7: Stack reuse & reading uninitialized memory (UB) + implicit returns
 // ============================================================================
 function buildScenarioReuse(): FnScenario {
   const source = [
@@ -1478,8 +1461,6 @@ function buildScenarioReuse(): FnScenario {
   const s0 = cloneSlots(initSlots(slotOrder), { 'main.base': { state: 'live', value: '1' } });
   const s3 = cloneSlots(s0, { 'seed.secret': { state: 'live', value: '42' } });
   const s4 = cloneSlots(s3, { 'seed.secret': { state: 'dead', value: '42' } });
-  // When peek enters, all its locals are allocated at once:
-  // `reused` at 84 inherits stale 42 (uninit, reused!), `fresh` at 88 has untouched `?` (uninit), `a` & `b` wait unused.
   const s6 = cloneSlots(s4, {
     'peek.reused': { state: 'uninit', value: '42', reused: true },
     'peek.fresh': { state: 'uninit', value: '?' },
@@ -1502,7 +1483,7 @@ function buildScenarioReuse(): FnScenario {
       pane: 'int base = 1',
       expr: spanOf('int base = 1', '1'),
       op: { kind: 'write', slotId: 'main.base', value: '1', span: spanOf('int base = 1', '1'), destSpan: spanOf('int base = 1', 'base') },
-      caption: 'main initializes base = 1 at address 64 (no callee memory shown yet).',
+      caption: 'main initializes base = 1 at address 64.',
     },
     {
       line: 11,
@@ -1522,7 +1503,7 @@ function buildScenarioReuse(): FnScenario {
       pane: 'int secret = 42',
       expr: spanOf('int secret = 42', '42'),
       op: { kind: 'enter', frameId: 'seed', callerFrameId: 'main', callSpan: [0, 6], enlarges: false },
-      caption: 'Jump to seed: allocates its single local `secret` at address 84.',
+      caption: 'Jump to seed: allocates its local `secret` at address 84.',
     },
     {
       line: 1,
@@ -1535,13 +1516,24 @@ function buildScenarioReuse(): FnScenario {
       caption: 'seed writes 42 into address 84.',
     },
     {
+      line: 2,
+      activeFrameId: 'seed',
+      frames: fInSeed,
+      slots: s3,
+      pane: 'return;  /* implicit */',
+      expr: [0, 7],
+      implicitReturn: { frameId: 'seed', afterLine: 1, closeBraceLine: 2 },
+      op: { kind: 'implicit_return', frameId: 'seed', afterLine: 1, closeBraceLine: 2 },
+      caption: 'Implicit `return;` at the end of void function seed.',
+    },
+    {
       line: 11,
       activeFrameId: 'main',
       frames: fSeedDead,
       slots: s4,
       pane: 'seed()',
       op: { kind: 'teardown', frameId: 'seed', callerFrameId: 'main' },
-      caption: 'seed returns: the name `secret` vanishes, while 42 stays sitting in memory at address 84.',
+      caption: 'seed returns: `secret` vanishes while 42 stays sitting in memory at address 84.',
     },
     {
       line: 12,
@@ -1551,7 +1543,7 @@ function buildScenarioReuse(): FnScenario {
       pane: 'peek()',
       expr: [0, 6],
       op: { kind: 'copy' },
-      caption: 'Next, main calls peek() — which will claim the same stack address 84.',
+      caption: 'main calls peek() — reusing address 84.',
     },
     {
       line: 6,
@@ -1561,7 +1553,7 @@ function buildScenarioReuse(): FnScenario {
       pane: 'int a = reused + 1',
       expr: spanOf('int a = reused + 1', 'reused + 1'),
       op: { kind: 'enter', frameId: 'peek', callerFrameId: 'main', callSpan: [0, 6], enlarges: true },
-      caption: 'Jump to peek: allocates all locals at once — uninitialized `reused` sits over leftover 42, `fresh` holds untouched `?`.',
+      caption: 'Jump to peek: `reused` sits over leftover 42, `fresh` holds untouched `?`.',
     },
     {
       line: 6,
@@ -1581,7 +1573,7 @@ function buildScenarioReuse(): FnScenario {
       pane: 'int a = 43',
       expr: spanOf('int a = 43', '43'),
       op: { kind: 'eval', value: '43', span: spanOf('int a = 42 + 1', '42 + 1') },
-      caption: 'Evaluate 42 + 1 → 43 (stale bytes silently propagate).',
+      caption: 'Evaluate 42 + 1 → 43.',
     },
     {
       line: 6,
@@ -1634,6 +1626,17 @@ function buildScenarioReuse(): FnScenario {
       caption: 'Store indeterminate `?` into b.',
     },
     {
+      line: 8,
+      activeFrameId: 'peek',
+      frames: fInPeek,
+      slots: s13,
+      pane: 'return;  /* implicit */',
+      expr: [0, 7],
+      implicitReturn: { frameId: 'peek', afterLine: 7, closeBraceLine: 8 },
+      op: { kind: 'implicit_return', frameId: 'peek', afterLine: 7, closeBraceLine: 8 },
+      caption: 'Implicit `return;` at the end of void function peek.',
+    },
+    {
       line: 12,
       activeFrameId: 'main',
       frames: fPeekDead,
@@ -1647,9 +1650,13 @@ function buildScenarioReuse(): FnScenario {
   return {
     id: 'reuse',
     title: '7. Stack reuse & uninitialized reads (UB)',
-    note: '`seed` leaves `42` at address `84`; `peek` claims `84` (`reused`, ghosted leftover `42`) and `88` (`fresh`, untouched `?`). Reading either triggers `⚠ UB`.',
+    note: '`seed` leaves `42` at address `84`; `peek` claims `84` (`reused`) and `88` (`fresh`), with `⚠ UB` on uninitialized reads and implicit returns.',
     source,
     lineScopes,
+    voidReturnZones: [
+      { frameId: 'seed', afterLine: 1, closeBraceLine: 2 },
+      { frameId: 'peek', afterLine: 7, closeBraceLine: 8 },
+    ],
     slivers: [stdSliver('slv-reuse', 1, 68, 'main', 12)],
     structs: {},
     slotDefs,
@@ -1667,3 +1674,18 @@ export const SCENARIOS: FnScenario[] = [
   buildScenarioStruct(),
   buildScenarioReuse(),
 ];
+
+// Dev sanity check: verify every span-replacing op matches prev.pane bounds!
+for (const sc of SCENARIOS) {
+  for (let i = 1; i < sc.steps.length; i++) {
+    const step = sc.steps[i];
+    const prev = sc.steps[i - 1];
+    const op = step.op;
+    if (op && (op.kind === 'read' || op.kind === 'addr' || op.kind === 'eval' || op.kind === 'alias' || op.kind === 'deref' || op.kind === 'return_eval')) {
+      const [s, e] = op.span;
+      if (s < 0 || e > prev.pane.length || s >= e) {
+        throw new Error(`Invalid span [${s},${e}] in ${sc.id} step ${i} for prev.pane "${prev.pane}"`);
+      }
+    }
+  }
+}

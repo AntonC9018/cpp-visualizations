@@ -28,6 +28,10 @@
     stroke: var(--cv-read);
     stroke-width: 1.8;
   }
+  .proto-implicit-zone { cursor: pointer; outline: none; }
+  .proto-implicit-zone .proto-implicit-hint { opacity: 0; transition: opacity 0.14s ease; pointer-events: none; }
+  .proto-implicit-zone:hover .proto-implicit-hint,
+  .proto-implicit-zone:focus-visible .proto-implicit-hint { opacity: 0.72; }
   .proto-tooltip {
     position: absolute;
     z-index: 10;
@@ -67,16 +71,16 @@
 <main>
   <h1>PROTOTYPE · Function execution &amp; stack frames (#92)</h1>
   <p class="note">
-    Iteration 3: uncalled frames never appear early; 2-step allocation (params first, then locals enlarge the frame);
-    animated jump arc + function-name highlight in code; tidy stacked frames with sharp borders
-    (cycle <code>brackets</code> / <code>spine</code> / <code>header</code>); dashed real cells with addresses for
-    <code>int&amp;</code>; original <code>scene.ts</code> struct look with atomic init &amp; pass; ghosted
-    uninitialized/reused cells with <code>⚠ UB</code> on read; and minimal hover bookkeeping notes.
+    Iteration 4: horizontal sharp <code>header</code> frames (auto-wrapping when too wide), combined return + teardown
+    animation, 3 parameter-allocation highlight styles (<code>alloc: flash / slide / beam</code>), pop-in implicit
+    <code>return;</code> on void functions (click between the last statement and <code>}</code>), clean gutter jump
+    arrows, and synchronized stacked-pane return animations.
   </p>
   <div id="sections"></div>
 </main>
 <nav id="bar" aria-label="Prototype controls">
   <span>#92</span>
+  <button id="alloc" type="button"></button>
   <button id="frames" type="button"></button>
   <button id="style" type="button"></button>
   <button id="spacing" type="button"></button>
