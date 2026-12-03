@@ -18,7 +18,7 @@ import {
   scaledAt,
 } from './byte_memory.ts';
 import { CHAR, EASE, T } from './constants.ts';
-import { type PreparedModel, arrival, copies, copyBegin, stepSeconds } from './model.ts';
+import { type PreparedModel, arrival, copies, copyBegin, opSeconds, stepSeconds } from './model.ts';
 import {
   type SceneContext,
   arrows,
@@ -138,10 +138,11 @@ const signSeconds = (copies: number): number => (copies - 1) * STAGGER + TRAVEL 
 function bitStepSeconds(m: PreparedModel, i: number): number {
   const { steps } = m;
   const step = steps[i];
-  if (step.op?.kind === 'convert' || invertedOperand(steps[i - 1] ?? null, step) !== null) {
+  const op = step.op;
+  if (op && (op.kind === 'convert' || invertedOperand(steps[i - 1] ?? null, step) !== null)) {
     const copies = signCopies(m, step);
-    const signDone = copies > 0 ? arrival(step.op!) + signSeconds(copies) : 0;
-    return step.hold + Math.max(2.1, signDone);
+    const signDone = copies > 0 ? arrival(op) + signSeconds(copies) : 0;
+    return step.hold + Math.max(opSeconds(op), signDone);
   }
   return stepSeconds(steps, i);
 }

@@ -3,7 +3,7 @@
 //   nix develop --command npm test --prefix visualizations
 // Chromium comes from $CHROMIUM_EXECUTABLE (the default shell sets it).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { type Browser, type Page, chromium, webkit } from 'playwright';
 
@@ -1569,4 +1569,104 @@ test('a squeeze never switches a bits trace between stacked and side by side', a
     const report = await squeezeReport(source, { bits: true }, 720);
     assert.equal(report.stacked, true, source.split('\n')[0]);
   }
+});
+
+test('every animated step finishes all SMIL animations within its animation budget (stepSeconds - hold)', async () => {
+  const cases: Array<[string, string]> = [];
+  for (const file of readdirSync(new URL('fixtures/', player)).filter(f => f.endsWith('.json')).sort()) {
+    cases.push([`player/fixtures/${file}`, read(`fixtures/${file}`)]);
+  }
+  const testFixtures = new URL('./fixtures/', import.meta.url);
+  for (const file of readdirSync(testFixtures).filter(f => f.endsWith('.json')).sort()) {
+    const raw = readFileSync(new URL(file, testFixtures), 'utf8');
+    if ((JSON.parse(raw) as { kind?: string }).kind === 'layout') continue;
+    cases.push([`tests/fixtures/${file}`, raw]);
+  }
+  cases.push(
+    [
+      'bits-convert',
+      JSON.stringify(
+        traceSource('int8_t a{ -3 }; int b{ static_cast<int>(a) }; uint8_t c{ 253 }; int d{ c };', {
+          bits: true,
+        })
+      ),
+    ],
+    [
+      'bits-narrow-invert',
+      JSON.stringify(
+        traceSource('int32_t a{ 300 }; int8_t b{ static_cast<int8_t>(a) }; int c{ ~a };', {
+          bits: true,
+        })
+      ),
+    ],
+    [
+      'punning-write-8b',
+      JSON.stringify(
+        traceSource('int8_t a = 5; int64_t* p = reinterpret_cast<int64_t*>(&a); *p = 42;', {
+          punning: true,
+        })
+      ),
+    ],
+    [
+      'punning-read-store-8b',
+      JSON.stringify(
+        traceSource('int8_t a = 5; int64_t* p = reinterpret_cast<int64_t*>(&a); int64_t x = *p;', {
+          punning: true,
+        })
+      ),
+    ],
+    [
+      'punning-uninit-read',
+      JSON.stringify(traceSource('int a; int b = a; std::cout << b << std::endl;', { punning: true })),
+    ]
+  );
+
+  const overruns: string[] = [];
+  for (const [name, raw] of cases) {
+    const html = PAGE.replace(trace, raw.replace(/</g, '\\u003c'));
+    await page.setContent(html);
+    await page.evaluate(() => window.CourseVisualization!.scan());
+    await page.waitForSelector('.cv-player svg');
+    const stepOverruns = await page.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        m: { steps: Array<{ hold: number; op: { kind: string } | null }> };
+        svg: SVGSVGElement;
+        duration: number;
+        inspect(step: number, seconds: number): void;
+      };
+      const bad: string[] = [];
+      for (let i = 0; i < p.m.steps.length; i++) {
+        p.inspect(i, 0);
+        const budget = p.duration - p.m.steps[i]!.hold;
+        let maxEnd = 0;
+        for (const anim of Array.from(
+          p.svg.querySelectorAll('animate, animateTransform, animateMotion, set')
+        ) as SVGAnimationElement[]) {
+          let begin = 0;
+          let dur = 0;
+          try {
+            begin = anim.getStartTime();
+          } catch {
+            begin = 0;
+          }
+          try {
+            dur = anim.getSimpleDuration();
+          } catch {
+            dur = 0;
+          }
+          if (!Number.isFinite(begin)) begin = 0;
+          if (!Number.isFinite(dur)) dur = 0;
+          if (begin + dur > maxEnd) maxEnd = begin + dur;
+        }
+        if (maxEnd > budget + 1e-3) {
+          bad.push(
+            `step ${i} (${p.m.steps[i]!.op?.kind ?? 'copy'}): maxEnd=${maxEnd.toFixed(3)}s > budget=${budget.toFixed(3)}s`
+          );
+        }
+      }
+      return bad;
+    });
+    for (const msg of stepOverruns) overruns.push(`${name} ${msg}`);
+  }
+  assert.deepEqual(overruns, []);
 });
