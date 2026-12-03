@@ -18,7 +18,7 @@ import {
 import type { AnyTrace } from '../core/trace_format.ts';
 import type { VisualizationHost } from '../player/index.ts';
 import { Layout } from '../player/layout_view.ts';
-import { Player } from '../player/player_view.ts';
+import { Player } from '../player/player.ts';
 import { DEFAULT_CACHE_NAME, DEFAULT_WASM_URL, type WasmLoadProgress } from './cache.ts';
 import { ClangWasmClient, type ClientTraceResult } from './client.ts';
 import { firstPreset, matchingPreset, readState, writeState } from './playground_url.ts';

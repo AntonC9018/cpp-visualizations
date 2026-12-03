@@ -9,7 +9,7 @@ import type { AnyTrace } from '../core/trace_format.ts';
 import { strings } from './constants.ts';
 import type { LayoutConfig } from './geometry.ts';
 import { Layout } from './layout_view.ts';
-import { Player } from './player_view.ts';
+import { Player } from './player.ts';
 
 export type VisualizationInstance = Player | Layout;
 

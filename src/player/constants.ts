@@ -147,6 +147,7 @@ export interface PlayerStrings {
   blank: Record<string, string>;
   convert: string;
   clash: string;
+  padding: string;
   error: string;
 }
 
@@ -182,6 +183,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     blank: { '\n': 'Print a newline', '\t': 'Print a tab', ' ': 'Print a space' },
     convert: 'Convert {from} to {to}: {value}',
     clash: 'Does not compile: {value} is {from}, {slot} needs {to}',
+    padding: 'padding',
     error: 'This visualization could not be loaded.',
   },
   ru: {
@@ -215,6 +217,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     blank: { '\n': 'Вывод перевода строки', '\t': 'Вывод табуляции', ' ': 'Вывод пробела' },
     convert: 'Преобразование {from} в {to}: {value}',
     clash: 'Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}',
+    padding: 'выравнивание',
     error: 'Не удалось загрузить визуализацию.',
   },
 };
