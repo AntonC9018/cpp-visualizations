@@ -1,7 +1,7 @@
 // Code panel, active-line stripe, tether to the evaluation pane, and interactive line targets.
 import { CODE_CHAR, CODE_GUTTER, CODE_SIZE, type PlayerStrings } from '../constants.ts';
 import type { Geometry } from '../geometry.ts';
-import type { PreparedModel } from '../model.ts';
+import { type PreparedModel, fills } from '../model.ts';
 import { animateAttr, animated, esc, format, rect, round, text } from '../svg.ts';
 import type { SceneContext } from './focus.ts';
 import { colored } from './pane.ts';
@@ -29,7 +29,7 @@ export function code(c: SceneContext, oldLine: number | null): string {
   };
   const y = g.lineY(step.line);
   const spans = boxes(step.line);
-  const stripeColour = op?.kind === 'clash' ? P.error : op?.kind === 'write' ? P.write : P.read;
+  const stripeColour = op?.kind === 'clash' ? P.error : fills(op) ? P.write : P.read;
   const continuationHeight = g.codeRows[step.line].at(-1)!.y - y;
   let stripe = rect(x + 8, y - 32, 4, 44 + continuationHeight, stripeColour, 'none', 0);
   let highlight = spans
@@ -54,9 +54,11 @@ export function code(c: SceneContext, oldLine: number | null): string {
   m.source.forEach((source, i) => {
     out += text(x + 22, g.lineY(i), i + 1, 18, P.muted);
     const definition = /^\s*struct\b/.test(source);
+    // Each line names what its own function's frame holds.
+    const scope = c.lineContext?.(i) ?? c;
     for (const row of g.codeRows[i]) {
       out += colored(
-        c,
+        scope,
         x + CODE_GUTTER + row.indent * CODE_CHAR,
         row.y,
         source.slice(row.start, row.end),

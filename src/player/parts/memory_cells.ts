@@ -14,6 +14,7 @@ import {
   type WalkingOperation,
   arrival,
   continuesOperator,
+  fills,
   landing,
   statementSteps,
   walkOf,
@@ -69,9 +70,9 @@ export function gaps(c: SceneContext, height: number): string {
 
 export function memory(c: SceneContext): string {
   const { g, P, step, prev, op } = c;
-  const values = op && op.kind === 'write' && prev ? prev.values : step.values;
+  const values = fills(op) && prev ? prev.values : step.values;
   const at = op ? arrival(op) : 0;
-  const writing = new Set(op && op.kind === 'write' ? g.cellsOf(op.name).map(l => l.name) : []);
+  const writing = new Set(fills(op) ? g.cellsOf(op.name).map(l => l.name) : []);
   const live = (l: { name: string }): boolean => values[l.name] !== null || writing.has(l.name);
   let out = '';
 
@@ -137,16 +138,9 @@ export function memory(c: SceneContext): string {
       'middle'
     );
     markup += rect(cell.x, cell.y, cell.w, cell.h, on ? P.panel : P.deadFill, 'none', 0);
-    markup += rect(
-      cell.x + 1.5,
-      cell.y + 1.5,
-      cell.w - 3,
-      cell.h - 3,
-      'none',
-      on ? color : P.deadStroke,
-      0,
-      3
-    );
+    const border = rect(cell.x + 1.5, cell.y + 1.5, cell.w - 3, cell.h - 3, 'none', on ? color : P.deadStroke, 0, 3);
+    // A reference's cell is dashed: it holds an address the code never spells.
+    markup += cell.ref ? border.replace('/>', ' stroke-dasharray="7 5"/>') : border;
     if (on) {
       const shown = (value: unknown): string => {
         const display =

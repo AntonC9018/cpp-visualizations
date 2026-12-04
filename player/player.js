@@ -17,6 +17,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const NARROW_BYTE = 48;
   const FRAME = { side: 4, top: 36, bottom: 40, stroke: 2.5 };
   const GAP = 2 * FRAME.side + FRAME.stroke;
+  const STACK = { header: 26, side: 14, bottom: 14, between: 26, sliver: 10 };
+  const SUSPENDED = { h: 34, gap: 6, scale: 0.72 };
   const NEST = 10;
   const RISE = { top: 10, bottom: 34 };
   const TAG = {
@@ -38,6 +40,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     // How long an operator shows lit before the first of its operands' conversions starts.
     operator: 0.6,
     clash: 1.6,
+    // Calls: a frame's parameters allocate, the caller's pane steps aside, the callee's locals
+    // allocate as the code jumps, and a return carries its value back as the frame tears down.
+    alloc: 0.9,
+    call: 0.85,
+    enter: 1,
+    leave: 1.75,
     // Instant playback: how long each settled state shows before the next.
     instantHold: 0.8
   };
@@ -96,6 +104,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       print: "Print {value}",
       bind: "{name} becomes another name for {target}",
       alias: "{name} is another name for {target}",
+      alloc: "Allocate a frame for {frame}",
+      pass: "Pass {value} into {name}",
+      call: "Call {frame}; the caller waits",
+      enter: "Enter {frame}",
+      return: "Return from {frame}",
       blank: { "\n": "Print a newline", "	": "Print a tab", " ": "Print a space" },
       convert: "Convert {from} to {to}: {value}",
       clash: "Does not compile: {value} is {from}, {slot} needs {to}",
@@ -130,6 +143,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       print: "Вывод {value}",
       bind: "{name} становится ещё одним именем для {target}",
       alias: "{name} — другое имя для {target}",
+      alloc: "Выделение кадра для {frame}",
+      pass: "Передача {value} в {name}",
+      call: "Вызов {frame}; вызывающий ждёт",
+      enter: "Вход в {frame}",
+      return: "Возврат из {frame}",
       blank: { "\n": "Вывод перевода строки", "	": "Вывод табуляции", " ": "Вывод пробела" },
       convert: "Преобразование {from} в {to}: {value}",
       clash: "Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}",
@@ -719,7 +737,194 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return { name: `std::array<${element}, ${count}>`, element, count };
   }
   function codeName(path) {
-    return path.replaceAll(".[", "[");
+    return path.replace(/@[A-Za-z_]\w*#\d+/g, "").replaceAll(".[", "[");
+  }
+  const hexByte = (byte) => (byte & 255).toString(16).toUpperCase().padStart(2, "0");
+  function toBytesMSB(value, size) {
+    const big = typeof value === "bigint" ? value : BigInt(Math.trunc(value));
+    const unsigned = BigInt.asUintN(size * 8, big);
+    const out = [];
+    for (let i = size - 1; i >= 0; i--) {
+      out.push(Number(unsigned >> BigInt(i * 8) & 0xffn));
+    }
+    return out;
+  }
+  function encodeBytes(value, size, littleEndian) {
+    const msb = toBytesMSB(value, size);
+    return littleEndian ? msb.reverse() : msb;
+  }
+  function decodeBytes(bytes, signed, littleEndian) {
+    const ordered = littleEndian ? [...bytes].reverse() : bytes;
+    let acc = 0n;
+    for (const b of ordered) {
+      acc = acc << 8n | BigInt(b & 255);
+    }
+    if (signed && bytes.length > 0) {
+      const bits = BigInt(bytes.length * 8);
+      const signBit = 1n << bits - 1n;
+      if (acc >= signBit) acc -= 1n << bits;
+    }
+    return acc;
+  }
+  function formatByteSlice(slice, signed, littleEndian) {
+    if (slice.length === 0 || slice.every((b) => b === null)) return null;
+    if (slice.some((b) => typeof b !== "number")) {
+      const ordered = littleEndian ? [...slice].reverse() : [...slice];
+      const hex = ordered.map((b) => typeof b === "number" ? hexByte(b) : "??").join("");
+      return { text: `0x${hex}`, poisoned: true, exact: null, numeric: null };
+    }
+    const value = decodeBytes(slice, signed, littleEndian);
+    const n = Number(value);
+    const numeric = Number.isSafeInteger(n) && BigInt(n) === value ? n : null;
+    return { text: value.toString(10), poisoned: false, exact: value, numeric };
+  }
+  function paddingRuns(items, minEnd) {
+    if (items.length === 0) return [];
+    const sorted = [...items].sort((a, b) => a.address - b.address);
+    const runs = [];
+    let cursor = sorted[0].address;
+    for (const item of sorted) {
+      if (item.address > cursor) {
+        runs.push({ start: cursor, size: item.address - cursor });
+      }
+      cursor = Math.max(cursor, item.address + item.size);
+    }
+    if (minEnd !== void 0 && minEnd > cursor) {
+      runs.push({ start: cursor, size: minEnd - cursor });
+    }
+    return runs;
+  }
+  const SHOWN_DIGITS = 8;
+  const FLOAT_DIGITS = 9;
+  function shortestDecimal(value, size) {
+    if (size === 8 || Math.fround(value) !== value) return String(value);
+    for (let digits = 1; digits <= FLOAT_DIGITS; digits++) {
+      const [mantissa, exponent] = value.toExponential(digits - 1).split("e");
+      const scaled = Number(mantissa.replace(".", ""));
+      const scale = Number(exponent) - (digits - 1);
+      const fits = [scaled, scaled - 1, scaled + 1].map((candidate) => Number(`${candidate}e${scale}`)).filter((candidate) => Math.fround(candidate) === value).sort((a, b) => Math.abs(a - value) - Math.abs(b - value));
+      if (fits.length) return String(fits[0]);
+    }
+    return String(value);
+  }
+  function compact(text2) {
+    const scientific = Number(text2).toExponential();
+    return scientific.length < text2.length ? scientific : text2;
+  }
+  const significantDigits = (text2) => Number(text2).toExponential().split("e")[0].replace(/[-.]/g, "").length;
+  function displayFloat(value, size) {
+    if (Object.is(value, -0)) return "-0";
+    if (Number.isSafeInteger(value)) return compact(shortestDecimal(value, size));
+    const shortest = shortestDecimal(value, size);
+    if (significantDigits(shortest) <= SHOWN_DIGITS) return compact(shortest);
+    return "≈" + compact(String(Number(value.toPrecision(SHOWN_DIGITS))));
+  }
+  function displayNumber(value, floatSize = null) {
+    if (floatSize) return displayFloat(value, floatSize);
+    return Object.is(value, -0) ? "-0" : String(value);
+  }
+  class Integer {
+    constructor(size, signed) {
+      __publicField(this, "size");
+      __publicField(this, "signed");
+      this.size = size;
+      this.signed = signed;
+      Object.freeze(this);
+    }
+    /** `value` converted to this type: its low bits, as every conversion keeps them. */
+    wrap(value) {
+      return this.signed ? BigInt.asIntN(8 * this.size, value) : BigInt.asUintN(8 * this.size, value);
+    }
+    holds(value) {
+      return this.wrap(value) === value;
+    }
+  }
+  const INTEGERS = Object.freeze({
+    "signed char": new Integer(1, true),
+    "unsigned char": new Integer(1, false),
+    short: new Integer(2, true),
+    "unsigned short": new Integer(2, false),
+    int: new Integer(4, true),
+    "unsigned int": new Integer(4, false),
+    long: new Integer(8, true),
+    "unsigned long": new Integer(8, false),
+    "long long": new Integer(8, true),
+    "unsigned long long": new Integer(8, false)
+  });
+  const ALIASES = Object.freeze({
+    byte: "unsigned char",
+    size_t: "unsigned long",
+    ptrdiff_t: "long",
+    intptr_t: "long",
+    uintptr_t: "unsigned long",
+    int8_t: "signed char",
+    uint8_t: "unsigned char",
+    int16_t: "short",
+    uint16_t: "unsigned short",
+    int32_t: "int",
+    uint32_t: "unsigned int",
+    int64_t: "long",
+    uint64_t: "unsigned long",
+    int_least8_t: "signed char",
+    uint_least8_t: "unsigned char",
+    int_least16_t: "short",
+    uint_least16_t: "unsigned short",
+    int_least32_t: "int",
+    uint_least32_t: "unsigned int",
+    int_least64_t: "long",
+    uint_least64_t: "unsigned long",
+    int_fast8_t: "signed char",
+    uint_fast8_t: "unsigned char",
+    int_fast16_t: "long",
+    uint_fast16_t: "unsigned long",
+    int_fast32_t: "long",
+    uint_fast32_t: "unsigned long",
+    int_fast64_t: "long",
+    uint_fast64_t: "unsigned long",
+    intmax_t: "long",
+    uintmax_t: "unsigned long",
+    signed: "int",
+    unsigned: "unsigned int",
+    "signed int": "int",
+    "short int": "short",
+    "signed short": "short",
+    "unsigned short int": "unsigned short",
+    "long int": "long",
+    "signed long": "long",
+    "unsigned long int": "unsigned long",
+    "long long int": "long long",
+    "signed long long": "long long",
+    "unsigned long long int": "unsigned long long"
+  });
+  const bareSpelling = (spelling) => spelling.replace(/^const /, "").replace(/^std::/, "");
+  function integerSpelled(spelling, aliases = {}) {
+    const name = integerName(spelling, aliases);
+    return name === null ? null : INTEGERS[name];
+  }
+  function integerName(spelling, aliases = {}) {
+    const name = bareSpelling(spelling);
+    const known = Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
+    const canonical = Object.hasOwn(INTEGERS, known) || !Object.hasOwn(aliases, name) ? known : aliases[name];
+    return Object.hasOwn(INTEGERS, canonical) ? canonical : null;
+  }
+  function integerLiteral(spelling) {
+    const match = spelling.trim().match(/^([-+]?)\s*(0[xX][0-9a-fA-F']+|0[bB][01']+|0[0-7']*|[1-9][0-9']*)(?:[uU](?:ll|LL|[lLzZ])?|(?:ll|LL|[lLzZ])[uU]?)?$/);
+    if (!match || /^0[xXbB]'|''|'$/.test(match[2])) return null;
+    const digits = match[2].replaceAll("'", "");
+    const octal = /^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits;
+    const value = BigInt(octal);
+    return match[1] === "-" ? -value : value;
+  }
+  const POISONED_HEX = /^0x(?=(?:[0-9A-F]{2}|\?\?)*\?\?)(?:[0-9A-F]{2}|\?\?)+$/;
+  function variableKey(variable) {
+    return variable.frame ? `${variable.name}@${variable.frame}` : variable.name;
+  }
+  function convertOperand(previous, op) {
+    var _a;
+    const part = (_a = previous.types) == null ? void 0 : _a.find(
+      (t) => !t.slot && t.type === op.from && t.span[0] >= op.span[0] && t.span[1] <= op.span[1]
+    );
+    return integerLiteral(previous.pane.slice(...(part == null ? void 0 : part.span) ?? op.span).replace(/^\((.*)\)$/, "$1"));
   }
   const CHAIN_STEP = 0.7;
   const CHAIN_LEAD = 0.35;
@@ -755,7 +960,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       k === count - 1 ? end : start + (k + 1) * CHAIN_STEP
     ]);
   }
-  const stores = (op) => op.kind === "write" || op.kind === "bind";
+  const stores = (op) => op.kind === "write" || op.kind === "bind" || op.kind === "pass";
+  const fills = (op) => (op == null ? void 0 : op.kind) === "write" || (op == null ? void 0 : op.kind) === "pass";
   const walks = (op) => op.kind === "read" || op.kind === "write" || op.kind === "addr";
   const shortWalks = /* @__PURE__ */ new WeakMap();
   const walkOf = (op) => shortWalks.get(op) ?? chainOf(op.name);
@@ -770,7 +976,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const shift = last.operator[0] >= last.span[1] ? steps[i - 1].pane.length - steps[i - 2].pane.length : 0;
     return op.operator[0] === last.operator[0] + shift;
   }
-  const departure = (op) => (stores(op) ? T.writeHold : op.kind === "print" ? 0.2 : T.prepare) + (walks(op) ? chainDelay(walkOf(op)) : 0);
+  const departure = (op) => (stores(op) ? T.writeHold : op.kind === "print" ? 0.2 : op.kind === "return" ? 0.15 : T.prepare) + (walks(op) ? chainDelay(walkOf(op)) : 0);
   function stepWalkSeconds(steps, i) {
     var _a;
     const op = (_a = steps[i]) == null ? void 0 : _a.op;
@@ -781,11 +987,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (op.kind === "eval" || op.kind === "alias" || op.kind === "convert") return lead(op) + T.evaluate;
     if (op.kind === "clash") return T.clash;
     if (op.kind === "print") return 0.9;
+    if (op.kind === "alloc") return T.alloc;
+    if (op.kind === "call") return T.call;
+    if (op.kind === "enter") return T.enter;
+    if (op.kind === "return") return departure(op) + T.leave;
     return departure(op) + T.travel;
   }
   function opSeconds(op) {
     if (op.kind === "deref") return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
     if (op.kind === "convert") return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+    if (op.kind === "alloc" || op.kind === "call") return arrival(op) + 0.45;
+    if (op.kind === "return") return arrival(op) + T.alloc;
     return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
   }
   const opensStatement = (steps, i) => i === 0 || !steps[i].op || steps[i - 1].line !== steps[i].line;
@@ -804,6 +1016,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return copies(steps, i) ? copyBegin(steps, i) + T.copyTravel + 0.25 : 0;
   }
   const stepSeconds = (steps, i) => steps[i].hold + animationSeconds(steps, i);
+  const scoped = (name, frame) => frame && frame !== "main" ? `${name}@${frame}` : name;
   function prepare(trace) {
     if (!trace || trace.format !== 1) {
       throw new Error("unsupported trace format " + (trace && trace.format));
@@ -813,6 +1026,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const groups = [];
     const tops = [];
     const struct = (item, name, address, variable, parent) => {
+      const key = variableKey(variable);
       const group = {
         name,
         label: item.name,
@@ -821,7 +1035,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         size: item.size,
         color: variable.color,
         fieldColor: parent ? item.color ?? null : null,
-        top: variable.name,
+        top: key,
         parent,
         children: [],
         fields: [],
@@ -840,7 +1054,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const leaf = {
             name: path,
             label: field.name,
-            group: variable.name,
+            group: key,
             address: at,
             size: field.size,
             kind: field.kind,
@@ -857,10 +1071,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     for (const variable of variables) {
       if (variable.kind === "struct") {
-        tops.push(struct(variable, variable.name, variable.address, variable, null));
+        tops.push(struct(variable, variableKey(variable), variable.address, variable, null));
       } else {
         const leaf = {
           ...variable,
+          name: variableKey(variable),
           label: variable.name,
           group: null,
           children: void 0,
@@ -870,7 +1085,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         tops.push(leaf);
       }
     }
-    const top = variables.map((variable) => variable.name);
+    const top = variables.map(variableKey);
     const model = {
       trace,
       typeColours: typeColours(trace),
@@ -886,7 +1101,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       tops,
       top,
       rise: Math.max(0, ...groups.map((group) => group.rise)),
-      reach: []
+      reach: [],
+      frames: prepareFrames(trace, tops)
     };
     const continuations = model.steps.map((_, j) => continuation(model, j));
     recordShortWalks(model, continuations);
@@ -896,6 +1112,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     });
     model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
     return model;
+  }
+  function prepareFrames(trace, tops) {
+    var _a, _b;
+    const depths2 = /* @__PURE__ */ new Map([["main", 0]]);
+    for (const step of trace.steps) {
+      if (((_a = step.op) == null ? void 0 : _a.kind) === "call") depths2.set(step.op.frame, ((_b = step.stack) == null ? void 0 : _b.length) ?? 1);
+    }
+    const frameOf2 = (name) => name.includes("@") ? name.slice(name.indexOf("@") + 1) : "main";
+    return (trace.frames ?? []).map((frame) => ({
+      ...frame,
+      depth: depths2.get(frame.id) ?? 0,
+      names: tops.map((item) => item.name).filter((name) => frameOf2(name) === frame.id)
+    }));
   }
   function recordShortWalks(m, continuations) {
     m.steps.forEach((step, j) => {
@@ -952,7 +1181,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     for (const [token, brace] of step.pane.matchAll(PANE_NAME)) {
       const name = brace ? token.slice(0, -brace.length) : token;
       if (/^["']/.test(name) || brace && records.has(name)) continue;
-      if (m.top.includes(name)) named.add(name);
+      const key = scoped(name, step.frame);
+      if (m.top.includes(key)) named.add(key);
       if (Object.hasOwn(refs, name) && refs[name]) {
         named.add(name);
         named.add(refs[name].split(".")[0]);
@@ -1247,10 +1477,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       if (this.shownType !== hit) {
         this.shownType = hit;
-        this.typeBox.innerHTML = "<pre>" + this.m.types[hit.type].split(/(\b[A-Za-z_]\w*\b)/).map((token) => {
+        this.typeBox.innerHTML = "<pre>" + (hit.note !== void 0 ? esc(hit.note) : this.m.types[hit.type].split(/(\b[A-Za-z_]\w*\b)/).map((token) => {
           const field = g.field(token);
           return field ? `<span style="color:${field.fieldColor}">${esc(token)}</span>` : KEYWORDS.has(token) ? `<span class="cv-type-keyword">${esc(token)}</span>` : esc(token);
-        }).join("") + "</pre>";
+        }).join("")) + "</pre>";
         this.typeBox.hidden = false;
         const view = this.typeBox.parentElement.getBoundingClientRect();
         const stage = this.svg.getBoundingClientRect();
@@ -1516,31 +1746,41 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return { tags: tags2, drop, height };
   }
   const WRAP_HEIGHT_FACTOR = 1.5;
+  function placer(byte, spans, gaps2) {
+    let row = 0;
+    let frame;
+    const unused = (x, bytes) => {
+      if (bytes > 0) gaps2.push(frame === void 0 ? [x, bytes * byte, row] : [x, bytes * byte, row, frame]);
+      return Math.max(0, bytes) * byte;
+    };
+    const put = (item, x) => {
+      let w = item.size * byte;
+      if (item.children) {
+        let address = item.address;
+        w = 0;
+        for (const child of item.children) {
+          w += unused(x + w, child.address - address);
+          const pad = child.children ? NEST : 0;
+          w += pad + put(child, x + w + pad) + pad;
+          address = child.address + child.size;
+        }
+        w += unused(x + w, item.address + item.size - address);
+      }
+      spans.set(item.name, [x, w]);
+      return w;
+    };
+    const at = (r, f) => {
+      row = r;
+      frame = f;
+    };
+    return { unused, put, at };
+  }
   function placement(m, byte, rowOf, flush = false, minEndAddress) {
     const spans = /* @__PURE__ */ new Map();
     const gaps2 = [];
     const gap = flush ? 0 : GAP;
+    const { unused, put, at } = placer(byte, spans, gaps2);
     let row = 0;
-    const unused = (x2, bytes) => {
-      if (bytes > 0) gaps2.push([x2, bytes * byte, row]);
-      return Math.max(0, bytes) * byte;
-    };
-    const put = (item, x2) => {
-      let w = item.size * byte;
-      if (item.children) {
-        let address2 = item.address;
-        w = 0;
-        for (const child of item.children) {
-          w += unused(x2 + w, child.address - address2);
-          const pad = child.children ? NEST : 0;
-          w += pad + put(child, x2 + w + pad) + pad;
-          address2 = child.address + child.size;
-        }
-        w += unused(x2 + w, item.address + item.size - address2);
-      }
-      spans.set(item.name, [x2, w]);
-      return w;
-    };
     let width = 0;
     let x = 0;
     let address = null;
@@ -1552,6 +1792,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           width = Math.max(width, x);
         }
         row = r;
+        at(r);
         x = 0;
         address = null;
       }
@@ -1564,7 +1805,54 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       x += unused(x, minEndAddress - address);
       width = Math.max(width, x);
     }
-    return { spans, gaps: gaps2, width };
+    return { spans, gaps: gaps2, width, frames: /* @__PURE__ */ new Map() };
+  }
+  const depths = (m) => {
+    var _a;
+    const out = [];
+    for (const frame of m.frames) (out[_a = frame.depth] ?? (out[_a] = [])).push(frame);
+    return out;
+  };
+  const frameOfName = (item) => {
+    const at = item.name.indexOf("@");
+    return at < 0 ? "main" : item.name.slice(at + 1).split(".")[0];
+  };
+  const frameMinWidth = (fn) => (fn.length + 2) * 15 * CHAR + 2 * STACK.side;
+  function framePlacement(m, byte, rowOfDepth) {
+    const spans = /* @__PURE__ */ new Map();
+    const gaps2 = [];
+    const frames2 = /* @__PURE__ */ new Map();
+    const { unused, put, at } = placer(byte, spans, gaps2);
+    const item = new Map(m.tops.map((top) => [top.name, top]));
+    let x = 0;
+    let row = 0;
+    let width = 0;
+    depths(m).forEach((level, d) => {
+      const r = rowOfDepth[d] ?? 0;
+      if (r !== row) {
+        row = r;
+        x = 0;
+      } else if (d > 0) {
+        x += STACK.between;
+      }
+      let w = 0;
+      for (const frame of level) {
+        at(r, frame.id);
+        let fx = x + STACK.side;
+        let address = null;
+        for (const name of frame.names) {
+          const top = item.get(name);
+          if (address !== null) fx += unused(fx, top.address - address) + GAP;
+          fx += put(top, fx);
+          address = top.address + top.size;
+        }
+        w = Math.max(w, frameMinWidth(frame.fn), fx + STACK.side - x);
+      }
+      for (const frame of level) frames2.set(frame.id, { x, w, row: r });
+      x += w;
+      width = Math.max(width, x);
+    });
+    return { spans, gaps: gaps2, width, frames: frames2 };
   }
   function typeTargets(m, g) {
     const names = Object.keys(m.types);
@@ -1591,13 +1879,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return targets;
   }
-  function labelSize(boxes, label, size) {
-    const sorted = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
+  function labelSize(boxes, label, size, apart = () => "") {
+    const sorted = [...boxes].sort((a, b) => apart(a).localeCompare(apart(b)) || a.y - b.y || a.x - b.x);
     let current = size;
     for (let i = 1; i < sorted.length; i++) {
       const a = sorted[i - 1];
       const b = sorted[i];
-      if (a.y !== b.y) continue;
+      if (a.y !== b.y || apart(a) !== apart(b)) continue;
       const room = b.x + b.w / 2 - (a.x + a.w / 2) - 8;
       const half = (label(a).length + label(b).length) * CHAR / 2;
       if (half * current > room) current = room / half;
@@ -1692,10 +1980,22 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const structs = m.groups.length > 0;
     const paneChars = Math.max(...m.steps.map((step) => step.pane.length));
     const finalStdout = m.steps[m.steps.length - 1].stdout;
+    const framed = m.frames.length > 0;
+    const levels = framed ? depths(m) : [];
+    const indexOf = new Map(m.tops.map((top, i) => [top.name, i]));
+    const units = framed ? levels.map((level2) => level2.flatMap((frame) => frame.names.map((name) => indexOf.get(name)))) : m.tops.map((_, i) => [i]);
+    const frameTop = framed ? STACK.header + 6 : 0;
+    const frameBottom = framed ? STACK.bottom : 0;
+    const deepest = Math.max(0, ...m.steps.map((step) => {
+      var _a;
+      return ((_a = step.stack) == null ? void 0 : _a.length) ?? 0;
+    }));
+    const stackH = deepest * (SUSPENDED.h + SUSPENDED.gap);
     const outputLines = finalStdout ? finalStdout.replace(/\n$/, "").split("\n") : [];
     const outputChars = Math.max(0, ...outputLines.map((line) => line.length));
-    const canWrap = !stacked && !options.skipWrap && !flush && m.tops.length > 1 && !m.typed && m.references.length === 0 && m.steps.every((step) => Object.keys(step.targets).length === 0);
-    const pitch = (structs ? baseCellH + FRAME.bottom + 32 : baseCellH + 34) + rise * RISE.bottom + (structs ? FRAME.top : 0) + 30 + rise * RISE.top;
+    const canWrap = !stacked && !options.skipWrap && !flush && units.length > 1 && !m.typed && m.references.length === 0 && m.steps.every((step) => Object.keys(step.targets).length === 0);
+    const pitch = (structs ? baseCellH + FRAME.bottom + 32 : baseCellH + 34) + rise * RISE.bottom + (structs ? FRAME.top : 0) + 30 + rise * RISE.top + // Frames on separate rows keep apart.
+    (framed ? frameTop + frameBottom + 18 : 0);
     const flushRowBounds = (rows2) => rows2.map((row, r) => {
       const items = row.map((i) => m.tops[i]);
       const start = items[0].address;
@@ -1704,11 +2004,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const end = nextStart !== void 0 ? Math.max(lastEnd, nextStart) : minEndAddress !== void 0 ? Math.max(lastEnd, minEndAddress) : lastEnd;
       return { start, end };
     });
-    const plan = (rows2) => {
+    const plan = (unitRows) => {
+      const rows2 = unitRows.map((row) => row.flatMap((u) => units[u]));
       const rowOf2 = /* @__PURE__ */ new Map();
       rows2.forEach((row, r) => row.forEach((i) => rowOf2.set(m.tops[i].name, r)));
+      const rowOfDepth = [];
+      unitRows.forEach((row, r) => row.forEach((u) => rowOfDepth[u] = r));
+      const place = (byte2) => framed ? framePlacement(m, byte2, rowOfDepth) : placement(m, byte2, rowOf2, flush, minEndAddress);
       const bounds = flush ? flushRowBounds(rows2) : null;
-      const byteFor = (budget) => Math.max(
+      const framedByteFor = (budget) => {
+        const fixed = framePlacement(m, 0, rowOfDepth).width;
+        const rate = framePlacement(m, 1, rowOfDepth).width - fixed;
+        return Math.max(minByteWidth, Math.min(widest, rate > 0 ? (budget - fixed) / rate : widest));
+      };
+      const byteFor = (budget) => framed ? framedByteFor(budget) : Math.max(
         minByteWidth,
         Math.min(
           widest,
@@ -1724,7 +2033,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           })
         )
       );
-      const natural = placement(m, byteFor(MEMORY_WIDTH), rowOf2, flush, minEndAddress).width;
+      const natural = place(byteFor(MEMORY_WIDTH)).width;
       const paneSize = Math.max(
         PANE_MIN,
         Math.min(PANE_MAX, Math.floor((Math.max(360, natural + 48) - 48) / (paneChars * CHAR)))
@@ -1741,12 +2050,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       );
       const memBudget = stacked ? Math.max(MEMORY_WIDTH, others - 48, stackedColumnCap - 48) : Math.max(MEMORY_WIDTH, others - 48, besideCode - 48);
       const byte = byteFor(memBudget);
-      const placed2 = placement(m, byte, rowOf2, flush, minEndAddress);
+      const placed2 = place(byte);
       const columnW2 = Math.max(others, placed2.width + 48);
       const codeBudget = options.codeBudget !== void 0 ? options.codeBudget : stacked ? Math.max(columnW2, stackedCodeBudget) : canvasBudget - (columnW2 + COLUMN_GAP + 2 * MARGIN);
       const code22 = fitCode(codeBudget);
       const width2 = code22.width + COLUMN_GAP + columnW2;
-      return { rows: rows2, rowOf: rowOf2, code: code22, paneSize, paneChar, byte, labelExtent: labelExtent2, placed: placed2, columnW: columnW2, width: width2, cell: byte / width2 };
+      return { rows: rows2, rowOf: rowOf2, rowOfDepth, code: code22, paneSize, paneChar, byte, labelExtent: labelExtent2, placed: placed2, columnW: columnW2, width: width2, cell: byte / width2 };
     };
     const partitions = (n, count) => {
       if (count === 1) return [[Array.from({ length: n }, (_, i) => i)]];
@@ -1763,13 +2072,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       cut(0, count, []);
       return out2;
     };
-    const single = plan(partitions(m.tops.length, 1)[0]);
+    const single = plan(partitions(units.length, 1)[0]);
     const baseH = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + pitch + 132;
     const limit = Math.max(single.code.height, baseH) * WRAP_HEIGHT_FACTOR;
     let chosen = single;
-    for (let count = 2; canWrap && count <= Math.min(3, m.tops.length); count++) {
+    for (let count = 2; canWrap && count <= Math.min(3, units.length); count++) {
       if (baseH + (count - 1) * pitch > limit) break;
-      for (const rows2 of partitions(m.tops.length, count)) {
+      for (const rows2 of partitions(units.length, count)) {
         const candidate = plan(rows2);
         if (candidate.width <= single.width + 1 && candidate.cell > chosen.cell * 1.1) chosen = candidate;
       }
@@ -1890,7 +2199,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         maxCrossUpFromRow.set(r, Math.max(maxCrossUpFromRow.get(r) ?? 0, count));
       }
     }
-    const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top;
+    const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + frameTop;
     let room;
     if (flush && extraRows > 0) {
       const row0Same = sameRowMaxLevel.get(0) ?? -1;
@@ -1914,7 +2223,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       return extraMemBottom;
     };
-    const rowFoot = (r) => named + (typeRow.rowHeights.get(r) ?? 0) + rowExtraBottom(r);
+    const rowFoot = (r) => named + (typeRow.rowHeights.get(r) ?? 0) + rowExtraBottom(r) + frameBottom;
     const rowOffsets = [0];
     for (let r = 1; r <= extraRows; r++) {
       if (flush) {
@@ -1931,11 +2240,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const rowY = (name) => rowOffsets[rowOf.get(name.split(".")[0]) ?? 0] ?? 0;
     const lastExtraBottom = rowExtraBottom(extraRows);
     const paneGap = stacked ? lastExtraBottom > 0 ? 16 : flush ? 22 : 40 : 56;
-    const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap;
+    const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap + stackH;
     const paneH = 76 + labelRise + extraPaneHeight;
     const outputTop = paneTop + paneH + (stacked && flush ? 46 : 60);
     const columnH = outputLines.length ? outputTop + (outputLines.length - 1) * 36 + 14 : paneTop + paneH;
-    const codeX = MARGIN;
+    const codeX2 = MARGIN;
     let codeY;
     let columnX;
     let columnY;
@@ -1957,7 +2266,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     } else {
       const content = Math.max(codeH, columnH);
       codeY = MARGIN + (content - codeH) / 2;
-      columnX = codeX + codeW + COLUMN_GAP;
+      columnX = codeX2 + codeW + COLUMN_GAP;
       columnY = MARGIN + (content - columnH) / 2;
       width = columnX + columnW + MARGIN;
       height = MARGIN + content + MARGIN;
@@ -1969,14 +2278,30 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const ty = pane2.y + 38 + 11 + labelHeight;
     const below = pane2.y - paneGap;
     const out = [columnX + 24, columnY + outputTop];
-    const code2 = { x: codeX, y: codeY, w: codeW, h: codeH };
+    const code2 = { x: codeX2, y: codeY, w: codeW, h: codeH };
     const codeRows = placeCodeRows(rows, code2.y + 50);
     const lineY = (i) => codeRows[i][0].y;
-    const gaps2 = placed.gaps.map(([x, w, row]) => [
-      memX + x,
-      w,
-      memY + (rowOffsets[row] ?? row * pitch)
-    ]);
+    const gaps2 = placed.gaps.map(
+      ([x, w, row, frame]) => frame === void 0 ? [memX + x, w, memY + (rowOffsets[row] ?? row * pitch)] : [memX + x, w, memY + (rowOffsets[row] ?? row * pitch), frame]
+    );
+    const frameAbove = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + frameTop;
+    const frames2 = m.frames.map((frame) => {
+      const at = placed.frames.get(frame.id);
+      const y = memY + (rowOffsets[at.row] ?? 0) - frameAbove;
+      const h = frameAbove + named + frameBottom;
+      const placedFrame = { id: frame.id, fn: frame.fn, depth: frame.depth, x: memX + at.x, y, w: at.w, h };
+      if (frame.depth > 0 && at.x > 0) {
+        const sx = memX + at.x - (STACK.between + STACK.sliver) / 2;
+        placedFrame.sliver = { x: sx, y: y + STACK.header, w: STACK.sliver, h: h - STACK.header };
+      }
+      return placedFrame;
+    });
+    const suspended = Array.from({ length: deepest }, (_, k) => ({
+      x: columnX,
+      y: columnY + paneTop - stackH + k * (SUSPENDED.h + SUSPENDED.gap),
+      w: columnW * 0.86,
+      h: SUSPENDED.h
+    }));
     const colour2 = (list, i, count) => list[i % count];
     const leaves = m.leaves.map((l) => ({
       ...atLeaf(memX, memY, l, rowY),
@@ -2036,6 +2361,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       lineY,
       codeRows,
       gaps: gaps2,
+      frames: frames2,
+      suspended,
       leaves,
       groups,
       box,
@@ -2051,13 +2378,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       })),
       nameSize: labelSize(
         [...groups.filter((s) => !s.parent), ...leaves.filter((l) => !l.group)],
-        (c) => c.name,
-        26
+        (c) => c.label,
+        26,
+        frameOfName
       ),
       fieldSize: labelSize(
         leaves.filter((l) => l.group),
         (c) => c.label,
-        20
+        20,
+        frameOfName
       )
     };
     g.typeTargets = typeTargets(m, g);
@@ -2082,35 +2411,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const label = (fill) => text(cx, top + size + 1, type, size, fill, "middle");
     return c.P.typeLabel === "fill" ? rect(cx - w / 2, top, w, h, color, "none", h / 2) + label(c.P.bg) : rect(cx - w / 2, top, w, h, "none", color, h / 2, 1.5) + label(color);
   }
-  const SHOWN_DIGITS = 8;
-  const FLOAT_DIGITS = 9;
-  function shortestDecimal(value, size) {
-    if (size === 8 || Math.fround(value) !== value) return String(value);
-    for (let digits = 1; digits <= FLOAT_DIGITS; digits++) {
-      const [mantissa, exponent] = value.toExponential(digits - 1).split("e");
-      const scaled = Number(mantissa.replace(".", ""));
-      const scale = Number(exponent) - (digits - 1);
-      const fits = [scaled, scaled - 1, scaled + 1].map((candidate) => Number(`${candidate}e${scale}`)).filter((candidate) => Math.fround(candidate) === value).sort((a, b) => Math.abs(a - value) - Math.abs(b - value));
-      if (fits.length) return String(fits[0]);
-    }
-    return String(value);
-  }
-  function compact(text2) {
-    const scientific = Number(text2).toExponential();
-    return scientific.length < text2.length ? scientific : text2;
-  }
-  const significantDigits = (text2) => Number(text2).toExponential().split("e")[0].replace(/[-.]/g, "").length;
-  function displayFloat(value, size) {
-    if (Object.is(value, -0)) return "-0";
-    if (Number.isSafeInteger(value)) return compact(shortestDecimal(value, size));
-    const shortest = shortestDecimal(value, size);
-    if (significantDigits(shortest) <= SHOWN_DIGITS) return compact(shortest);
-    return "≈" + compact(String(Number(value.toPrecision(SHOWN_DIGITS))));
-  }
-  function displayNumber(value, floatSize = null) {
-    if (floatSize) return displayFloat(value, floatSize);
-    return Object.is(value, -0) ? "-0" : String(value);
-  }
   function structFrame(c, s, on, arrayGroup) {
     const { g, P } = c;
     const f = frameOf(s);
@@ -2126,7 +2426,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         Math.min(g.fieldSize, 22),
         color || P.grey,
         "middle"
-      ) : text(s.x + s.w / 2, f.y + f.h + 32, s.name, g.nameSize, color || P.grey, "middle"))
+      ) : text(s.x + s.w / 2, f.y + f.h + 32, s.label, g.nameSize, color || P.grey, "middle"))
     );
   }
   function outline(c, box, color) {
@@ -2165,9 +2465,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function memory$1(c) {
     const { g, P, step, prev, op } = c;
-    const values = op && op.kind === "write" && prev ? prev.values : step.values;
+    const values = fills(op) && prev ? prev.values : step.values;
     const at = op ? arrival(op) : 0;
-    const writing = new Set(op && op.kind === "write" ? g.cellsOf(op.name).map((l) => l.name) : []);
+    const writing = new Set(fills(op) ? g.cellsOf(op.name).map((l) => l.name) : []);
     const live = (l) => values[l.name] !== null || writing.has(l.name);
     let out = "";
     out += gaps(c, CELL);
@@ -2225,16 +2525,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "middle"
       );
       markup += rect(cell.x, cell.y, cell.w, cell.h, on ? P.panel : P.deadFill, "none", 0);
-      markup += rect(
-        cell.x + 1.5,
-        cell.y + 1.5,
-        cell.w - 3,
-        cell.h - 3,
-        "none",
-        on ? color : P.deadStroke,
-        0,
-        3
-      );
+      const border = rect(cell.x + 1.5, cell.y + 1.5, cell.w - 3, cell.h - 3, "none", on ? color : P.deadStroke, 0, 3);
+      markup += cell.ref ? border.replace("/>", ' stroke-dasharray="7 5"/>') : border;
       if (on) {
         const shown = (value) => {
           const display = typeof value === "number" ? displayNumber(value, cell.floating ? cell.size : null) : String(value);
@@ -2361,7 +2653,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const labels = paneLabels(step, c.g.paneChar).map((label) => ({ ...label, cx: x + label.cx }));
     const opStart = op && "span" in op ? op.span[0] : void 0;
     const value = labels.find((label) => !label.slot && label.start === opStart);
-    const slot = labels.find((label) => label.slot);
+    const slot2 = labels.find((label) => label.slot);
     let out = "";
     for (const part of step.types ?? []) {
       out += `<path d="M ${round(x + part.span[0] * c.g.paneChar)} ${y + 14} H ${round(x + part.span[1] * c.g.paneChar)}" stroke="${typeColour(c, part.type)}" stroke-width="3" stroke-linecap="round"/>`;
@@ -2374,9 +2666,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (current && (op == null ? void 0 : op.kind) === "convert") {
         mark = `<g transform="translate(${round(label.cx)} ${round(middle)})"><g>${pulse(arrival(op) + 0.2)}<g transform="translate(${round(-label.cx)} ${round(-middle)})">${mark}</g></g></g>`;
       }
-      if (current && clash && slot) {
+      if (current && clash && slot2) {
         mark = `<g>` + animateMotion({
-          path: `M 0 0 H ${round(slot.cx - label.cx)}`,
+          path: `M 0 0 H ${round(slot2.cx - label.cx)}`,
           keyPoints: [0, 0.75, 0],
           times: [0, 0.55, 1],
           calcMode: "linear",
@@ -2385,13 +2677,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }) + `${mark}</g>`;
       }
       out += `<g class="cv-pane-type">${mark}</g>`;
-      if (clash && (label === value || label === slot)) {
+      if (clash && (label === value || label === slot2)) {
         const w = typeLabelWidth(label.type, label.size);
         const h = label.size + 7;
         out += rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, "none", P.error, h / 2 + 4, 2.5);
       }
     }
-    if (clash && value && slot) out += text((slot.cx + value.cx) / 2, y - 48, "≠", 26, P.error, "middle");
+    if (clash && value && slot2) out += text((slot2.cx + value.cx) / 2, y - 48, "≠", 26, P.error, "middle");
     return out;
   }
   function pane(c, copying) {
@@ -2546,7 +2838,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     const y = g.lineY(step.line);
     const spans = boxes(step.line);
-    const stripeColour = (op == null ? void 0 : op.kind) === "clash" ? P.error : (op == null ? void 0 : op.kind) === "write" ? P.write : P.read;
+    const stripeColour = (op == null ? void 0 : op.kind) === "clash" ? P.error : fills(op) ? P.write : P.read;
     const continuationHeight = g.codeRows[step.line].at(-1).y - y;
     let stripe = rect(x + 8, y - 32, 4, 44 + continuationHeight, stripeColour, "none", 0);
     let highlight = spans.map(([bx, by, bw, bh]) => rect(bx, by, bw, bh, P.highlight, "none", 6)).join("");
@@ -2564,11 +2856,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     out += stripe + highlight;
     m.source.forEach((source, i) => {
+      var _a;
       out += text(x + 22, g.lineY(i), i + 1, 18, P.muted);
       const definition = /^\s*struct\b/.test(source);
+      const scope = ((_a = c.lineContext) == null ? void 0 : _a.call(c, i)) ?? c;
       for (const row of g.codeRows[i]) {
         out += colored(
-          c,
+          scope,
           x + CODE_GUTTER + row.indent * CODE_CHAR,
           row.y,
           source.slice(row.start, row.end),
@@ -2608,161 +2902,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       target.setAttribute("width", String(round(g.code.w - 24)));
       target.setAttribute("height", String(48 + g.codeRows[i].at(-1).y - g.lineY(i)));
     });
-  }
-  const hexByte = (byte) => (byte & 255).toString(16).toUpperCase().padStart(2, "0");
-  function toBytesMSB(value, size) {
-    const big = typeof value === "bigint" ? value : BigInt(Math.trunc(value));
-    const unsigned = BigInt.asUintN(size * 8, big);
-    const out = [];
-    for (let i = size - 1; i >= 0; i--) {
-      out.push(Number(unsigned >> BigInt(i * 8) & 0xffn));
-    }
-    return out;
-  }
-  function encodeBytes(value, size, littleEndian) {
-    const msb = toBytesMSB(value, size);
-    return littleEndian ? msb.reverse() : msb;
-  }
-  function decodeBytes(bytes, signed, littleEndian) {
-    const ordered = littleEndian ? [...bytes].reverse() : bytes;
-    let acc = 0n;
-    for (const b of ordered) {
-      acc = acc << 8n | BigInt(b & 255);
-    }
-    if (signed && bytes.length > 0) {
-      const bits = BigInt(bytes.length * 8);
-      const signBit = 1n << bits - 1n;
-      if (acc >= signBit) acc -= 1n << bits;
-    }
-    return acc;
-  }
-  function formatByteSlice(slice, signed, littleEndian) {
-    if (slice.length === 0 || slice.every((b) => b === null)) return null;
-    if (slice.some((b) => typeof b !== "number")) {
-      const ordered = littleEndian ? [...slice].reverse() : [...slice];
-      const hex = ordered.map((b) => typeof b === "number" ? hexByte(b) : "??").join("");
-      return { text: `0x${hex}`, poisoned: true, exact: null, numeric: null };
-    }
-    const value = decodeBytes(slice, signed, littleEndian);
-    const n = Number(value);
-    const numeric = Number.isSafeInteger(n) && BigInt(n) === value ? n : null;
-    return { text: value.toString(10), poisoned: false, exact: value, numeric };
-  }
-  function paddingRuns(items, minEnd) {
-    if (items.length === 0) return [];
-    const sorted = [...items].sort((a, b) => a.address - b.address);
-    const runs = [];
-    let cursor = sorted[0].address;
-    for (const item of sorted) {
-      if (item.address > cursor) {
-        runs.push({ start: cursor, size: item.address - cursor });
-      }
-      cursor = Math.max(cursor, item.address + item.size);
-    }
-    if (minEnd !== void 0 && minEnd > cursor) {
-      runs.push({ start: cursor, size: minEnd - cursor });
-    }
-    return runs;
-  }
-  class Integer {
-    constructor(size, signed) {
-      __publicField(this, "size");
-      __publicField(this, "signed");
-      this.size = size;
-      this.signed = signed;
-      Object.freeze(this);
-    }
-    /** `value` converted to this type: its low bits, as every conversion keeps them. */
-    wrap(value) {
-      return this.signed ? BigInt.asIntN(8 * this.size, value) : BigInt.asUintN(8 * this.size, value);
-    }
-    holds(value) {
-      return this.wrap(value) === value;
-    }
-  }
-  const INTEGERS = Object.freeze({
-    "signed char": new Integer(1, true),
-    "unsigned char": new Integer(1, false),
-    short: new Integer(2, true),
-    "unsigned short": new Integer(2, false),
-    int: new Integer(4, true),
-    "unsigned int": new Integer(4, false),
-    long: new Integer(8, true),
-    "unsigned long": new Integer(8, false),
-    "long long": new Integer(8, true),
-    "unsigned long long": new Integer(8, false)
-  });
-  const ALIASES = Object.freeze({
-    byte: "unsigned char",
-    size_t: "unsigned long",
-    ptrdiff_t: "long",
-    intptr_t: "long",
-    uintptr_t: "unsigned long",
-    int8_t: "signed char",
-    uint8_t: "unsigned char",
-    int16_t: "short",
-    uint16_t: "unsigned short",
-    int32_t: "int",
-    uint32_t: "unsigned int",
-    int64_t: "long",
-    uint64_t: "unsigned long",
-    int_least8_t: "signed char",
-    uint_least8_t: "unsigned char",
-    int_least16_t: "short",
-    uint_least16_t: "unsigned short",
-    int_least32_t: "int",
-    uint_least32_t: "unsigned int",
-    int_least64_t: "long",
-    uint_least64_t: "unsigned long",
-    int_fast8_t: "signed char",
-    uint_fast8_t: "unsigned char",
-    int_fast16_t: "long",
-    uint_fast16_t: "unsigned long",
-    int_fast32_t: "long",
-    uint_fast32_t: "unsigned long",
-    int_fast64_t: "long",
-    uint_fast64_t: "unsigned long",
-    intmax_t: "long",
-    uintmax_t: "unsigned long",
-    signed: "int",
-    unsigned: "unsigned int",
-    "signed int": "int",
-    "short int": "short",
-    "signed short": "short",
-    "unsigned short int": "unsigned short",
-    "long int": "long",
-    "signed long": "long",
-    "unsigned long int": "unsigned long",
-    "long long int": "long long",
-    "signed long long": "long long",
-    "unsigned long long int": "unsigned long long"
-  });
-  const bareSpelling = (spelling) => spelling.replace(/^const /, "").replace(/^std::/, "");
-  function integerSpelled(spelling, aliases = {}) {
-    const name = integerName(spelling, aliases);
-    return name === null ? null : INTEGERS[name];
-  }
-  function integerName(spelling, aliases = {}) {
-    const name = bareSpelling(spelling);
-    const known = Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
-    const canonical = Object.hasOwn(INTEGERS, known) || !Object.hasOwn(aliases, name) ? known : aliases[name];
-    return Object.hasOwn(INTEGERS, canonical) ? canonical : null;
-  }
-  function integerLiteral(spelling) {
-    const match = spelling.trim().match(/^([-+]?)\s*(0[xX][0-9a-fA-F']+|0[bB][01']+|0[0-7']*|[1-9][0-9']*)(?:[uU](?:ll|LL|[lLzZ])?|(?:ll|LL|[lLzZ])[uU]?)?$/);
-    if (!match || /^0[xXbB]'|''|'$/.test(match[2])) return null;
-    const digits = match[2].replaceAll("'", "");
-    const octal = /^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits;
-    const value = BigInt(octal);
-    return match[1] === "-" ? -value : value;
-  }
-  const POISONED_HEX = /^0x(?=(?:[0-9A-F]{2}|\?\?)*\?\?)(?:[0-9A-F]{2}|\?\?)+$/;
-  function convertOperand(previous, op) {
-    var _a;
-    const part = (_a = previous.types) == null ? void 0 : _a.find(
-      (t) => !t.slot && t.type === op.from && t.span[0] >= op.span[0] && t.span[1] <= op.span[1]
-    );
-    return integerLiteral(previous.pane.slice(...(part == null ? void 0 : part.span) ?? op.span).replace(/^\((.*)\)$/, "$1"));
   }
   const BYTE_CELL_HEIGHT = 88;
   const BYTE_CELL_MAX_HEIGHT = 108;
@@ -3236,16 +3375,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const color = l.from.color;
     const head = `<path d="M -11 -6.5 L 0 0 L -11 6.5 Z" fill="${color}" transform="translate(${round(x)} ${y}) rotate(90)"/>`;
     const growing = grow !== null ? ` data-grow="${round(grow)}"` : "";
+    const dash = "ref" in l.from && l.from.ref && grow === null ? ' stroke-dasharray="9 6"' : "";
     return dim(
       c,
       l.from.name,
-      `<g>` + (fadeOut !== null ? fade(1, 0, 0.3, fadeOut) : "") + `<path d="${l.d}" fill="none" stroke="${c.P.bg}" stroke-width="9"${growing}/><path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}/>` + (grow !== null ? `<g opacity="0">${fade(0, 1, 0.15, grow + 0.5)}${head}</g>` : head) + "</g>"
+      `<g>` + (fadeOut !== null ? fade(1, 0, 0.3, fadeOut) : "") + `<path d="${l.d}" fill="none" stroke="${c.P.bg}" stroke-width="9"${growing}/><path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}${dash}/>` + (grow !== null ? `<g opacity="0">${fade(0, 1, 0.15, grow + 0.5)}${head}</g>` : head) + "</g>"
     );
   }
   function arrows(c) {
     const { g, step, prev, op } = c;
     const now = links(g, step);
-    const writesPointer = op && op.kind === "write" && g.cellsOf(op.name).some((l) => l.kind === "ptr");
+    const writesPointer = fills(op) && g.cellsOf(op.name).some((l) => l.kind === "ptr");
     if (writesPointer && prev) {
       const at = arrival(op);
       const changed = new Set(g.cellsOf(op.name).map((l) => l.name));
@@ -3778,14 +3918,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     scene: bitsScene,
     stepSeconds: bitStepSeconds
   };
-  function scene(c) {
+  function scene$1(c) {
     const { step, prev, animate } = c;
     const lineChanged = animate && prev !== null && prev.line !== step.line;
     const copying = animate && copies(c.m.steps, c.index);
     const oldLine = lineChanged && prev ? prev.line : null;
     return code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory$1(c) + pane(c, copying) + output(c) + transfers(c);
   }
-  function describe(c) {
+  function describe$1(c) {
     const { m, S, step } = c;
     const op = step.op;
     if (!op) return format(S.copy, { line: step.line + 1, code: m.source[step.line] });
@@ -3806,6 +3946,404 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       maxScale: MAX_SCALE
     },
     byteOrder: false,
+    scene: scene$1,
+    describe: describe$1,
+    stepSeconds: (m, index) => stepSeconds(m.steps, index)
+  };
+  const frameOfKey = (name) => frameOfName({ name });
+  const shownCache = /* @__PURE__ */ new WeakMap();
+  function activations(m) {
+    const cached = shownCache.get(m);
+    if (cached) return cached;
+    const depth = new Map(m.frames.map((frame) => [frame.id, frame.depth]));
+    const occupant = ["main"];
+    const live = /* @__PURE__ */ new Set(["main"]);
+    const entered = /* @__PURE__ */ new Set(["main"]);
+    const last = /* @__PURE__ */ new Map();
+    const held = /* @__PURE__ */ new Map();
+    const cells2 = new Map(m.leaves.map((leaf) => [leaf.name, leaf]));
+    const out = [];
+    for (const step of m.steps) {
+      const op = step.op;
+      if ((op == null ? void 0 : op.kind) === "alloc") {
+        const d = depth.get(op.frame) ?? 0;
+        occupant[d] = op.frame;
+        live.add(op.frame);
+      } else if ((op == null ? void 0 : op.kind) === "enter") {
+        entered.add(op.frame);
+      } else if ((op == null ? void 0 : op.kind) === "return") {
+        live.delete(op.frame);
+      }
+      const ghosts2 = /* @__PURE__ */ new Map();
+      for (const [name, value] of Object.entries(step.values)) {
+        const leaf = cells2.get(name);
+        if (!leaf) continue;
+        const frame = frameOfKey(name);
+        if (value === null && !live.has(frame) && last.has(name)) ghosts2.set(name, last.get(name));
+        const stale = held.get(`${leaf.address}:${leaf.size}`);
+        if (value === "?" && stale && stale.name !== name) ghosts2.set(name, stale.value);
+        if (value !== null && value !== "?") {
+          last.set(name, String(value));
+          held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });
+        }
+      }
+      const frames2 = /* @__PURE__ */ new Map();
+      for (const id of occupant) if (id) frames2.set(id, live.has(id) ? "live" : "dead");
+      out.push({ frames: frames2, entered: new Set(entered), ghosts: ghosts2 });
+    }
+    shownCache.set(m, out);
+    return out;
+  }
+  const paramsCache = /* @__PURE__ */ new WeakMap();
+  function params(m) {
+    let set = paramsCache.get(m);
+    if (!set) {
+      set = new Set(m.trace.variables.filter((v) => v.param).map((v) => scoped(v.name, v.frame)));
+      paramsCache.set(m, set);
+    }
+    return set;
+  }
+  function visible(m, shown, name) {
+    const frame = frameOfKey(name);
+    if (!shown.frames.has(frame)) return false;
+    return shown.entered.has(frame) || params(m).has(name.split(".")[0]);
+  }
+  function scopedGeometry(m, g, shown, frame) {
+    const show2 = (name) => visible(m, shown, name);
+    return {
+      ...g,
+      leaves: g.leaves.filter((leaf) => show2(leaf.name)),
+      groups: g.groups.filter((group) => show2(group.name)),
+      gaps: g.gaps.filter(([, , , owner]) => owner === void 0 || shown.frames.has(owner)),
+      typeLabels: g.typeLabels.filter((label) => show2(label.name)),
+      tags: g.tags.filter((tag) => show2(tag.target)),
+      frames: g.frames.filter((placed) => shown.frames.has(placed.id)),
+      owner: (token) => g.owner(scoped(token, frame)),
+      typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)]
+    };
+  }
+  function frameOfLine(m, line) {
+    const frame = m.frames.find((f) => f.fn !== "main" && f.line <= line && line <= f.end);
+    return (frame == null ? void 0 : frame.id) ?? "main";
+  }
+  function resolveContext(c) {
+    const shown = activations(c.m)[c.index];
+    const g = scopedGeometry(c.m, c.g, shown, c.step.frame);
+    const lines = /* @__PURE__ */ new Map();
+    const lineContext = (line) => {
+      const frame = frameOfLine(c.m, line);
+      let lg = lines.get(frame);
+      if (!lg) lines.set(frame, lg = { ...g, owner: (token) => c.g.owner(scoped(token, frame)) });
+      return { ...c, g: lg };
+    };
+    return { ...c, g, lineContext };
+  }
+  const callerContext = (c, s) => ({
+    ...c,
+    g: { ...c.g, owner: (token) => c.g.owner(scoped(token, s.frame)) }
+  });
+  function previousContext(c) {
+    if (!c.prev) return null;
+    const shown = activations(c.m)[c.index - 1];
+    return { ...c, step: c.prev, g: scopedGeometry(c.m, c.g, shown, c.prev.frame), op: null, animate: false };
+  }
+  const BOOKKEEPING = 16;
+  function sliverTargets(m, g, shown) {
+    return g.frames.filter((placed) => placed.sliver && shown.frames.has(placed.id)).map((placed) => {
+      var _a, _b;
+      const frame = m.frames.find((f) => f.id === placed.id);
+      const call = m.steps.find((step) => {
+        var _a2;
+        return ((_a2 = step.op) == null ? void 0 : _a2.kind) === "call" && step.op.frame === frame.id;
+      });
+      const caller = (_a = call == null ? void 0 : call.stack) == null ? void 0 : _a.at(-1);
+      const base = frame.base ?? 0;
+      const callerFn = caller ? ((_b = m.frames.find((f) => f.id === caller.frame)) == null ? void 0 : _b.fn) ?? "main" : "main";
+      return {
+        ...placed.sliver,
+        type: "",
+        note: [
+          `${base}–${base + 7}  saved bp`,
+          `${base + 8}–${base + BOOKKEEPING - 1}  return address (${callerFn}:${((caller == null ? void 0 : caller.line) ?? 0) + 1})`
+        ].join("\n")
+      };
+    });
+  }
+  function stackFrame(c, f, state, active) {
+    const { P } = c;
+    const dead = state === "dead";
+    const stroke = active ? P.read : dead ? P.deadStroke : P.muted;
+    const dash = dead ? ' stroke-dasharray="6 5"' : "";
+    const header = active ? P.read : dead ? "none" : P.deadStroke;
+    let out = `<rect x="${round(f.x)}" y="${round(f.y)}" width="${round(f.w)}" height="${round(f.h)}" fill="${dead ? "none" : P.panel}" fill-opacity="0.35" stroke="${stroke}" stroke-width="2"${dash}/>`;
+    out += `<rect x="${round(f.x)}" y="${round(f.y)}" width="${round(f.w)}" height="${STACK.header}" fill="${header}" fill-opacity="${active ? 0.3 : 0.45}" stroke="${stroke}" stroke-width="2"${dash}/>`;
+    out += text(f.x + 10, f.y + STACK.header - 7, f.fn, 17, active ? P.fg : P.muted);
+    if (f.sliver) out += sliver(c, f.sliver, dead);
+    return dead ? `<g opacity="0.55">${out}</g>` : out;
+  }
+  function sliver(c, s, dead) {
+    const { P } = c;
+    const lines = [0.3, 0.5, 0.7].map((k) => `<circle cx="${round(s.x + s.w / 2)}" cy="${round(s.y + s.h * k)}" r="1.8" fill="${P.muted}"/>`).join("");
+    return `<rect x="${round(s.x)}" y="${round(s.y)}" width="${round(s.w)}" height="${round(s.h)}" fill="${P.deadFill}" stroke="${P.deadStroke}" stroke-width="1.5"${dead ? ' stroke-dasharray="4 4"' : ""}/>` + lines;
+  }
+  function frames(c) {
+    const shown = activations(c.m)[c.index];
+    const before = c.animate && c.index > 0 ? activations(c.m)[c.index - 1] : shown;
+    const active = c.step.frame ?? "main";
+    const op = c.op;
+    let out = "";
+    for (const f of c.g.frames) {
+      const state = shown.frames.get(f.id);
+      const drawn = stackFrame(c, f, state, f.id === active);
+      if (!before.frames.has(f.id) || (op == null ? void 0 : op.kind) === "alloc" && op.frame === f.id) {
+        out += `<g opacity="0">${fade(0, 1, 0.45, 0.15)}${drawn}</g>`;
+      } else if (before.frames.get(f.id) !== state && (op == null ? void 0 : op.kind) === "return") {
+        const was = stackFrame(c, f, before.frames.get(f.id), true);
+        const at = arrival(op);
+        out += `<g>${fade(1, 0, 0.5, at)}${was}</g><g opacity="0">${fade(0, 1, 0.5, at)}${drawn}</g>`;
+      } else {
+        out += drawn;
+      }
+    }
+    return out;
+  }
+  function ghosts(c) {
+    const { g, P } = c;
+    const shown = activations(c.m)[c.index];
+    let out = "";
+    for (const leaf of g.leaves) {
+      const ghost = shown.ghosts.get(leaf.name);
+      if (ghost === void 0) continue;
+      const fresh = c.step.values[leaf.name] === " ";
+      if (fresh) {
+        out += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
+      }
+      const size = Math.min(26, (leaf.w - 14) / (ghost.length * 0.6));
+      out += `<text x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
+    }
+    return out;
+  }
+  let hatchSeq = 0;
+  const hatchIds = /* @__PURE__ */ new WeakMap();
+  const hatchId = (c) => {
+    let id = hatchIds.get(c.m);
+    if (!id) hatchIds.set(c.m, id = `cv-stale-${++hatchSeq}`);
+    return id;
+  };
+  const hatch = (c) => `<defs><pattern id="${hatchId(c)}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="4.5" y1="0" x2="4.5" y2="9" stroke="${c.P.deadStroke}" stroke-width="2"/></pattern></defs>`;
+  function unghosted(c) {
+    const shown = activations(c.m)[c.index];
+    const values = { ...c.step.values };
+    for (const name of shown.ghosts.keys()) if (values[name] === "?") values[name] = " ";
+    return { ...c, step: { ...c.step, values } };
+  }
+  function undefinedRead(c) {
+    const { P } = c;
+    const op = c.step.op;
+    if ((op == null ? void 0 : op.kind) !== "read" || op.value !== "?") return "";
+    const cell = c.g.box(op.name);
+    if (!cell) return "";
+    const w = 46;
+    const x = cell.x + cell.w - w - 2;
+    const y = cell.y - 26;
+    return `<g opacity="${c.animate ? 0 : 1}">${c.animate ? fade(0, 1, 0.3, arrival(op) - 0.3) : ""}<rect x="${round(x)}" y="${round(y)}" width="${w}" height="18" rx="4" fill="${P.bg}" stroke="${P.error}" stroke-width="1.5"/>` + text(x + w / 2, y + 13.5, "⚠ UB", 12, P.error, "middle") + "</g>";
+  }
+  function cells(raw) {
+    var _a;
+    const c = unghosted(raw);
+    const prev = previousContext(c);
+    if (!c.animate || !prev) return ghosts(c) + memory$1(c) + undefinedRead(c);
+    const before = new Set(prev.g.leaves.map((leaf) => leaf.name));
+    const fresh = (name) => !before.has(name.split(".")[0]) && !before.has(name);
+    const only = (keep) => ({
+      ...c.g,
+      leaves: c.g.leaves.filter((leaf) => keep(leaf.name)),
+      groups: c.g.groups.filter((group) => keep(group.name)),
+      typeLabels: c.g.typeLabels.filter((label) => keep(label.name)),
+      gaps: []
+    });
+    const old = { ...c, g: only((name) => !fresh(name)) };
+    const appearing = { ...c, g: only(fresh), op: null };
+    const begin = ((_a = c.op) == null ? void 0 : _a.kind) === "enter" ? 0.4 : 0.3;
+    return ghosts(c) + memory$1(old) + `<g opacity="0">${fade(0, 1, 0.45, begin)}${ghosts(appearing)}${memory$1(appearing)}</g>` + undefinedRead(c);
+  }
+  function paramSpan(source) {
+    const open = source.indexOf("(");
+    const close = source.lastIndexOf(")");
+    return open < 0 || close <= open + 1 ? null : [open + 1, close];
+  }
+  const codeX = (g, line, col) => {
+    const row = g.codeRows[line].find((r) => r.start <= col && col <= r.end) ?? g.codeRows[line][0];
+    return g.code.x + CODE_GUTTER + (row.indent + col - row.start) * CODE_CHAR;
+  };
+  function beams(c) {
+    const { m, g, P, op } = c;
+    if ((op == null ? void 0 : op.kind) !== "alloc") return "";
+    const frame = m.frames.find((f) => f.id === op.frame);
+    const span = paramSpan(m.source[frame.line]);
+    if (!span) return "";
+    const x0 = codeX(g, frame.line, span[0]);
+    const x1 = codeX(g, frame.line, span[1]);
+    const y = g.lineY(frame.line);
+    let out = `<rect x="${round(x0 - 3)}" y="${y - 30}" width="${round(x1 - x0 + 6)}" height="40" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`;
+    for (const leaf of g.leaves) {
+      if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+      out += `<path d="M ${round(x1 + 4)} ${y - 10} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+    }
+    return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
+  }
+  function jumps(c) {
+    const { m, g, P, step } = c;
+    const stack = step.stack ?? [];
+    const running = [...stack.slice(1).map((s) => s.frame), step.frame].filter(Boolean);
+    let out = "";
+    stack.forEach((s, k) => {
+      var _a;
+      const callee = m.frames.find((f) => f.id === running[k]);
+      if (!callee) return;
+      const from = g.lineY(s.line) - 10;
+      const to = g.lineY(callee.line) - 10;
+      const x = g.code.x + 8;
+      const bend = x - 14 - 6 * k;
+      const d = `M ${x} ${from} C ${bend} ${from}, ${bend} ${to}, ${x + 4} ${to}`;
+      const fresh = c.animate && ((_a = c.op) == null ? void 0 : _a.kind) === "enter" && c.op.frame === callee.id;
+      const arc = `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/><path d="M -7 -4.5 L 0 0 L -7 4.5 Z" fill="${P.read}" transform="translate(${x + 4} ${to})"/>`;
+      out += fresh ? `<g opacity="0">${fade(0, 1, 0.4, 0.1)}${arc}</g>` : arc;
+    });
+    return out;
+  }
+  function implicitReturn(c) {
+    const { m, g, P, step } = c;
+    const frame = m.frames.find((f) => f.id === (step.frame ?? "main"));
+    if (!frame || step.line !== frame.end || step.op || !/^return\b/.test(step.pane)) return "";
+    const label = step.pane + ";";
+    const size = CODE_SIZE * 0.7;
+    const w = label.length * size * 0.6 + 16;
+    const x = codeX(g, frame.end, 0) + 4 * CODE_CHAR;
+    const y = g.lineY(frame.end) - CODE_SIZE - 14;
+    const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
+    return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${pill2}</g>` : pill2;
+  }
+  function suspendedPane(c, s, at) {
+    const { P } = c;
+    const size = round(c.g.paneSize * SUSPENDED.scale);
+    const char = c.g.paneChar * SUSPENDED.scale;
+    const x = at.x + 12;
+    const y = at.y + at.h / 2 + size * 0.36;
+    return `<rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(callerContext(c, s), x, y, s.pane, size);
+  }
+  const slot = (g, depth, k) => g.suspended[g.suspended.length - depth + k];
+  function paneStack(c) {
+    var _a;
+    const { g, step, prev, op } = c;
+    const stack = step.stack ?? [];
+    let out = "";
+    stack.forEach((s, k) => {
+      const at = slot(g, stack.length, k);
+      const drawn = suspendedPane(c, s, at);
+      if (c.animate && (op == null ? void 0 : op.kind) === "call" && k === stack.length - 1) {
+        out += `<g opacity="0">${fade(0, 1, 0.3, T.call - 0.3)}${drawn}</g>`;
+      } else {
+        out += drawn;
+      }
+    });
+    if (c.animate && (op == null ? void 0 : op.kind) === "call" && prev) {
+      const to = slot(g, stack.length, stack.length - 1);
+      const k = SUSPENDED.scale;
+      const dx = to.x + 12 - g.tx * k;
+      const dy = to.y + to.h / 2 + 4 - g.ty * k;
+      out += `<g>${fade(1, 0, 0.25, T.call - 0.25)}<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} ${round(dy)}`, dur: T.call - 0.1 }) + `<g>${animateTransform({ type: "scale", from: 1, to: k, dur: T.call - 0.1 })}` + colored(callerContext(c, ((_a = prev.stack) == null ? void 0 : _a.at(-1)) ?? { frame: prev.frame ?? "main", line: prev.line, pane: prev.pane, call: op.span }), g.tx, g.ty, prev.pane) + "</g></g></g>";
+    }
+    if (c.animate && (op == null ? void 0 : op.kind) === "return" && prev) {
+      const callers = prev.stack ?? [];
+      const s = callers.at(-1);
+      if (s) {
+        const from = slot(g, callers.length, callers.length - 1);
+        out += `<g>${fade(1, 0, 0.3, 0.3)}${suspendedPane(c, s, from)}</g>`;
+      }
+    }
+    return out;
+  }
+  function stackTethers(c) {
+    const { g, P, step } = c;
+    const stack = step.stack ?? [];
+    const right = g.code.x + g.code.w;
+    return stack.map((s, k) => {
+      const at = slot(g, stack.length, k);
+      const mid = at.y + at.h / 2;
+      const x = round(right + 14 + 4 * k);
+      return `<path d="M ${round(right + 5)} ${g.lineY(s.line) - 10} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+    }).join("");
+  }
+  function callFlights(c) {
+    var _a;
+    const { g, P, op, prev } = c;
+    if (!op || !prev) return "";
+    const p = (...values) => values.map(round).join(" ");
+    const centre = (span) => g.tx + (span[0] + span[1]) / 2 * g.paneChar;
+    const ty = g.ty - 11;
+    if (op.kind === "pass") {
+      const cell = g.box(op.name);
+      if (!cell) return "";
+      const sx = centre(op.span);
+      const ex = cell.x + cell.w / 2;
+      const ey = cell.y + cell.h / 2;
+      return valueBox(c, op.value, P.write, `M ${p(sx, ty)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ey)}`, departure(op), T.travel, arrival(op));
+    }
+    if (op.kind === "return" && "value" in op) {
+      const s = (_a = prev.stack) == null ? void 0 : _a.at(-1);
+      const frame = c.g.frames.find((f) => f.id === op.frame);
+      if (!s || !frame) return "";
+      const ex = centre([s.call[0], s.call[0] + op.value.length]);
+      const sx = frame.x + frame.w / 2;
+      const sy = frame.y + frame.h - 20;
+      return valueBox(c, op.value, P.read, `M ${p(sx, sy)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
+    }
+    return "";
+  }
+  function callPane(c) {
+    var _a, _b;
+    const { op } = c;
+    const copying = c.animate && (copies(c.m.steps, c.index) || (op == null ? void 0 : op.kind) === "enter");
+    if ((op == null ? void 0 : op.kind) === "call") return pane({ ...c, op: null, prev: null }, false);
+    const waiting = (_b = (_a = c.prev) == null ? void 0 : _a.stack) == null ? void 0 : _b.at(-1);
+    if ((op == null ? void 0 : op.kind) === "return" && c.animate && waiting) {
+      const at = arrival(op);
+      const caller = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
+      const calling = callerContext({ ...c, step: caller, op: null, prev: null }, waiting);
+      return `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g><g>${fade(1, 0, 0.3, 0.15)}${previousPane(c)}</g><g opacity="0">${fade(0, 1, 0.3, 0.35)}${hide(at)}${pane(calling, false)}</g><g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`;
+    }
+    return pane(c, copying);
+  }
+  function previousPane(c) {
+    const prev = previousContext(c);
+    return prev ? pane({ ...prev, prev: null }, false) : "";
+  }
+  function scene(c) {
+    const { step, prev, animate } = c;
+    const lineChanged = animate && prev !== null && prev.line !== step.line;
+    const oldLine = lineChanged && prev ? prev.line : null;
+    return hatch(c) + code(c, oldLine) + jumps(c) + beams(c) + implicitReturn(c) + stackTethers(c) + tether(c, oldLine) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + output(c) + transfers(c) + callFlights(c);
+  }
+  const fnOf = (c, frame) => {
+    var _a;
+    return ((_a = c.m.frames.find((f) => f.id === frame)) == null ? void 0 : _a.fn) ?? frame;
+  };
+  function describe(c) {
+    const { S, op } = c;
+    if ((op == null ? void 0 : op.kind) === "alloc" || (op == null ? void 0 : op.kind) === "call" || (op == null ? void 0 : op.kind) === "enter" || (op == null ? void 0 : op.kind) === "return") {
+      return format(S[op.kind], { ...op, frame: fnOf(c, op.frame) });
+    }
+    if ((op == null ? void 0 : op.kind) === "pass") return format(S.pass, { ...op, name: codeName(op.name.split("@")[0]) });
+    if (op && "name" in op && typeof op.name === "string") {
+      return describe$1({ ...c, op: { ...op, name: op.name.replace(/@[^.]+/, "") } });
+    }
+    return describe$1(c);
+  }
+  const CALLS_VIEW = {
+    sizing: { stackBelow: STACK_BELOW, maxScale: MAX_SCALE },
+    byteOrder: false,
+    resolveContext,
     scene,
     describe,
     stepSeconds: (m, index) => stepSeconds(m.steps, index)
@@ -4672,15 +5210,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       ubId,
       minEndAddress: sim.endAddress,
       paddingByte(addr) {
-        const slot = sim.bytes[addr - sim.baseAddress];
-        if (!slot || !slot.corrupted) return null;
+        const slot2 = sim.bytes[addr - sim.baseAddress];
+        if (!slot2 || !slot2.corrupted) return null;
         const revealAt = isPunWrite && sim.activePun ? at + 0.08 * Math.max(0, addr - sim.activePun.targetAddress) : at;
         return {
-          value: slot.after,
-          beforeValue: slot.before,
+          value: slot2.after,
+          beforeValue: slot2.before,
           corrupted: true,
-          corruptedBefore: slot.corruptedBefore,
-          corruptedNow: slot.corruptedNow,
+          corruptedBefore: slot2.corruptedBefore,
+          corruptedNow: slot2.corruptedNow,
           revealAt
         };
       },
@@ -4713,16 +5251,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const bytes = [];
         for (let k = 0; k < leaf.size; k++) {
           const addr = leaf.address + k;
-          const slot = sim.bytes[addr - sim.baseAddress];
-          if (!slot) continue;
-          if (slot.corruptedNow) corruptedNow = true;
+          const slot2 = sim.bytes[addr - sim.baseAddress];
+          if (!slot2) continue;
+          if (slot2.corruptedNow) corruptedNow = true;
           const revealAt = isPunWrite && sim.activePun ? at + 0.08 * Math.max(0, addr - sim.activePun.targetAddress) : isDestTileStore ? at + 0.08 * k : at;
           bytes.push({
-            before: slot.before,
-            after: slot.after,
-            corrupted: slot.corrupted,
-            corruptedNow: slot.corruptedNow,
-            poisoned: !allUnknown && slot.after === "?",
+            before: slot2.before,
+            after: slot2.after,
+            corrupted: slot2.corrupted,
+            corruptedNow: slot2.corruptedNow,
+            poisoned: !allUnknown && slot2.after === "?",
             revealAt
           });
         }
@@ -4888,10 +5426,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const readDur = Math.max(0.45, Math.min(0.85, at - dep - readStagger * Math.max(0, count - 1)));
       for (let k = 0; k < count; k++) {
         const addr = stripSource.targetAddress + k;
-        const slot = sim.bytes[addr - sim.baseAddress];
+        const slot2 = sim.bytes[addr - sim.baseAddress];
         const bval = stripSource.bytes[k];
         const label = typeof bval === "number" ? hexByte(bval) : "??";
-        const isOobSlot = slot && (slot.status === "padding" || slot.status === "foreign");
+        const isOobSlot = slot2 && (slot2.status === "padding" || slot2.status === "foreign");
         const isBad = stripSource.mode === "store" ? bval === "?" || stripSource.direction === "larger" && Boolean(isOobSlot) : Boolean(isOobSlot) || bval === "?";
         const tx = tilesX + k * (tileW + tileGap);
         const isReadPhase = stripSource.mode === "read";
@@ -5014,7 +5552,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     scene: punningScene,
     stepSeconds: punningStepSeconds
   };
-  const viewOf = (m) => m.trace.punning ? PUNNING_VIEW : m.trace.bits ? BITS_VIEW : DEFAULT_VIEW;
+  const viewOf = (m) => m.trace.punning ? PUNNING_VIEW : m.trace.bits ? BITS_VIEW : m.trace.frames ? CALLS_VIEW : DEFAULT_VIEW;
   const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
   const DEFAULT_MIN_CODE_PX = 12;
   const FALLBACK_CONTROLS_HEIGHT = 78;
@@ -5082,6 +5620,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "typeBox");
       __publicField(this, "P");
       __publicField(this, "g");
+      /** The geometry the last step drew, as its view scoped it. */
+      __publicField(this, "shown", null);
       __publicField(this, "stacked", null);
       __publicField(this, "layoutConfig");
       __publicField(this, "layoutWidth");
@@ -5230,6 +5770,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         littleEndian: opts.littleEndian
       };
       const ctx = this.view.resolveContext ? this.view.resolveContext(c) : c;
+      this.shown = ctx.g;
       this.svg.setAttribute("viewBox", `0 0 ${Math.ceil(g.width)} ${Math.ceil(g.height)}`);
       let maxWidth = Math.ceil(g.width * this.effectiveMaxScale);
       if (maxStageHeight !== null && g.height > 0) {
@@ -5241,7 +5782,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       placeLineTargets(g, this.lines);
       this.finishPaths();
       this.seek(0);
-      return { description: (this.view.describe ?? describe)(ctx) };
+      return { description: (this.view.describe ?? describe$1)(ctx) };
     }
     finishPaths() {
       for (const path of this.scene.querySelectorAll(
@@ -5441,7 +5982,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         this.view,
         layoutConfig
       );
-      this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.g);
+      this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.shown ?? this.stage.g);
       this.transport = new Transport({
         root: this.hostShell.root,
         svg: this.stage.svg,

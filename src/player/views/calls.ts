@@ -1,0 +1,565 @@
+// Function execution view: stack frames, suspended callers, and the call choreography (#92).
+import { codeName } from '../../core/arrays.ts';
+import type { Span, Suspended, TraceStep } from '../../core/trace_format.ts';
+import { animateTransform } from '../anim/track.ts';
+import { CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
+import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
+import { type PreparedModel, arrival, copies, departure, scoped, stepSeconds } from '../model.ts';
+import { code, tether } from '../parts/code_panel.ts';
+import { transfers, valueBox } from '../parts/flights.ts';
+import type { SceneContext } from '../parts/focus.ts';
+import { arrows } from '../parts/links.ts';
+import { memory } from '../parts/memory_cells.ts';
+import { output } from '../parts/output.ts';
+import { colored, pane } from '../parts/pane.ts';
+import { fade, format, hide, rect, round, show, text } from '../svg.ts';
+import { describe as describeStep } from './default.ts';
+import type { TraceView } from './index.ts';
+
+// ---------------------------------------------------------------------------------------------
+// Activations: which frames show at each step, and what their cells still hold.
+
+type FrameState = 'live' | 'dead';
+
+interface Shown {
+  /** The frames drawn, one per depth: the last allocated there, live or torn down. */
+  frames: Map<string, FrameState>;
+  /** The frames whose locals have been allocated, at entry. */
+  entered: Set<string>;
+  /** What a cell no longer holds, by name: a torn-down frame's last values, and the stale
+   * value under a fresh frame's uninitialized cell. */
+  ghosts: Map<string, string>;
+}
+
+const frameOfKey = (name: string): string => frameOfName({ name });
+
+const shownCache = new WeakMap<PreparedModel, Shown[]>();
+
+function activations(m: PreparedModel): Shown[] {
+  const cached = shownCache.get(m);
+  if (cached) return cached;
+  const depth = new Map(m.frames.map(frame => [frame.id, frame.depth]));
+  const occupant: string[] = ['main'];
+  const live = new Set(['main']);
+  const entered = new Set(['main']);
+  // The last value each cell held, and the cell that last held a value at each address.
+  const last = new Map<string, string>();
+  const held = new Map<string, { name: string; value: string }>();
+  const cells = new Map(m.leaves.map(leaf => [leaf.name, leaf]));
+  const out: Shown[] = [];
+  for (const step of m.steps) {
+    const op = step.op;
+    if (op?.kind === 'alloc') {
+      const d = depth.get(op.frame) ?? 0;
+      occupant[d] = op.frame;
+      live.add(op.frame);
+    } else if (op?.kind === 'enter') {
+      entered.add(op.frame);
+    } else if (op?.kind === 'return') {
+      live.delete(op.frame);
+    }
+    const ghosts = new Map<string, string>();
+    for (const [name, value] of Object.entries(step.values)) {
+      const leaf = cells.get(name);
+      if (!leaf) continue;
+      const frame = frameOfKey(name);
+      if (value === null && !live.has(frame) && last.has(name)) ghosts.set(name, last.get(name)!);
+      const stale = held.get(`${leaf.address}:${leaf.size}`);
+      if (value === '?' && stale && stale.name !== name) ghosts.set(name, stale.value);
+      if (value !== null && value !== '?') {
+        last.set(name, String(value));
+        held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });
+      }
+    }
+    const frames = new Map<string, FrameState>();
+    for (const id of occupant) if (id) frames.set(id, live.has(id) ? 'live' : 'dead');
+    out.push({ frames, entered: new Set(entered), ghosts });
+  }
+  shownCache.set(m, out);
+  return out;
+}
+
+const paramsCache = new WeakMap<PreparedModel, Set<string>>();
+
+/** The keys of every parameter, which show from allocation, before their frame is entered. */
+function params(m: PreparedModel): Set<string> {
+  let set = paramsCache.get(m);
+  if (!set) {
+    set = new Set(m.trace.variables.filter(v => v.param).map(v => scoped(v.name, v.frame)));
+    paramsCache.set(m, set);
+  }
+  return set;
+}
+
+/** Whether a cell or group named `name` shows at `shown`. */
+function visible(m: PreparedModel, shown: Shown, name: string): boolean {
+  const frame = frameOfKey(name);
+  if (!shown.frames.has(frame)) return false;
+  return shown.entered.has(frame) || params(m).has(name.split('.')[0]);
+}
+
+/** The geometry with only what shows at `shown`, its names read in the frame `frame`. */
+function scopedGeometry(m: PreparedModel, g: Geometry, shown: Shown, frame: string | undefined): Geometry {
+  const show = (name: string): boolean => visible(m, shown, name);
+  return {
+    ...g,
+    leaves: g.leaves.filter(leaf => show(leaf.name)),
+    groups: g.groups.filter(group => show(group.name)),
+    gaps: g.gaps.filter(([, , , owner]) => owner === undefined || shown.frames.has(owner)),
+    typeLabels: g.typeLabels.filter(label => show(label.name)),
+    tags: g.tags.filter(tag => show(tag.target)),
+    frames: g.frames.filter(placed => shown.frames.has(placed.id)),
+    owner: token => g.owner(scoped(token, frame)),
+    typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Context
+
+function frameOfLine(m: PreparedModel, line: number): string {
+  const frame = m.frames.find(f => f.fn !== 'main' && f.line <= line && line <= f.end);
+  return frame?.id ?? 'main';
+}
+
+export function resolveContext(c: SceneContext): SceneContext {
+  const shown = activations(c.m)[c.index];
+  const g = scopedGeometry(c.m, c.g, shown, c.step.frame);
+  const lines = new Map<string, Geometry>();
+  const lineContext = (line: number): SceneContext => {
+    const frame = frameOfLine(c.m, line);
+    let lg = lines.get(frame);
+    if (!lg) lines.set(frame, (lg = { ...g, owner: token => c.g.owner(scoped(token, frame)) }));
+    return { ...c, g: lg };
+  };
+  return { ...c, g, lineContext };
+}
+
+/** The context a suspended caller's pane is read in. */
+const callerContext = (c: SceneContext, s: Suspended): SceneContext => ({
+  ...c,
+  g: { ...c.g, owner: token => c.g.owner(scoped(token, s.frame)) },
+});
+
+/** The context of the step before, for what fades out as this one starts. */
+function previousContext(c: SceneContext): SceneContext | null {
+  if (!c.prev) return null;
+  const shown = activations(c.m)[c.index - 1];
+  return { ...c, step: c.prev, g: scopedGeometry(c.m, c.g, shown, c.prev.frame), op: null, animate: false };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stack frames
+
+const BOOKKEEPING = 16;
+
+function sliverTargets(m: PreparedModel, g: Geometry, shown: Shown): TypeTarget[] {
+  return g.frames
+    .filter(placed => placed.sliver && shown.frames.has(placed.id))
+    .map(placed => {
+      const frame = m.frames.find(f => f.id === placed.id)!;
+      const call = m.steps.find(step => step.op?.kind === 'call' && step.op.frame === frame.id);
+      const caller = call?.stack?.at(-1);
+      const base = frame.base ?? 0;
+      const callerFn = caller ? (m.frames.find(f => f.id === caller.frame)?.fn ?? 'main') : 'main';
+      return {
+        ...placed.sliver!,
+        type: '',
+        note: [
+          `${base}–${base + 7}  saved bp`,
+          `${base + 8}–${base + BOOKKEEPING - 1}  return address (${callerFn}:${(caller?.line ?? 0) + 1})`,
+        ].join('\n'),
+      };
+    });
+}
+
+/** A frame's box: a sharp-cornered outline under a header bar naming its function. */
+function stackFrame(c: SceneContext, f: PlacedFrame, state: FrameState, active: boolean): string {
+  const { P } = c;
+  const dead = state === 'dead';
+  const stroke = active ? P.read : dead ? P.deadStroke : P.muted;
+  const dash = dead ? ' stroke-dasharray="6 5"' : '';
+  const header = active ? P.read : dead ? 'none' : P.deadStroke;
+  let out =
+    `<rect x="${round(f.x)}" y="${round(f.y)}" width="${round(f.w)}" height="${round(f.h)}" ` +
+    `fill="${dead ? 'none' : P.panel}" fill-opacity="0.35" stroke="${stroke}" stroke-width="2"${dash}/>`;
+  out +=
+    `<rect x="${round(f.x)}" y="${round(f.y)}" width="${round(f.w)}" height="${STACK.header}" ` +
+    `fill="${header}" fill-opacity="${active ? 0.3 : 0.45}" stroke="${stroke}" stroke-width="2"${dash}/>`;
+  out += text(f.x + 10, f.y + STACK.header - 7, f.fn, 17, active ? P.fg : P.muted);
+  if (f.sliver) out += sliver(c, f.sliver, dead);
+  return dead ? `<g opacity="0.55">${out}</g>` : out;
+}
+
+/** The callee's bookkeeping bytes, between it and its caller: hatched, with a hover note. */
+function sliver(c: SceneContext, s: PlacedRect, dead: boolean): string {
+  const { P } = c;
+  const lines = [0.3, 0.5, 0.7]
+    .map(k => `<circle cx="${round(s.x + s.w / 2)}" cy="${round(s.y + s.h * k)}" r="1.8" fill="${P.muted}"/>`)
+    .join('');
+  return (
+    `<rect x="${round(s.x)}" y="${round(s.y)}" width="${round(s.w)}" height="${round(s.h)}" ` +
+    `fill="${P.deadFill}" stroke="${P.deadStroke}" stroke-width="1.5"${dead ? ' stroke-dasharray="4 4"' : ''}/>` +
+    lines
+  );
+}
+
+function frames(c: SceneContext): string {
+  const shown = activations(c.m)[c.index];
+  const before = c.animate && c.index > 0 ? activations(c.m)[c.index - 1] : shown;
+  const active = c.step.frame ?? 'main';
+  const op = c.op;
+  let out = '';
+  for (const f of c.g.frames) {
+    const state = shown.frames.get(f.id)!;
+    const drawn = stackFrame(c, f, state, f.id === active);
+    if (!before.frames.has(f.id) || (op?.kind === 'alloc' && op.frame === f.id)) {
+      // A frame allocated in place of an old one fades in over it.
+      out += `<g opacity="0">${fade(0, 1, 0.45, 0.15)}${drawn}</g>`;
+    } else if (before.frames.get(f.id) !== state && op?.kind === 'return') {
+      const was = stackFrame(c, f, before.frames.get(f.id)!, true);
+      const at = arrival(op);
+      out += `<g>${fade(1, 0, 0.5, at)}${was}</g><g opacity="0">${fade(0, 1, 0.5, at)}${drawn}</g>`;
+    } else {
+      out += drawn;
+    }
+  }
+  return out;
+}
+
+/** What cells still hold, faint, where nothing live does: torn-down and stale values. */
+function ghosts(c: SceneContext): string {
+  const { g, P } = c;
+  const shown = activations(c.m)[c.index];
+  let out = '';
+  for (const leaf of g.leaves) {
+    const ghost = shown.ghosts.get(leaf.name);
+    if (ghost === undefined) continue;
+    const fresh = c.step.values[leaf.name] === ' ';
+    // Under a fresh '?', the value it does not hold yet sits hatched behind it.
+    if (fresh) {
+      out += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
+    }
+    const size = Math.min(26, (leaf.w - 14) / (ghost.length * 0.6));
+    out +=
+      `<text x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
+      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
+  }
+  return out;
+}
+
+let hatchSeq = 0;
+const hatchIds = new WeakMap<SceneContext['m'], string>();
+const hatchId = (c: SceneContext): string => {
+  let id = hatchIds.get(c.m);
+  if (!id) hatchIds.set(c.m, (id = `cv-stale-${++hatchSeq}`));
+  return id;
+};
+
+const hatch = (c: SceneContext): string =>
+  `<defs><pattern id="${hatchId(c)}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+  `<line x1="4.5" y1="0" x2="4.5" y2="9" stroke="${c.P.deadStroke}" stroke-width="2"/></pattern></defs>`;
+
+/** A step whose fresh cells over stale values show those instead of `?`. */
+function unghosted(c: SceneContext): SceneContext {
+  const shown = activations(c.m)[c.index];
+  const values = { ...c.step.values };
+  for (const name of shown.ghosts.keys()) if (values[name] === '?') values[name] = ' ';
+  return { ...c, step: { ...c.step, values } };
+}
+
+/** Reading a cell no one wrote is undefined behaviour: a badge says so over it. */
+function undefinedRead(c: SceneContext): string {
+  const { P } = c;
+  const op = c.step.op;
+  if (op?.kind !== 'read' || op.value !== '?') return '';
+  const cell = c.g.box(op.name);
+  if (!cell) return '';
+  const w = 46;
+  const x = cell.x + cell.w - w - 2;
+  const y = cell.y - 26;
+  return (
+    `<g opacity="${c.animate ? 0 : 1}">${c.animate ? fade(0, 1, 0.3, arrival(op) - 0.3) : ''}` +
+    `<rect x="${round(x)}" y="${round(y)}" width="${w}" height="18" rx="4" fill="${P.bg}" stroke="${P.error}" stroke-width="1.5"/>` +
+    text(x + w / 2, y + 13.5, '⚠ UB', 12, P.error, 'middle') +
+    '</g>'
+  );
+}
+
+/** Cells that appear this step, allocated or entered, fade in over the rest. */
+function cells(raw: SceneContext): string {
+  const c = unghosted(raw);
+  const prev = previousContext(c);
+  if (!c.animate || !prev) return ghosts(c) + memory(c) + undefinedRead(c);
+  const before = new Set(prev.g.leaves.map(leaf => leaf.name));
+  const fresh = (name: string): boolean => !before.has(name.split('.')[0]) && !before.has(name);
+  const only = (keep: (name: string) => boolean): Geometry => ({
+    ...c.g,
+    leaves: c.g.leaves.filter(leaf => keep(leaf.name)),
+    groups: c.g.groups.filter(group => keep(group.name)),
+    typeLabels: c.g.typeLabels.filter(label => keep(label.name)),
+    gaps: [],
+  });
+  const old = { ...c, g: only(name => !fresh(name)) };
+  const appearing = { ...c, g: only(fresh), op: null };
+  const begin = c.op?.kind === 'enter' ? 0.4 : 0.3;
+  return (
+    ghosts(c) +
+    memory(old) +
+    `<g opacity="0">${fade(0, 1, 0.45, begin)}${ghosts(appearing)}${memory(appearing)}</g>` +
+    undefinedRead(c)
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The code: parameter beams, jump arcs and implicit returns
+
+/** The span of a function header's parameter list, inside its parentheses. */
+function paramSpan(source: string): Span | null {
+  const open = source.indexOf('(');
+  const close = source.lastIndexOf(')');
+  return open < 0 || close <= open + 1 ? null : [open + 1, close];
+}
+
+const codeX = (g: Geometry, line: number, col: number): number => {
+  const row = g.codeRows[line].find(r => r.start <= col && col <= r.end) ?? g.codeRows[line][0];
+  return g.code.x + CODE_GUTTER + (row.indent + col - row.start) * CODE_CHAR;
+};
+
+/** At allocation, the header's parameters light, and beams join them to their new cells. */
+function beams(c: SceneContext): string {
+  const { m, g, P, op } = c;
+  if (op?.kind !== 'alloc') return '';
+  const frame = m.frames.find(f => f.id === op.frame)!;
+  const span = paramSpan(m.source[frame.line]);
+  if (!span) return '';
+  const x0 = codeX(g, frame.line, span[0]);
+  const x1 = codeX(g, frame.line, span[1]);
+  const y = g.lineY(frame.line);
+  let out = `<rect x="${round(x0 - 3)}" y="${y - 30}" width="${round(x1 - x0 + 6)}" height="40" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`;
+  for (const leaf of g.leaves) {
+    if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+    out += `<path d="M ${round(x1 + 4)} ${y - 10} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+  }
+  return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
+}
+
+/** Dashed arcs left of the code, from each waiting call's line to the header it jumped to. */
+function jumps(c: SceneContext): string {
+  const { m, g, P, step } = c;
+  const stack = step.stack ?? [];
+  const running = [...stack.slice(1).map(s => s.frame), step.frame].filter(Boolean) as string[];
+  let out = '';
+  stack.forEach((s, k) => {
+    const callee = m.frames.find(f => f.id === running[k]);
+    if (!callee) return;
+    const from = g.lineY(s.line) - 10;
+    const to = g.lineY(callee.line) - 10;
+    const x = g.code.x + 8;
+    const bend = x - 14 - 6 * k;
+    const d = `M ${x} ${from} C ${bend} ${from}, ${bend} ${to}, ${x + 4} ${to}`;
+    const fresh = c.animate && c.op?.kind === 'enter' && c.op.frame === callee.id;
+    const arc =
+      `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>` +
+      `<path d="M -7 -4.5 L 0 0 L -7 4.5 Z" fill="${P.read}" transform="translate(${x + 4} ${to})"/>`;
+    out += fresh ? `<g opacity="0">${fade(0, 1, 0.4, 0.1)}${arc}</g>` : arc;
+  });
+  return out;
+}
+
+/** The `return;` or `return 0;` the code leaves implicit, as a pill above the closing brace. */
+function implicitReturn(c: SceneContext): string {
+  const { m, g, P, step } = c;
+  const frame = m.frames.find(f => f.id === (step.frame ?? 'main'));
+  if (!frame || step.line !== frame.end || step.op || !/^return\b/.test(step.pane)) return '';
+  const label = step.pane + ';';
+  const size = CODE_SIZE * 0.7;
+  const w = label.length * size * 0.6 + 16;
+  const x = codeX(g, frame.end, 0) + 4 * CODE_CHAR;
+  const y = g.lineY(frame.end) - CODE_SIZE - 14;
+  const pill =
+    `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" ` +
+    `fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/>` +
+    `<text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
+  return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${pill}</g>` : pill;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The suspended callers' panes
+
+/** A caller's pane, waiting: smaller, dashed, its call lit. */
+function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
+  const { P } = c;
+  const size = round(c.g.paneSize * SUSPENDED.scale);
+  const char = c.g.paneChar * SUSPENDED.scale;
+  const x = at.x + 12;
+  const y = at.y + at.h / 2 + size * 0.36;
+  return (
+    `<rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" ` +
+    `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` +
+    rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, 'none', 4) +
+    colored(callerContext(c, s), x, y, s.pane, size)
+  );
+}
+
+/** Where a suspended pane goes, for `stack` callers waiting: the bottom slots of the stack. */
+const slot = (g: Geometry, depth: number, k: number): PlacedRect => g.suspended[g.suspended.length - depth + k];
+
+function paneStack(c: SceneContext): string {
+  const { g, step, prev, op } = c;
+  const stack = step.stack ?? [];
+  let out = '';
+  stack.forEach((s, k) => {
+    const at = slot(g, stack.length, k);
+    const drawn = suspendedPane(c, s, at);
+    if (c.animate && op?.kind === 'call' && k === stack.length - 1) {
+      out += `<g opacity="0">${fade(0, 1, 0.3, T.call - 0.3)}${drawn}</g>`;
+    } else {
+      out += drawn;
+    }
+  });
+  if (c.animate && op?.kind === 'call' && prev) {
+    // The caller's pane shrinks up into the stack.
+    const to = slot(g, stack.length, stack.length - 1);
+    const k = SUSPENDED.scale;
+    const dx = to.x + 12 - g.tx * k;
+    const dy = to.y + to.h / 2 + 4 - g.ty * k;
+    out +=
+      `<g>${fade(1, 0, 0.25, T.call - 0.25)}<g>` +
+      animateTransform({ type: 'translate', from: '0 0', to: `${round(dx)} ${round(dy)}`, dur: T.call - 0.1 }) +
+      `<g>${animateTransform({ type: 'scale', from: 1, to: k, dur: T.call - 0.1 })}` +
+      colored(callerContext(c, prev.stack?.at(-1) ?? { frame: prev.frame ?? 'main', line: prev.line, pane: prev.pane, call: op.span }), g.tx, g.ty, prev.pane) +
+      '</g></g></g>';
+  }
+  if (c.animate && op?.kind === 'return' && prev) {
+    // The caller's pane comes back down as the value returns into it.
+    const callers = prev.stack ?? [];
+    const s = callers.at(-1);
+    if (s) {
+      const from = slot(g, callers.length, callers.length - 1);
+      out += `<g>${fade(1, 0, 0.3, 0.3)}${suspendedPane(c, s, from)}</g>`;
+    }
+  }
+  return out;
+}
+
+/** Thin tethers from each waiting call's line to its pane in the stack. */
+function stackTethers(c: SceneContext): string {
+  const { g, P, step } = c;
+  const stack = step.stack ?? [];
+  const right = g.code.x + g.code.w;
+  return stack
+    .map((s, k) => {
+      const at = slot(g, stack.length, k);
+      const mid = at.y + at.h / 2;
+      const x = round(right + 14 + 4 * k);
+      return `<path d="M ${round(right + 5)} ${g.lineY(s.line) - 10} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+    })
+    .join('');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Flights: arguments into parameters, return values back into the call
+
+function callFlights(c: SceneContext): string {
+  const { g, P, op, prev } = c;
+  if (!op || !prev) return '';
+  const p = (...values: number[]): string => values.map(round).join(' ');
+  const centre = (span: Span): number => g.tx + ((span[0] + span[1]) / 2) * g.paneChar;
+  const ty = g.ty - 11;
+  if (op.kind === 'pass') {
+    const cell = g.box(op.name);
+    if (!cell) return '';
+    const sx = centre(op.span);
+    const ex = cell.x + cell.w / 2;
+    const ey = cell.y + cell.h / 2;
+    return valueBox(c, op.value, P.write, `M ${p(sx, ty)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ey)}`, departure(op), T.travel, arrival(op));
+  }
+  if (op.kind === 'return' && 'value' in op) {
+    const s = prev.stack?.at(-1);
+    const frame = c.g.frames.find(f => f.id === op.frame);
+    if (!s || !frame) return '';
+    // Out of the callee's frame, into where its call stood in the caller's pane.
+    const ex = centre([s.call[0], s.call[0] + op.value.length]);
+    const sx = frame.x + frame.w / 2;
+    const sy = frame.y + frame.h - 20;
+    return valueBox(c, op.value, P.read, `M ${p(sx, sy)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
+  }
+  return '';
+}
+
+/** The pane: as the default view draws it, but entering a call copies its first line in. */
+function callPane(c: SceneContext): string {
+  const { op } = c;
+  const copying = c.animate && (copies(c.m.steps, c.index) || op?.kind === 'enter');
+  if (op?.kind === 'call') return pane({ ...c, op: null, prev: null }, false);
+  const waiting = c.prev?.stack?.at(-1);
+  if (op?.kind === 'return' && c.animate && waiting) {
+    // The callee's pane gives way to the caller's, its call lit until the value lands in it.
+    const at = arrival(op);
+    const caller: TraceStep = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
+    const calling = callerContext({ ...c, step: caller, op: null, prev: null }, waiting);
+    return (
+      `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g>` +
+      `<g>${fade(1, 0, 0.3, 0.15)}${previousPane(c)}</g>` +
+      `<g opacity="0">${fade(0, 1, 0.3, 0.35)}${hide(at)}${pane(calling, false)}</g>` +
+      `<g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`
+    );
+  }
+  return pane(c, copying);
+}
+
+function previousPane(c: SceneContext): string {
+  const prev = previousContext(c);
+  return prev ? pane({ ...prev, prev: null }, false) : '';
+}
+
+// ---------------------------------------------------------------------------------------------
+// The view
+
+export function scene(c: SceneContext): string {
+  const { step, prev, animate } = c;
+  const lineChanged = animate && prev !== null && prev.line !== step.line;
+  const oldLine = lineChanged && prev ? prev.line : null;
+  return (
+    hatch(c) +
+    code(c, oldLine) +
+    jumps(c) +
+    beams(c) +
+    implicitReturn(c) +
+    stackTethers(c) +
+    tether(c, oldLine) +
+    frames(c) +
+    arrows(c) +
+    cells(c) +
+    paneStack(c) +
+    callPane(c) +
+    output(c) +
+    transfers(c) +
+    callFlights(c)
+  );
+}
+
+/** A frame's function, as its activation's key reads: `add` for `add#1`. */
+const fnOf = (c: SceneContext, frame: string): string => c.m.frames.find(f => f.id === frame)?.fn ?? frame;
+
+export function describe(c: SceneContext): string {
+  const { S, op } = c;
+  if (op?.kind === 'alloc' || op?.kind === 'call' || op?.kind === 'enter' || op?.kind === 'return') {
+    return format(S[op.kind], { ...op, frame: fnOf(c, op.frame) });
+  }
+  if (op?.kind === 'pass') return format(S.pass, { ...op, name: codeName(op.name.split('@')[0]) });
+  if (op && 'name' in op && typeof op.name === 'string') {
+    return describeStep({ ...c, op: { ...op, name: op.name.replace(/@[^.]+/, '') } as TraceStep['op'] });
+  }
+  return describeStep(c);
+}
+
+export const CALLS_VIEW: TraceView = {
+  sizing: { stackBelow: STACK_BELOW, maxScale: MAX_SCALE },
+  byteOrder: false,
+  resolveContext,
+  scene,
+  describe,
+  stepSeconds: (m, index) => stepSeconds(m.steps, index),
+};

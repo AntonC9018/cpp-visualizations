@@ -18,6 +18,8 @@ export interface SceneContext {
   op: TraceStep['op'];
   focus: Focus;
   littleEndian: boolean;
+  /** The context line `line` of the code is coloured in, when it differs by line (calls). */
+  lineContext?(line: number): SceneContext;
 }
 
 export function inContext(step: TraceStep, span: Span): boolean {

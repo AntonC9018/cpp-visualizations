@@ -3,11 +3,12 @@ import type { GeometryOptions } from '../geometry.ts';
 import type { PreparedModel } from '../model.ts';
 import type { SceneContext } from '../parts/focus.ts';
 import { BITS_VIEW } from './bits.ts';
+import { CALLS_VIEW } from './calls.ts';
 import { DEFAULT_VIEW, describe } from './default.ts';
 import { PUNNING_VIEW } from './punning.ts';
 
 export type { SceneContext };
-export { BITS_VIEW, DEFAULT_VIEW, PUNNING_VIEW, describe };
+export { BITS_VIEW, CALLS_VIEW, DEFAULT_VIEW, PUNNING_VIEW, describe };
 
 export interface ViewSizing {
   /** CSS pixels: narrower players always stack code above memory. */
@@ -36,4 +37,4 @@ export interface TraceView {
 }
 
 export const viewOf = (m: PreparedModel): TraceView =>
-  m.trace.punning ? PUNNING_VIEW : m.trace.bits ? BITS_VIEW : DEFAULT_VIEW;
+  m.trace.punning ? PUNNING_VIEW : m.trace.bits ? BITS_VIEW : m.trace.frames ? CALLS_VIEW : DEFAULT_VIEW;
