@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import { flight } from '../src/player/anim/flight.ts';
 import {
+  type CubicBezier,
   LINEAR,
   STANDARD,
   animateMotion,
@@ -107,6 +108,90 @@ test('animateTransform validates keyTimes monotonicity, [0..1] endpoints, and ea
         dur: 0.5,
       }),
     RangeError
+  );
+});
+
+test('formatSplines rejects sparse ease holes instead of skipping them', () => {
+  assert.throws(
+    () =>
+      animateTransform({
+        type: 'scale',
+        values: [1, 1.1],
+        times: [0, 1],
+        ease: new Array<CubicBezier>(1),
+        dur: 0.5,
+      }),
+    RangeError
+  );
+});
+
+test('animateTransform rejects sparse keyframe values instead of skipping them', () => {
+  assert.throws(
+    () =>
+      animateTransform({
+        type: 'scale',
+        values: new Array<number | string>(3),
+        times: [0, 0.5, 1],
+        ease: [STANDARD, STANDARD],
+        dur: 0.5,
+      }),
+    RangeError
+  );
+});
+
+test('animateMotion defaults to one STANDARD spline per segment', () => {
+  const out = animateMotion({
+    path: 'M 0 0 L 10 10',
+    dur: 0.5,
+    keyPoints: [0, 0.5, 1],
+    times: [0, 0.5, 1],
+  });
+  assert.match(out, /keySplines="0\.4 0 0\.2 1;0\.4 0 0\.2 1"/);
+
+  const single = animateMotion({ path: 'M 0 0 L 10 10', dur: 0.5, ease: STANDARD });
+  assert.match(single, /keySplines="0\.4 0 0\.2 1"/);
+
+  // An explicitly passed single ease still has to cover every segment.
+  assert.throws(
+    () =>
+      animateMotion({
+        path: 'M 0 0 L 10 10',
+        dur: 0.5,
+        keyPoints: [0, 0.5, 1],
+        times: [0, 0.5, 1],
+        ease: STANDARD,
+      }),
+    RangeError
+  );
+});
+
+test('animateMotion keeps small positive durations exact', () => {
+  const out = animateMotion({ path: 'M 0 0 L 10 10', dur: 0.004 });
+  assert.match(out, /dur="0\.004s"/);
+});
+
+test('emitters reject extra attrs that collide with attributes they write', () => {
+  assert.throws(
+    () => animateValue({ attributeName: 'opacity', from: 0, to: 1, dur: 0.5, attrs: { dur: '1s' } }),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      animateTransform({
+        type: 'translate',
+        from: '0 0',
+        to: '1 1',
+        dur: 0.5,
+        attrs: { from: '0 0' },
+      }),
+    RangeError
+  );
+  assert.throws(
+    () => animateMotion({ path: 'M 0 0 L 1 1', dur: 0.5, attrs: { path: 'M 0 0' } }),
+    RangeError
+  );
+  assert.doesNotThrow(() =>
+    animateMotion({ path: 'M 0 0 L 1 1', dur: 0.5, attrs: { 'data-mem-end': 'end' } })
   );
 });
 

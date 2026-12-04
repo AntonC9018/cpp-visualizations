@@ -57,16 +57,7 @@ export class Host {
       this.observer.observe(this.root);
     }
     if (opts.listenWindowResize && typeof window !== 'undefined') {
-      this.onWindowResize = () => {
-        const width = this.root.clientWidth;
-        if (width === 0) return;
-        const widthChanged = width !== this.lastWidth;
-        const extraChanged = opts.shouldResize ? opts.shouldResize(width) : false;
-        if (widthChanged || extraChanged) {
-          this.lastWidth = width;
-          onResize();
-        }
-      };
+      this.onWindowResize = handleResize;
       window.addEventListener('resize', this.onWindowResize);
     }
   }

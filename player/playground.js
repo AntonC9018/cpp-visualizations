@@ -280,16 +280,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         this.observer.observe(this.root);
       }
       if (opts.listenWindowResize && typeof window !== "undefined") {
-        this.onWindowResize = () => {
-          const width = this.root.clientWidth;
-          if (width === 0) return;
-          const widthChanged = width !== this.lastWidth;
-          const extraChanged = opts.shouldResize ? opts.shouldResize(width) : false;
-          if (widthChanged || extraChanged) {
-            this.lastWidth = width;
-            onResize();
-          }
-        };
+        this.onWindowResize = handleResize;
         window.addEventListener("resize", this.onWindowResize);
       }
     }
@@ -383,15 +374,55 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (eases.length !== segmentCount) {
       throw new RangeError(`SMIL ease count (${eases.length}) must match segment count (${segmentCount})`);
     }
-    return eases.map((e, i) => {
-      assertBezier(e, `ease[${i}]`);
-      return e.join(" ");
-    }).join(";");
+    const parts = [];
+    for (let i = 0; i < segmentCount; i++) {
+      const ease = eases[i];
+      assertBezier(ease, `ease[${i}]`);
+      parts.push(ease.join(" "));
+    }
+    return parts.join(";");
   }
-  function formatExtraAttrs(attrs) {
+  const VALUE_RESERVED = [
+    "attributeName",
+    "from",
+    "to",
+    "dur",
+    "begin",
+    "calcMode",
+    "keyTimes",
+    "keySplines",
+    "fill"
+  ];
+  const TRANSFORM_RESERVED = [
+    "attributeName",
+    "type",
+    "values",
+    "from",
+    "to",
+    "keyTimes",
+    "calcMode",
+    "keySplines",
+    "begin",
+    "dur",
+    "fill"
+  ];
+  const MOTION_RESERVED = [
+    "begin",
+    "dur",
+    "path",
+    "keyPoints",
+    "keyTimes",
+    "calcMode",
+    "keySplines",
+    "fill"
+  ];
+  function formatExtraAttrs(attrs, reserved) {
     if (!attrs) return "";
     let out = "";
     for (const [k, v] of Object.entries(attrs)) {
+      if (reserved.includes(k)) {
+        throw new RangeError(`SMIL extra attribute "${k}" is emitted by the animation itself`);
+      }
       if (v === void 0) continue;
       assertCleanString(k, "attr key");
       assertCleanString(v, `attr ${k}`);
@@ -415,7 +446,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const fmt = opts.roundValues ? formatVal : formatRawVal;
     const fromStr = fmt(opts.from, "from");
     const toStr = fmt(opts.to, "to");
-    return `<animate attributeName="${opts.attributeName}" from="${fromStr}" to="${toStr}" dur="${opts.dur}s" begin="${round$1(begin)}s" calcMode="spline" keyTimes="0;1" keySplines="${ease.join(" ")}"${formatExtraAttrs(opts.attrs)} fill="freeze"/>`;
+    return `<animate attributeName="${opts.attributeName}" from="${fromStr}" to="${toStr}" dur="${opts.dur}s" begin="${round$1(begin)}s" calcMode="spline" keyTimes="0;1" keySplines="${ease.join(" ")}"${formatExtraAttrs(opts.attrs, VALUE_RESERVED)} fill="freeze"/>`;
   }
   function animateTransform(opts) {
     assertPositive(opts.dur, "dur");
@@ -423,9 +454,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     assertNonNegative(begin, "begin");
     if ("values" in opts) {
       assertKeyTimes(opts.times, opts.values.length);
-      const valuesStr = opts.values.map((v, i) => formatRawVal(v, `values[${i}]`)).join(";");
+      const values = [];
+      for (let i = 0; i < opts.values.length; i++) {
+        values.push(formatRawVal(opts.values[i], `values[${i}]`));
+      }
+      const valuesStr = values.join(";");
       const splinesStr = formatSplines(opts.ease, opts.values.length - 1);
-      return `<animateTransform attributeName="transform" type="${opts.type}" values="${valuesStr}" keyTimes="${opts.times.join(";")}" calcMode="spline" keySplines="${splinesStr}" begin="${round$1(begin)}s" dur="${opts.dur}s"${formatExtraAttrs(opts.attrs)} fill="freeze"/>`;
+      return `<animateTransform attributeName="transform" type="${opts.type}" values="${valuesStr}" keyTimes="${opts.times.join(";")}" calcMode="spline" keySplines="${splinesStr}" begin="${round$1(begin)}s" dur="${opts.dur}s"${formatExtraAttrs(opts.attrs, TRANSFORM_RESERVED)} fill="freeze"/>`;
     }
     const fromStr = formatRawVal(opts.from, "from");
     const toStr = formatRawVal(opts.to, "to");
@@ -435,7 +470,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       assertBezier(ease, "ease");
       timing = ` calcMode="spline" keyTimes="0;1" keySplines="${ease.join(" ")}"`;
     }
-    return `<animateTransform attributeName="transform" type="${opts.type}" from="${fromStr}" to="${toStr}" begin="${round$1(begin)}s" dur="${opts.dur}s"${timing}${formatExtraAttrs(opts.attrs)} fill="freeze"/>`;
+    return `<animateTransform attributeName="transform" type="${opts.type}" from="${fromStr}" to="${toStr}" begin="${round$1(begin)}s" dur="${opts.dur}s"${timing}${formatExtraAttrs(opts.attrs, TRANSFORM_RESERVED)} fill="freeze"/>`;
   }
   function animateMotion(opts) {
     assertCleanString(opts.path, "path");
@@ -456,12 +491,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (calcMode === "linear") {
       modeAttrs = ` keyTimes="${times.join(";")}" calcMode="linear"`;
     } else {
-      const easeList = opts.ease === void 0 || opts.ease === null ? [STANDARD] : typeof opts.ease[0] === "number" ? [opts.ease] : opts.ease;
+      const easeList = opts.ease === void 0 || opts.ease === null ? Array.from({ length: keyPoints.length - 1 }, () => STANDARD) : typeof opts.ease[0] === "number" ? [opts.ease] : opts.ease;
       const splinesStr = formatSplines(easeList, keyPoints.length - 1);
       modeAttrs = ` calcMode="spline" keyTimes="${times.join(";")}" keySplines="${splinesStr}"`;
     }
     const beginAttr = hasBegin ? ` begin="${round$1(opts.begin)}s"` : "";
-    return `<animateMotion${formatExtraAttrs(opts.attrs)}${beginAttr} dur="${round$1(opts.dur)}s" path="${opts.path}" keyPoints="${keyPoints.join(";")}"${modeAttrs} fill="freeze"/>`;
+    return `<animateMotion${formatExtraAttrs(opts.attrs, MOTION_RESERVED)}${beginAttr} dur="${opts.dur}s" path="${opts.path}" keyPoints="${keyPoints.join(";")}"${modeAttrs} fill="freeze"/>`;
   }
   const round = (value) => Math.round(value * 100) / 100;
   const ESC_MAP = {
@@ -672,7 +707,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.listen();
       this.refresh();
       this.hostShell.observe({
-        onResize: () => this.arrangeLabels()
+        onResize: () => this.arrangeLabels(),
+        shouldResize: () => true
       });
     }
     listen() {

@@ -229,6 +229,7 @@ export class Layout {
     this.refresh();
     this.hostShell.observe({
       onResize: () => this.arrangeLabels(),
+      shouldResize: () => true,
     });
   }
 
