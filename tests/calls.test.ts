@@ -295,6 +295,25 @@ int main() {
     }
   });
 
+  test('a_void_function_returns_a_void_call_with_a_bare_return', () => {
+    const trace = tracing.trace(`void g() {
+}
+void f() {
+    return g();
+}
+int main() {
+    int x = 1;
+    f();
+}`);
+    validate(trace);
+    assert.deepEqual(walk(trace).slice(-4), [
+      '3 f#1 "return g()" return',
+      '3 f#1 "return" -',
+      '7 main "f()" return',
+      '8 main "return 0" -',
+    ]);
+  });
+
   test('unsupported_programs_with_functions_are_rejected', () => {
     const cases: [string, RegExp][] = [
       ['int f(int n) { return f(n); }\nint main() { int x = f(1); }', /recursion/],

@@ -5668,6 +5668,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           this.add(line, pane, expr, before, op2);
         }
       }
+      if (statement.returns && statement.value === null && pane.text !== "return") {
+        this.add(line, new Pane("return"), null, before);
+        return;
+      }
       if (statement.target === null && statement.outputSuffix === null) return;
       let span = pane.locate(statement.result[0], statement.result[1]);
       let text = pane.read(statement.result[0], statement.result[1]);
