@@ -157,6 +157,11 @@ export type ReadOperation = {
   compound?: string;
   /** Parentheses required by the compound assignment’s right operand. */
   grouped?: boolean;
+  /**
+   * A local read before anything wrote it, which is undefined behaviour: `value` is what its
+   * memory still holds from an earlier frame, or `?`.
+   */
+  indeterminate?: true;
   /** Present on a punning trace when reading through a mismatched integer pointer. */
   pun?: PunningAccess;
 };
@@ -1143,6 +1148,11 @@ function checkMemory(
   const shown =
     cells.length === 1 && cells[0] === name ? String(expected[0]) : `{${expected.map(String).join(', ')}}`;
   const when = kind === 'write' ? 'after the write' : 'before the read';
+  if (op.indeterminate) {
+    // Read before any write, it shows what an earlier frame left there, if it knows.
+    check(expected.every(value => value === UNKNOWN), `${where}.indeterminate`, `${name} holds ${shown} ${when}`);
+    return;
+  }
   const items = storedItems(op.value, where, storage.punning);
   check(
     items.length === cells.length &&
@@ -1573,7 +1583,7 @@ function checkOperation(
   };
   const fields = fieldMap[kind];
   const optional: Partial<Record<OperationKind, string[]>> = {
-    read: ['compound', 'grouped', 'pun'],
+    read: ['compound', 'grouped', 'pun', 'indeterminate'],
     deref: ['pun'],
     write: ['pun'],
     convert: ['operator'],
@@ -1590,6 +1600,7 @@ function checkOperation(
     checkPunningAccess(op.pun, storage, `${where}.pun`);
   }
   if (Object.hasOwn(op, 'operator')) checkSpan(op.operator, previous.pane, `${where}.operator`);
+  if (Object.hasOwn(op, 'indeterminate')) check(op.indeterminate === true, `${where}.indeterminate`, 'expected true');
   if (Object.hasOwn(op, 'grouped')) {
     check(Object.hasOwn(op, 'compound') && typeof op.grouped === 'boolean', `${where}.grouped`,
       'expected a boolean on a compound read');
@@ -2337,10 +2348,18 @@ export class Builder {
   }
 
   read(name: string, token: string | null = null): this {
-    const value = this._value(name);
+    return this._read(name, this._value(name), token, {});
+  }
+
+  /** A read of `name` before anything wrote it, getting `value`: what memory still held, or `?`. */
+  readIndeterminate(name: string, value: string, token: string | null = null): this {
+    return this._read(name, value, token, { indeterminate: true });
+  }
+
+  _read(name: string, value: string, token: string | null, extra: { indeterminate?: true }): this {
     const span = this._replace(token ?? codeName(name), value);
     this._carry(span, name);
-    this._add({ kind: 'read', name, value, span });
+    this._add({ kind: 'read', name, value, span, ...extra });
     return this;
   }
 

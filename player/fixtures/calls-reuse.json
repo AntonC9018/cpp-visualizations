@@ -377,15 +377,16 @@
    "hold": 1,
    "line": 6,
    "op": {
+    "indeterminate": true,
     "kind": "read",
     "name": "reused@peek#1",
     "span": [
      8,
      14
     ],
-    "value": "?"
+    "value": "42"
    },
-   "pane": "int a = ? + 1",
+   "pane": "int a = 42 + 1",
    "stack": [
     {
      "call": [
@@ -416,11 +417,11 @@
     "kind": "eval",
     "span": [
      8,
-     13
+     14
     ],
-    "value": "?"
+    "value": "43"
    },
-   "pane": "int a = ?",
+   "pane": "int a = 43",
    "stack": [
     {
      "call": [
@@ -456,11 +457,11 @@
     "name": "a@peek#1",
     "span": [
      8,
-     9
+     10
     ],
-    "value": "?"
+    "value": "43"
    },
-   "pane": "int a = ?",
+   "pane": "int a = 43",
    "stack": [
     {
      "call": [
@@ -475,7 +476,7 @@
    "stdout": "",
    "targets": {},
    "values": {
-    "a@peek#1": "?",
+    "a@peek#1": 43,
     "b@peek#1": "?",
     "base": 1,
     "fresh@peek#1": "?",
@@ -503,7 +504,7 @@
    "stdout": "",
    "targets": {},
    "values": {
-    "a@peek#1": "?",
+    "a@peek#1": 43,
     "b@peek#1": "?",
     "base": 1,
     "fresh@peek#1": "?",
@@ -516,6 +517,7 @@
    "hold": 1,
    "line": 7,
    "op": {
+    "indeterminate": true,
     "kind": "read",
     "name": "fresh@peek#1",
     "span": [
@@ -539,7 +541,7 @@
    "stdout": "",
    "targets": {},
    "values": {
-    "a@peek#1": "?",
+    "a@peek#1": 43,
     "b@peek#1": "?",
     "base": 1,
     "fresh@peek#1": "?",
@@ -574,7 +576,7 @@
    "stdout": "",
    "targets": {},
    "values": {
-    "a@peek#1": "?",
+    "a@peek#1": 43,
     "b@peek#1": "?",
     "base": 1,
     "fresh@peek#1": "?",
@@ -614,7 +616,7 @@
    "stdout": "",
    "targets": {},
    "values": {
-    "a@peek#1": "?",
+    "a@peek#1": 43,
     "b@peek#1": "?",
     "base": 1,
     "fresh@peek#1": "?",
@@ -642,7 +644,7 @@
    "stdout": "",
    "targets": {},
    "values": {
-    "a@peek#1": "?",
+    "a@peek#1": 43,
     "b@peek#1": "?",
     "base": 1,
     "fresh@peek#1": "?",

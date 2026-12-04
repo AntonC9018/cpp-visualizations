@@ -122,13 +122,14 @@ describe('CallTraceTests', () => {
     assert.equal(returned.stack, undefined);
   });
 
-  test('a_local_read_before_any_write_is_indeterminate', () => {
+  test('a_local_read_before_any_write_gets_what_an_earlier_frame_left', () => {
     const trace = tracing.trace(STALE);
     validate(trace);
+    // Each read gets what the frame before left at that address, as an unoptimised build does.
     const reads = trace.steps.flatMap(step =>
-      step.op?.kind === 'read' ? [[step.op.name, step.op.value, step.values[step.op.name]]] : []);
-    assert.deepEqual(reads, [['a@f#1', '?', '?'], ['a@f#2', '?', '?']]);
-    assert.equal(trace.steps.at(-1)!.stdout, '?\n?\n');
+      step.op?.kind === 'read' ? [[step.op.name, step.op.value, step.op.indeterminate, step.values[step.op.name]]] : []);
+    assert.deepEqual(reads, [['a@f#1', '1', true, '?'], ['a@f#2', '2', true, '?']]);
+    assert.equal(trace.steps.at(-1)!.stdout, '1\n2\n');
   });
 
   test('a_reference_parameter_holds_its_target_address', () => {
