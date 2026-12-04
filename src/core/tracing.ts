@@ -403,6 +403,7 @@ export type Reduction = { readonly span: Span; readonly type: string; readonly s
       readonly grouped?: boolean;
       readonly pun?: PunningAccess;
       readonly readValue?: Value;
+      readonly indeterminate?: true;
     }
   | { readonly kind: 'addr'; readonly name: string }
   | { readonly kind: 'deref'; readonly name: string; readonly value: Pointer | null; readonly pun?: PunningAccess }
@@ -941,10 +942,11 @@ class Reductions {
           }
         }
         if (this.scope && load(this.state, name) === null && !pointerDepth(children[0], this.records)) {
-          // A local no one wrote holds whatever an earlier frame left there: indeterminate.
-          const value = new PoisonedValue([], '?');
-          this.scope.program.indeterminate = true;
-          this.reduce(node, { kind: 'read', name, record: null, readValue: value });
+          // A local no one wrote holds whatever an earlier frame left there, if anything.
+          const program = this.scope.program;
+          const value = program.leftover(name) ?? new PoisonedValue([], '?');
+          program.indeterminate = true;
+          this.reduce(node, { kind: 'read', name, record: null, readValue: value, indeterminate: true });
           return [value, name];
         }
         const value = this.load(name);
@@ -2581,6 +2583,10 @@ class Program {
   readonly silenced: Silenced[] = [];
   /** Whether a run read a local no one wrote, which compile-time replay cannot evaluate. */
   indeterminate = false;
+  /** Each scalar variable's size, by its key. */
+  private readonly sizes: Record<string, number> = {};
+  /** What gone frames left in memory: a number at an address, of a size. */
+  private readonly left = new Map<number, { size: number; value: number }>();
   private readonly storageTypes: Record<string, string> = {};
   /** Where each frame's variables end. */
   private readonly tops = new Map<string, number>();
@@ -2665,8 +2671,34 @@ class Program {
     if (dangles(value) || Object.values(after).some(dangles)) {
       throw new Unsupported('a pointer to a local variable outlives its function');
     }
+    this.leave([...fn.params, ...fn.locals].map(slot => scope.key(slot.name)), finished);
     const activation = { frame, fn, scope, allocated, statements, implicit: !returned, finished, value };
     return { activation, after };
+  }
+
+  /**
+   * The number a gone frame left where variable `key` now is, of its size, if one did: what
+   * reading it before writing it gets on a typical unoptimised build.
+   */
+  leftover(key: string): number | null {
+    const held = this.left.get(this.addresses[key]);
+    return held && held.size === this.sizes[key] ? held.value : null;
+  }
+
+  /** Memory as a frame with variables `keys` leaves it: each scalar's number stays behind. */
+  private leave(keys: readonly string[], finished: State): void {
+    for (const key of keys) {
+      const address = this.addresses[key];
+      const size = this.sizes[key];
+      const value = finished[key];
+      if (size === undefined) continue;
+      // A variable no one wrote leaves what was there before; anything else replaces it.
+      if (value === null && this.left.get(address)?.size === size) continue;
+      for (const [at, held] of this.left) {
+        if (at < address + size && address < at + held.size) this.left.delete(at);
+      }
+      if (typeof value === 'number') this.left.set(address, { size, value });
+    }
   }
 
   /** Runs the statements of `fn` from `state`: each with memory around it, and the `return`. */
@@ -2718,6 +2750,7 @@ class Program {
     for (const slot of slots) {
       cursor = alignUp(cursor, slot.alignment);
       this.addresses[scope.key(slot.name)] = cursor;
+      if (!slot.record) this.sizes[scope.key(slot.name)] = slot.size;
       cursor += slot.size;
     }
     return cursor;
@@ -3139,7 +3172,7 @@ class Renderer {
         } else {
           const shown = reduction.readValue !== undefined ? reduction.readValue : load(before, reduction.name);
           text = this.show(shown, reduction.shape, reduction.record !== null);
-          op = { kind: 'read', name: reduction.name, value: text };
+          op = { kind: 'read', name: reduction.name, value: text, ...(reduction.indeterminate ? { indeterminate: true } : {}) };
         }
       } else if (reduction.kind === 'addr') {
         text = String(this.addresses[reduction.name]);

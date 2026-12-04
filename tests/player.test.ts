@@ -1828,7 +1828,7 @@ test('a returned frame and a stale cell paint their ghost values over the cell',
   }
   await showCalls('calls-reuse');
   const { ghosts, covered } = await ghostCover(firstOp('calls-reuse', 'read'));
-  assert.ok(ghosts.includes('42'), 'the reused cell shows the stale value under its ?');
+  assert.ok(ghosts.includes('42'), 'the reused cell shows the stale value it reads');
   assert.deepEqual(covered, []);
 });
 
