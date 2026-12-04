@@ -153,8 +153,6 @@ export function renderDemoHtml(): string {
     .filter(f => f.endsWith('.json'))
     .sort();
   for (const file of files) {
-    // The calls view lands with #131 step 8.
-    if (file.startsWith('calls-')) continue;
     const data = JSON.parse(readFileSync(join(fixturesDir, file), 'utf8')) as ExecutionTrace;
     traces.push([data.title ?? basename(file, '.json'), data]);
   }

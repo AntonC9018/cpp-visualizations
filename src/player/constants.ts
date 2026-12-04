@@ -19,6 +19,12 @@ export const NARROW_BYTE = 48;
 export const FRAME = { side: 4, top: 36, bottom: 40, stroke: 2.5 } as const;
 export const GAP = 2 * FRAME.side + FRAME.stroke;
 
+// A stack frame: a header bar naming its function over its cells, `side` clear of its edges,
+// and `between` frames for the callee's bookkeeping sliver.
+export const STACK = { header: 26, side: 14, top: 40, bottom: 14, between: 26, sliver: 10 } as const;
+// A suspended caller's pane, stacked above the running one.
+export const SUSPENDED = { h: 34, gap: 6, scale: 0.72 } as const;
+
 // A struct holding a struct: the inner frame keeps NEST clear of its neighbours, and the
 // outer frame rises by RISE around it, leaving room below for the inner frame's name.
 export const NEST = 10;
@@ -52,6 +58,12 @@ export const T = {
   // How long an operator shows lit before the first of its operands' conversions starts.
   operator: 0.6,
   clash: 1.6,
+  // Calls: a frame's parameters allocate, the caller's pane steps aside, the callee's locals
+  // allocate as the code jumps, and a return carries its value back as the frame tears down.
+  alloc: 0.9,
+  call: 0.85,
+  enter: 1.0,
+  leave: 1.75,
   // Instant playback: how long each settled state shows before the next.
   instantHold: 0.8,
 } as const;

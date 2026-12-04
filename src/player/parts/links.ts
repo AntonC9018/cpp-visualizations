@@ -1,7 +1,7 @@
 // Pointer arrows, standard overhead arcs, and cross-row routed arcs for flush byte views.
 import { T } from '../constants.ts';
 import { type PointerLink, links } from '../geometry.ts';
-import { arrival } from '../model.ts';
+import { arrival, fills } from '../model.ts';
 import { fade, round } from '../svg.ts';
 import { type SceneContext, dim } from './focus.ts';
 
@@ -14,6 +14,8 @@ export function linkMarkup(
   const color = l.from.color;
   const head = `<path d="M -11 -6.5 L 0 0 L -11 6.5 Z" fill="${color}" transform="translate(${round(x)} ${y}) rotate(90)"/>`;
   const growing = grow !== null ? ` data-grow="${round(grow)}"` : '';
+  // A reference's arrow is dashed, as its cell is.
+  const dash = 'ref' in l.from && l.from.ref && grow === null ? ' stroke-dasharray="9 6"' : '';
   // An arrow dims with the pointer it leaves.
   return dim(
     c,
@@ -21,7 +23,7 @@ export function linkMarkup(
     `<g>` +
       (fadeOut !== null ? fade(1, 0, 0.3, fadeOut) : '') +
       `<path d="${l.d}" fill="none" stroke="${c.P.bg}" stroke-width="9"${growing}/>` +
-      `<path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}/>` +
+      `<path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}${dash}/>` +
       (grow !== null ? `<g opacity="0">${fade(0, 1, 0.15, grow + 0.5)}${head}</g>` : head) +
       '</g>'
   );
@@ -30,8 +32,7 @@ export function linkMarkup(
 export function arrows(c: SceneContext): string {
   const { g, step, prev, op } = c;
   const now = links(g, step);
-  const writesPointer =
-    op && op.kind === 'write' && g.cellsOf(op.name).some(l => l.kind === 'ptr');
+  const writesPointer = fills(op) && g.cellsOf(op.name).some(l => l.kind === 'ptr');
   if (writesPointer && prev) {
     const at = arrival(op);
     const changed = new Set(g.cellsOf(op.name).map(l => l.name));

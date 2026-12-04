@@ -55,7 +55,7 @@ export class Player {
       layoutConfig
     );
 
-    this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.g);
+    this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.shown ?? this.stage.g);
 
     this.transport = new Transport({
       root: this.hostShell.root,

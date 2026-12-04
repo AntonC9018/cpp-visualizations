@@ -20,11 +20,13 @@ import {
   NEST,
   type Palette,
   RISE,
+  STACK,
+  SUSPENDED,
   TAG,
   type TagStyle,
   VARIABLE_COLOURS,
 } from './constants.ts';
-import type { ModelGroup, ModelItem, ModelLeaf, PreparedModel } from './model.ts';
+import type { ModelFrame, ModelGroup, ModelItem, ModelLeaf, PreparedModel } from './model.ts';
 import { round } from './svg.ts';
 
 export interface PlacedRect {
@@ -46,6 +48,17 @@ export interface PlacedGroup extends Omit<ModelGroup, 'color' | 'fieldColor'>, P
 }
 
 export type PlacedBox = PlacedLeaf | PlacedGroup;
+
+export type Gap = [x: number, w: number, y: number, frame?: string];
+
+/** An activation's box: its header bar on top, its cells inside, its bookkeeping to its left. */
+export interface PlacedFrame extends PlacedRect {
+  id: string;
+  fn: string;
+  depth: number;
+  /** The callee's bookkeeping bytes between it and its caller's frame; absent on `main`. */
+  sliver?: PlacedRect;
+}
 
 export interface PointerLink {
   from: PlacedBox;
@@ -80,6 +93,8 @@ export interface TypeLabel {
 export interface TypeTarget extends PlacedRect {
   type: string;
   underline?: boolean;
+  /** Text shown instead of the type's definition, as a frame's bookkeeping explains itself. */
+  note?: string;
 }
 
 export interface FlushRow {
@@ -187,7 +202,12 @@ export interface Geometry {
   out: [number, number];
   lineY(i: number): number;
   codeRows: CodeRow[][];
-  gaps: Array<[number, number, number]>;
+  /** Alignment gaps: x, width, y, and the activation whose cells they lie between. */
+  gaps: Gap[];
+  /** A frames trace's activations, each drawn where its depth's frames go. */
+  frames: PlacedFrame[];
+  /** Where each suspended caller's pane goes, outermost first, above the running one's. */
+  suspended: PlacedRect[];
   leaves: PlacedLeaf[];
   groups: PlacedGroup[];
   box(name: string): PlacedBox | undefined;
@@ -471,19 +491,20 @@ function tagRows(
 
 const WRAP_HEIGHT_FACTOR = 1.5;
 
-function placement(
-  m: PreparedModel,
-  byte: number,
-  rowOf?: Map<string, number>,
-  flush = false,
-  minEndAddress?: number
-): { spans: Map<string, [number, number]>; gaps: Array<[number, number, number]>; width: number } {
-  const spans = new Map<string, [number, number]>();
-  const gaps: Array<[number, number, number]> = [];
-  const gap = flush ? 0 : GAP;
+interface Placed {
+  spans: Map<string, [number, number]>;
+  gaps: Gap[];
+  width: number;
+  /** Each activation's x, width and row, in a frames trace. */
+  frames: Map<string, { x: number; w: number; row: number }>;
+}
+
+/** Lays an item's cells from `x`, recording their spans and the alignment gaps between them. */
+function placer(byte: number, spans: Map<string, [number, number]>, gaps: Gap[]) {
   let row = 0;
+  let frame: string | undefined;
   const unused = (x: number, bytes: number): number => {
-    if (bytes > 0) gaps.push([x, bytes * byte, row]);
+    if (bytes > 0) gaps.push(frame === undefined ? [x, bytes * byte, row] : [x, bytes * byte, row, frame]);
     return Math.max(0, bytes) * byte;
   };
   const put = (item: ModelItem, x: number): number => {
@@ -502,6 +523,25 @@ function placement(
     spans.set(item.name, [x, w]);
     return w;
   };
+  const at = (r: number, f?: string): void => {
+    row = r;
+    frame = f;
+  };
+  return { unused, put, at };
+}
+
+function placement(
+  m: PreparedModel,
+  byte: number,
+  rowOf?: Map<string, number>,
+  flush = false,
+  minEndAddress?: number
+): Placed {
+  const spans = new Map<string, [number, number]>();
+  const gaps: Gap[] = [];
+  const gap = flush ? 0 : GAP;
+  const { unused, put, at } = placer(byte, spans, gaps);
+  let row = 0;
   let width = 0;
   let x = 0;
   let address: number | null = null;
@@ -513,6 +553,7 @@ function placement(
         width = Math.max(width, x);
       }
       row = r;
+      at(r);
       x = 0;
       address = null;
     }
@@ -525,7 +566,65 @@ function placement(
     x += unused(x, minEndAddress - address);
     width = Math.max(width, x);
   }
-  return { spans, gaps, width };
+  return { spans, gaps, width, frames: new Map() };
+}
+
+/** A frames trace's activations by depth: the frames one depth's place holds in turn. */
+export const depths = (m: PreparedModel): ModelFrame[][] => {
+  const out: ModelFrame[][] = [];
+  for (const frame of m.frames) (out[frame.depth] ??= []).push(frame);
+  return out;
+};
+
+/** The activation a cell's key names: `add#1` for `a@add#1.f`, `main` for no frame. */
+export const frameOfName = (item: { name: string }): string => {
+  const at = item.name.indexOf('@');
+  return at < 0 ? 'main' : item.name.slice(at + 1).split('.')[0];
+};
+
+/** The least width of a frame: room for its function's name in the header bar. */
+const frameMinWidth = (fn: string): number => (fn.length + 2) * 15 * CHAR + 2 * STACK.side;
+
+/**
+ * Frames side by side, a depth's place as wide as its widest frame, rows breaking between
+ * depths as `rowOfDepth` says. A depth's frames share its place: one call's frame after another's
+ * reuses the same memory.
+ */
+function framePlacement(m: PreparedModel, byte: number, rowOfDepth: number[]): Placed {
+  const spans = new Map<string, [number, number]>();
+  const gaps: Gap[] = [];
+  const frames = new Map<string, { x: number; w: number; row: number }>();
+  const { unused, put, at } = placer(byte, spans, gaps);
+  const item = new Map(m.tops.map(top => [top.name, top]));
+  let x = 0;
+  let row = 0;
+  let width = 0;
+  depths(m).forEach((level, d) => {
+    const r = rowOfDepth[d] ?? 0;
+    if (r !== row) {
+      row = r;
+      x = 0;
+    } else if (d > 0) {
+      x += STACK.between;
+    }
+    let w = 0;
+    for (const frame of level) {
+      at(r, frame.id);
+      let fx = x + STACK.side;
+      let address: number | null = null;
+      for (const name of frame.names) {
+        const top = item.get(name)!;
+        if (address !== null) fx += unused(fx, top.address - address) + GAP;
+        fx += put(top, fx);
+        address = top.address + top.size;
+      }
+      w = Math.max(w, frameMinWidth(frame.fn), fx + STACK.side - x);
+    }
+    for (const frame of level) frames.set(frame.id, { x, w, row: r });
+    x += w;
+    width = Math.max(width, x);
+  });
+  return { spans, gaps, width, frames };
 }
 
 function typeTargets(
@@ -560,15 +659,17 @@ function typeTargets(
 function labelSize<T extends PlacedRect>(
   boxes: T[],
   label: (b: T) => string,
-  size: number
+  size: number,
+  apart: (b: T) => string = () => ''
 ): number {
-  // Only neighbours on one row of memory can collide.
-  const sorted = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
+  // Only neighbours on one row of memory, shown together, can collide: one frame's cells are
+  // never shown with another's in its place.
+  const sorted = [...boxes].sort((a, b) => apart(a).localeCompare(apart(b)) || a.y - b.y || a.x - b.x);
   let current = size;
   for (let i = 1; i < sorted.length; i++) {
     const a = sorted[i - 1];
     const b = sorted[i];
-    if (a.y !== b.y) continue;
+    if (a.y !== b.y || apart(a) !== apart(b)) continue;
     const room = b.x + b.w / 2 - (a.x + a.w / 2) - 8;
     const half = ((label(a).length + label(b).length) * CHAR) / 2;
     if (half * current > room) current = room / half;
@@ -713,6 +814,18 @@ function arrange(
   const structs = m.groups.length > 0;
   const paneChars = Math.max(...m.steps.map(step => step.pane.length));
   const finalStdout = m.steps[m.steps.length - 1].stdout;
+  // A frames trace wraps between depths; any other between top-level variables.
+  const framed = m.frames.length > 0;
+  const levels = framed ? depths(m) : [];
+  const indexOf = new Map(m.tops.map((top, i) => [top.name, i]));
+  const units: number[][] = framed
+    ? levels.map(level => level.flatMap(frame => frame.names.map(name => indexOf.get(name)!)))
+    : m.tops.map((_, i) => [i]);
+  // Above a frame's cells, its header bar; below them, its bottom edge.
+  const frameTop = framed ? STACK.header + 6 : 0;
+  const frameBottom = framed ? STACK.bottom : 0;
+  const deepest = Math.max(0, ...m.steps.map(step => step.stack?.length ?? 0));
+  const stackH = deepest * (SUSPENDED.h + SUSPENDED.gap);
   const outputLines = finalStdout ? finalStdout.replace(/\n$/, '').split('\n') : [];
   const outputChars = Math.max(0, ...outputLines.map(line => line.length));
 
@@ -723,7 +836,7 @@ function arrange(
     !stacked &&
     !options.skipWrap &&
     !flush &&
-    m.tops.length > 1 &&
+    units.length > 1 &&
     !m.typed &&
     m.references.length === 0 &&
     m.steps.every(step => Object.keys(step.targets).length === 0);
@@ -732,7 +845,9 @@ function arrange(
     rise * RISE.bottom +
     (structs ? FRAME.top : 0) +
     30 +
-    rise * RISE.top;
+    rise * RISE.top +
+    // Frames on separate rows keep apart.
+    (framed ? frameTop + frameBottom + 18 : 0);
   const flushRowBounds = (rows: number[][]): Array<{ start: number; end: number }> =>
     rows.map((row, r) => {
       const items = row.map(i => m.tops[i]);
@@ -747,12 +862,23 @@ function arrange(
             : lastEnd;
       return { start, end };
     });
-  const plan = (rows: number[][]) => {
+  const plan = (unitRows: number[][]) => {
+    const rows = unitRows.map(row => row.flatMap(u => units[u]));
     const rowOf = new Map<string, number>();
     rows.forEach((row, r) => row.forEach(i => rowOf.set(m.tops[i].name, r)));
+    const rowOfDepth: number[] = [];
+    unitRows.forEach((row, r) => row.forEach(u => (rowOfDepth[u] = r)));
+    const place = (byte: number): Placed =>
+      framed ? framePlacement(m, byte, rowOfDepth) : placement(m, byte, rowOf, flush, minEndAddress);
     const bounds = flush ? flushRowBounds(rows) : null;
+    // Frames widen with the byte width at the rate their bytes give, past what they need anyway.
+    const framedByteFor = (budget: number): number => {
+      const fixed = framePlacement(m, 0, rowOfDepth).width;
+      const rate = framePlacement(m, 1, rowOfDepth).width - fixed;
+      return Math.max(minByteWidth, Math.min(widest, rate > 0 ? (budget - fixed) / rate : widest));
+    };
     const byteFor = (budget: number): number =>
-      Math.max(
+      framed ? framedByteFor(budget) : Math.max(
         minByteWidth,
         Math.min(
           widest,
@@ -772,7 +898,7 @@ function arrange(
       );
     // The pane's text shrinks (down to PANE_MIN) rather than widen the drawing past what
     // memory and the other parts need: a long pane line otherwise shrinks code and memory too.
-    const natural = placement(m, byteFor(MEMORY_WIDTH), rowOf, flush, minEndAddress).width;
+    const natural = place(byteFor(MEMORY_WIDTH)).width;
     const paneSize = Math.max(
       PANE_MIN,
       Math.min(PANE_MAX, Math.floor((Math.max(360, natural + 48) - 48) / (paneChars * CHAR)))
@@ -794,7 +920,7 @@ function arrange(
       ? Math.max(MEMORY_WIDTH, others - 48, stackedColumnCap - 48)
       : Math.max(MEMORY_WIDTH, others - 48, besideCode - 48);
     const byte = byteFor(memBudget);
-    const placed = placement(m, byte, rowOf, flush, minEndAddress);
+    const placed = place(byte);
     const columnW = Math.max(others, placed.width + 48);
     // Fit the source after reserving space for memory and the expression pane.
     const codeBudget =
@@ -805,7 +931,7 @@ function arrange(
           : canvasBudget - (columnW + COLUMN_GAP + 2 * MARGIN);
     const code = fitCode(codeBudget);
     const width = code.width + COLUMN_GAP + columnW;
-    return { rows, rowOf, code, paneSize, paneChar, byte, labelExtent, placed, columnW, width, cell: byte / width };
+    return { rows, rowOf, rowOfDepth, code, paneSize, paneChar, byte, labelExtent, placed, columnW, width, cell: byte / width };
   };
   const partitions = (n: number, count: number): number[][][] => {
     if (count === 1) return [[Array.from({ length: n }, (_, i) => i)]];
@@ -822,16 +948,16 @@ function arrange(
     cut(0, count, []);
     return out;
   };
-  const single = plan(partitions(m.tops.length, 1)[0]);
+  const single = plan(partitions(units.length, 1)[0]);
   // A row more is worth it while the column stays within WRAP_HEIGHT_FACTOR (half again) of the taller of the code
   // and the unwrapped column, and the drawing gets no wider (so code does not shrink); the
   // layout with the largest drawn cells wins.
   const baseH = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + pitch + 132;
   const limit = Math.max(single.code.height, baseH) * WRAP_HEIGHT_FACTOR;
   let chosen = single;
-  for (let count = 2; canWrap && count <= Math.min(3, m.tops.length); count++) {
+  for (let count = 2; canWrap && count <= Math.min(3, units.length); count++) {
     if (baseH + (count - 1) * pitch > limit) break;
-    for (const rows of partitions(m.tops.length, count)) {
+    for (const rows of partitions(units.length, count)) {
       const candidate = plan(rows);
       if (candidate.width <= single.width + 1 && candidate.cell > chosen.cell * 1.1) chosen = candidate;
     }
@@ -962,7 +1088,7 @@ function arrange(
       maxCrossUpFromRow.set(r, Math.max(maxCrossUpFromRow.get(r) ?? 0, count));
     }
   }
-  const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top;
+  const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + frameTop;
   let room: number;
   if (flush && extraRows > 0) {
     const row0Same = sameRowMaxLevel.get(0) ?? -1;
@@ -989,7 +1115,7 @@ function arrange(
     return extraMemBottom;
   };
   const rowFoot = (r: number): number =>
-    named + (typeRow.rowHeights.get(r) ?? 0) + rowExtraBottom(r);
+    named + (typeRow.rowHeights.get(r) ?? 0) + rowExtraBottom(r) + frameBottom;
   const rowOffsets: number[] = [0];
   for (let r = 1; r <= extraRows; r++) {
     if (flush) {
@@ -1006,7 +1132,7 @@ function arrange(
   const rowY = (name: string): number => rowOffsets[rowOf.get(name.split('.')[0]) ?? 0] ?? 0;
   const lastExtraBottom = rowExtraBottom(extraRows);
   const paneGap = stacked ? (lastExtraBottom > 0 ? 16 : flush ? 22 : 40) : 56;
-  const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap;
+  const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap + stackH;
   const paneH = 76 + labelRise + extraPaneHeight;
   const outputTop = paneTop + paneH + (stacked && flush ? 46 : 60);
   const columnH = outputLines.length
@@ -1056,11 +1182,30 @@ function arrange(
   const code: PlacedRect = { x: codeX, y: codeY, w: codeW, h: codeH };
   const codeRows = placeCodeRows(rows, code.y + 50);
   const lineY = (i: number): number => codeRows[i][0].y;
-  const gaps: Array<[number, number, number]> = placed.gaps.map(([x, w, row]) => [
-    memX + x,
-    w,
-    memY + (rowOffsets[row] ?? row * pitch),
-  ]);
+  const gaps: Gap[] = placed.gaps.map(([x, w, row, frame]) =>
+    frame === undefined
+      ? [memX + x, w, memY + (rowOffsets[row] ?? row * pitch)]
+      : [memX + x, w, memY + (rowOffsets[row] ?? row * pitch), frame]
+  );
+  // A frame reaches from its header bar, above its cells' addresses, to below their names.
+  const frameAbove = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + frameTop;
+  const frames: PlacedFrame[] = m.frames.map(frame => {
+    const at = placed.frames.get(frame.id)!;
+    const y = memY + (rowOffsets[at.row] ?? 0) - frameAbove;
+    const h = frameAbove + named + frameBottom;
+    const placedFrame: PlacedFrame = { id: frame.id, fn: frame.fn, depth: frame.depth, x: memX + at.x, y, w: at.w, h };
+    if (frame.depth > 0 && at.x > 0) {
+      const sx = memX + at.x - (STACK.between + STACK.sliver) / 2;
+      placedFrame.sliver = { x: sx, y: y + STACK.header, w: STACK.sliver, h: h - STACK.header };
+    }
+    return placedFrame;
+  });
+  const suspended: PlacedRect[] = Array.from({ length: deepest }, (_, k) => ({
+    x: columnX,
+    y: columnY + paneTop - stackH + k * (SUSPENDED.h + SUSPENDED.gap),
+    w: columnW * 0.86,
+    h: SUSPENDED.h,
+  }));
   const colour = (list: string[], i: number, count: number): string => list[i % count];
 
   const leaves: PlacedLeaf[] = m.leaves.map(l => ({
@@ -1134,6 +1279,8 @@ function arrange(
     lineY,
     codeRows,
     gaps,
+    frames,
+    suspended,
     leaves,
     groups,
     box,
@@ -1150,12 +1297,14 @@ function arrange(
     nameSize: labelSize(
       [...groups.filter(s => !s.parent), ...leaves.filter(l => !l.group)],
       c => c.label,
-      26
+      26,
+      frameOfName
     ),
     fieldSize: labelSize(
       leaves.filter(l => l.group),
       c => c.label,
-      20
+      20,
+      frameOfName
     ),
   };
   g.typeTargets = typeTargets(m, g);

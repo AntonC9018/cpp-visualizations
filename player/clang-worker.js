@@ -289,7 +289,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return `[${index}]`;
   }
   function codeName(path) {
-    return path.replaceAll(".[", "[");
+    return path.replace(/@[A-Za-z_]\w*#\d+/g, "").replaceAll(".[", "[");
   }
   function operatorName(node) {
     var _a, _b, _c, _d, _e;
@@ -1043,14 +1043,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (source.slice(tokens[i].start, tokens[i].end) !== "main" || ((_a = tokens[i + 1]) == null ? void 0 : _a.kind) !== "l_paren") continue;
       const close = tokens.findIndex((next, j) => j > i + 1 && next.kind === "r_paren");
       if (close === -1) continue;
-      let body = close + 1;
-      if (((_b = tokens[body]) == null ? void 0 : _b.kind) === "arrow") {
-        body = tokens.findIndex(
+      let body2 = close + 1;
+      if (((_b = tokens[body2]) == null ? void 0 : _b.kind) === "arrow") {
+        body2 = tokens.findIndex(
           (next, j) => j > close + 1 && ["l_brace", "r_brace", "semi", "equal"].includes(next.kind)
         );
-        if (body === -1) continue;
+        if (body2 === -1) continue;
       }
-      if (((_c = tokens[body]) == null ? void 0 : _c.kind) === "l_brace") return { name: i, body };
+      if (((_c = tokens[body2]) == null ? void 0 : _c.kind) === "l_brace") return { name: i, body: body2 };
     }
     return null;
   }
@@ -1060,6 +1060,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "program");
       __publicField(this, "replayPreamble");
       __publicField(this, "tokens");
+      /** How many of `tokens` precede main: the declarations the replay preamble repeats. */
+      __publicField(this, "globalTokens");
       __publicField(this, "fragment");
       /** The index of the first token of `main`'s body. */
       __publicField(this, "bodyStart");
@@ -1086,13 +1088,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const headers = HEADERS + this.array;
       const first = ((_a = tokens[0]) == null ? void 0 : _a.start) ?? source.length;
       let prefix = headers + "\n";
-      let body = source;
+      let body2 = source;
       if (this.fragment) {
         const late = this.lexed.includeLines.filter(([start]) => start >= first);
-        body = blank(source, late).slice(first);
+        body2 = blank(source, late).slice(first);
         prefix = headers + USING_STD + source.slice(0, first) + late.map(([start, end]) => source.slice(start, end) + "\n").join("") + "int main() { ";
       }
-      this.program = prefix + body + (this.fragment ? "\n}\n" : "\n");
+      this.program = prefix + body2 + (this.fragment ? "\n}\n" : "\n");
       this.source = source;
       this.shift = prefix.length - (this.fragment ? first : 0);
       this.tokens = tokens.map((token) => ({ ...token, start: token.start + this.shift, end: token.end + this.shift }));
@@ -1101,12 +1103,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         let globals = 0;
         for (let i = 0; i < main.name; i++) {
           depth += tokens[i].kind === "l_brace" ? 1 : tokens[i].kind === "r_brace" ? -1 : 0;
-          if (depth === 0 && tokens[i].kind === "semi") globals = i + 1;
+          if (depth === 0 && (tokens[i].kind === "semi" || tokens[i].kind === "r_brace")) globals = i + 1;
         }
+        this.globalTokens = globals;
         this.replayPreamble = this.lexed.includes + tokens.slice(0, globals).map(spell).join(" ") + "\n";
       } else {
+        this.globalTokens = 0;
         this.replayPreamble = this.lexed.includes + USING_STD;
       }
+    }
+    /**
+     * The replay preamble with the program's functions callable in a constant expression:
+     * each is `constexpr`, and the statements at `silenced` (output) are left out.
+     */
+    replayPreambleWith(functions, silenced) {
+      const starts = new Set(functions.map((node) => bounds(node)[0]));
+      const kept = this.tokens.slice(0, this.globalTokens).filter((token) => !silenced.some(([start, end]) => start <= token.start && token.end <= end));
+      return this.lexed.includes + kept.map((token) => (starts.has(token.start) ? "constexpr " : "") + this.program.slice(token.start, token.end)).join(" ") + "\n";
     }
     /** Blank a statement while keeping source coordinates and line endings intact. */
     without(start, end, frontend) {
@@ -1169,30 +1182,35 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       return signs;
     }
+    /**
+     * Main's body, after the struct definitions before main as declaration statements; how many
+     * of those there are; the functions defined before main, in order; and main itself.
+     */
     ast(frontend) {
       var _a;
       const { offsets } = sourceCoordinates(this.program);
       const main = mainAst(frontend, this.program);
       useCharacterOffsets(main, offsets);
-      const body = (main.inner ?? []).find((node) => node.kind === "CompoundStmt");
-      if (!body) throw new Unsupported("main has no supported body");
+      const body2 = (main.inner ?? []).find((node) => node.kind === "CompoundStmt");
+      if (!body2) throw new Unsupported("main has no supported body");
       if ((_a = main.inner) == null ? void 0 : _a.some((node) => node.kind === "ParmVarDecl")) {
         throw new Unsupported("only a parameterless main is supported");
       }
       if (this.fragment) {
-        if (bounds(body)[1] !== this.program.length - 1) {
+        if (bounds(body2)[1] !== this.program.length - 1) {
           throw new Unsupported("declarations outside main are unsupported");
         }
-        return [body, 0];
+        return [body2, 0, [], main];
       }
       const [start, end] = bounds(main);
       if (this.tokens.some((token) => token.start >= end)) {
         throw new Unsupported("declarations after main are unsupported");
       }
       const globals = [];
+      const functions = [];
       const leading = this.tokens.filter((token) => token.end <= start);
       const spell = (token) => this.program.slice(token.start, token.end);
-      let records = null;
+      let declarations = null;
       for (let i = 0; i < leading.length; ) {
         const token = leading[i];
         const next = leading[i + 1];
@@ -1202,22 +1220,38 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           continue;
         }
         if (token.kind === "macro") throw new Unsupported("macro-expanded declarations outside main are unsupported");
-        if (token.kind !== "struct" || (next == null ? void 0 : next.kind) !== "identifier") {
-          throw new Unsupported("only struct definitions may precede main");
+        declarations ?? (declarations = this.globalDeclarations(frontend, token.start, start));
+        const definition = declarations.find((node) => {
+          var _a2, _b, _c;
+          return node.kind === "FunctionDecl" && ((_b = (_a2 = node.range) == null ? void 0 : _a2.begin) == null ? void 0 : _b.offset) === token.start && ((_c = node.inner) == null ? void 0 : _c.some((child) => child.kind === "CompoundStmt"));
+        });
+        if (definition) {
+          if (functions.some((other) => other.name === definition.name)) {
+            throw new Unsupported("overloaded functions are not supported");
+          }
+          functions.push(definition);
+          const [, finish2] = bounds(definition);
+          i = leading.findIndex((item) => item.start >= finish2);
+          if (i < 0) i = leading.length;
+          continue;
         }
-        records ?? (records = this.globalRecords(frontend, token.start, start));
-        const record = records.find((node) => {
+        if (token.kind !== "struct" || (next == null ? void 0 : next.kind) !== "identifier") {
+          throw new Unsupported("only struct and function definitions may precede main");
+        }
+        const record = declarations.find((node) => {
           var _a2, _b;
           return node.kind === "CXXRecordDecl" && node.completeDefinition && ((_b = (_a2 = node.range) == null ? void 0 : _a2.begin) == null ? void 0 : _b.offset) === token.start;
         });
-        if (!record) throw new Unsupported("only struct definitions may precede main");
+        if (!record) throw new Unsupported("only struct and function definitions may precede main");
         const [, finish] = bounds(record);
         const semi = leading.findIndex((item) => item.start >= finish);
-        if (semi < 0 || leading[semi].kind !== "semi") throw new Unsupported("only struct definitions may precede main");
+        if (semi < 0 || leading[semi].kind !== "semi") {
+          throw new Unsupported("only struct and function definitions may precede main");
+        }
         globals.push({ kind: "DeclStmt", inner: [record], range: record.range });
         i = semi + 1;
       }
-      return [{ ...body, inner: [...globals, ...body.inner ?? []] }, globals.length];
+      return [{ ...body2, inner: [...globals, ...body2.inner ?? []] }, globals.length, functions, main];
     }
     /**
      * The declarations from `from` up to `main` at `to`. Clang's AST filter matches every name
@@ -1227,20 +1261,21 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
      * is repeated for main. The namespace opens and closes within lines, so `__LINE__` and
      * conditionals spanning the program read as in the program.
      */
-    globalRecords(frontend, from, to) {
+    globalDeclarations(frontend, from, to) {
       const spell = (token) => this.program.slice(token.start, token.end);
       const names = /* @__PURE__ */ new Set();
       let opensStd = false;
       let depth = 0;
       const leading = this.tokens.filter((token) => token.start >= from && token.end <= to);
       leading.forEach((token, i) => {
-        var _a;
+        var _a, _b;
         if (/^(?:source_location|__builtin_COLUMN|__builtin_source_location)$/.test(spell(token))) {
           throw new Unsupported("a declaration before main may not read its source column");
         }
         depth += token.kind === "l_brace" ? 1 : token.kind === "r_brace" ? -1 : 0;
         if (depth !== 0) return;
         if (token.kind === "struct" && ((_a = leading[i + 1]) == null ? void 0 : _a.kind) === "identifier") names.add(spell(leading[i + 1]));
+        if (token.kind === "identifier" && ((_b = leading[i + 1]) == null ? void 0 : _b.kind) === "l_paren") names.add(spell(token));
         opensStd || (opensStd = usesNamespaceStd(leading, i, spell) > 0);
       });
       if (leading.some((token, i) => token.kind === "coloncolon" && leading[i + 1] && names.has(spell(leading[i + 1])))) {
@@ -1253,7 +1288,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       try {
         nodes = frontend.astDump(probe, GLOBALS_NAMESPACE);
       } catch (error) {
-        if (error instanceof IllFormed) throw new Unsupported("only struct definitions may precede main");
+        if (error instanceof IllFormed) throw new Unsupported("only struct and function definitions may precede main");
         throw error;
       }
       const namespace = nodes.find((node) => node.kind === "NamespaceDecl" && node.name === GLOBALS_NAMESPACE);
@@ -1445,7 +1480,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     "bind",
     "alias",
     "convert",
-    "clash"
+    "clash",
+    "alloc",
+    "pass",
+    "call",
+    "enter",
+    "return"
   ];
   const UNKNOWN = "?";
   const POISONED_HEX = /^0x(?=(?:[0-9A-F]{2}|\?\?)*\?\?)(?:[0-9A-F]{2}|\?\?)+$/;
@@ -1484,9 +1524,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function structField(name, type_, offset, size, fields, color = 0) {
     return { name, type: type_, offset, size, kind: STRUCT, color, fields };
   }
+  function variableKey(variable) {
+    return variable.frame ? `${variable.name}@${variable.frame}` : variable.name;
+  }
   function* walk(variables) {
-    function* visit(prefix, base, item) {
-      const name = prefix + item.name;
+    function* visit(prefix, base, item, key = null) {
+      const name = key ?? prefix + item.name;
       const itemOffset = "offset" in item ? item.offset : item.address;
       const address = base + (itemOffset ?? 0);
       yield [name, address, item];
@@ -1497,7 +1540,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     for (const variable of variables) {
-      yield* visit("", 0, variable);
+      yield* visit("", 0, variable, variableKey(variable));
     }
   }
   function leaves(variables) {
@@ -1518,6 +1561,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function cellsOf(variables, name) {
     return Object.keys(leaves(variables)).filter((leaf) => leaf === name || leaf.startsWith(name + "."));
+  }
+  function variablesOfFrame(variables, frame) {
+    return variables.filter((variable) => (variable.frame ?? "main") === frame);
+  }
+  function frameCells(variables, frame) {
+    return variablesOfFrame(variables, frame).flatMap((variable) => Object.keys(leaves([variable])));
+  }
+  function paramCells(variables, frame) {
+    return variablesOfFrame(variables, frame).filter((variable) => variable.param === true).flatMap((variable) => Object.keys(leaves([variable])));
+  }
+  function localCells(variables, frame) {
+    return variablesOfFrame(variables, frame).filter((variable) => variable.param !== true).flatMap((variable) => Object.keys(leaves([variable])));
   }
   function isPlainObject$1(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1618,25 +1673,51 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       "only a 4- or 8-byte value cell is floating, and it says true"
     );
   }
-  function checkVariables(variables, where) {
+  function checkVariables(variables, where, frames = null) {
     check(Array.isArray(variables) && variables.length > 0, where, "expected a nonempty list");
     const names = /* @__PURE__ */ new Set();
-    const ranges = [];
+    const rangesByFrame = /* @__PURE__ */ new Map();
     for (let index = 0; index < variables.length; index++) {
       const variable = variables[index];
       const here = `${where}[${index}]`;
       const struct_ = isPlainObject$1(variable) && variable.kind === "struct";
       const req = ["name", "address", "size", "kind", "color", ...struct_ ? ["type", "fields"] : []];
-      checkKeys(variable, here, req, struct_ ? ["type"] : ["type", "floating"]);
+      const optional = frames ? struct_ ? ["type", "frame", "param"] : ["type", "floating", "frame", "param", "ref"] : struct_ ? ["type"] : ["type", "floating"];
+      checkKeys(variable, here, req, optional);
       checkFloating(variable, here);
       check(typeof (variable.type ?? "") === "string", `${here}.type`, "expected text");
       check(IDENTIFIER.test(String(variable.name)), here, "name is not an identifier");
-      check(!names.has(variable.name), here, `duplicate variable ${pyRepr(variable.name)}`);
-      names.add(variable.name);
+      const key = frames ? variableKey(variable) : String(variable.name);
+      check(!names.has(key), here, `duplicate variable ${pyRepr(key)}`);
+      names.add(key);
+      if (frames) {
+        if (Object.hasOwn(variable, "frame")) {
+          check(
+            typeof variable.frame === "string" && variable.frame !== "main" && frames.has(variable.frame),
+            `${here}.frame`,
+            "must name a call frame"
+          );
+        }
+        if (Object.hasOwn(variable, "param")) {
+          check(variable.param === true, `${here}.param`, "expected true when present");
+          check(Object.hasOwn(variable, "frame"), `${here}.param`, "a parameter belongs to a call frame");
+        }
+        if (Object.hasOwn(variable, "ref")) {
+          check(variable.ref === true, `${here}.ref`, "expected true when present");
+          check(
+            variable.kind === "ptr" && Object.hasOwn(variable, "param"),
+            `${here}.ref`,
+            "a reference is a pointer parameter"
+          );
+        }
+      }
       natural(variable.address, `${here}.address`);
       natural(variable.size, `${here}.size`, true);
       natural(variable.color, `${here}.color`);
-      ranges.push([variable.address, variable.address + variable.size, variable.name]);
+      const frame = frames ? String(variable.frame ?? "main") : "";
+      const ranges = rangesByFrame.get(frame) ?? [];
+      ranges.push([variable.address, variable.address + variable.size, key]);
+      rangesByFrame.set(frame, ranges);
       if (!struct_) {
         check(
           SCALAR_KINDS.includes(variable.kind),
@@ -1647,11 +1728,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       checkFields(variable, here);
     }
-    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]));
-    for (let i = 0; i < ranges.length - 1; i++) {
-      const [, end, left] = ranges[i];
-      const [start, , right] = ranges[i + 1];
-      check(start >= end, where, `${pyRepr(left)} and ${pyRepr(right)} overlap`);
+    for (const [frame, ranges] of rangesByFrame) {
+      const bounds2 = frames == null ? void 0 : frames.get(frame);
+      if ((bounds2 == null ? void 0 : bounds2.base) !== void 0) {
+        ranges.push([bounds2.base, bounds2.base + 16, `bookkeeping of ${frame}`]);
+      }
+      ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]));
+      for (let i = 0; i < ranges.length - 1; i++) {
+        const [, end, left] = ranges[i];
+        const [start, , right] = ranges[i + 1];
+        check(start >= end, where, `${pyRepr(left)} and ${pyRepr(right)} overlap`);
+      }
     }
     return leaves(variables);
   }
@@ -1669,6 +1756,51 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       natural(item.color, `${here}.color`);
     }
     return names;
+  }
+  function checkFrames(value, source) {
+    check(Array.isArray(value) && value.length > 0, "trace.frames", "expected a nonempty list");
+    const ids = /* @__PURE__ */ new Set();
+    const lines = /* @__PURE__ */ new Map();
+    const counts = /* @__PURE__ */ new Map();
+    const result = [];
+    for (let index = 0; index < value.length; index++) {
+      const frame = value[index];
+      const here = `trace.frames[${index}]`;
+      checkKeys(frame, here, ["id", "fn", "line", "end"], ["base"]);
+      check(typeof frame.id === "string" && frame.id.length > 0, `${here}.id`, "expected text");
+      check(typeof frame.fn === "string" && IDENTIFIER.test(frame.fn), `${here}.fn`, "name is not an identifier");
+      if (index === 0) {
+        check(frame.id === "main" && frame.fn === "main", here, "the first frame is main");
+        check(!Object.hasOwn(frame, "base"), `${here}.base`, "main has no bookkeeping bytes");
+      } else {
+        const match = /^([A-Za-z_]\w*)#([1-9]\d*)$/.exec(frame.id);
+        check(match !== null, `${here}.id`, "expected an activation id fn#n");
+        check(match[1] === frame.fn, `${here}.id`, `does not name ${pyRepr(frame.fn)}`);
+        check(frame.fn !== "main", `${here}.id`, "only the first frame is main");
+        const expected = (counts.get(frame.fn) ?? 0) + 1;
+        check(Number(match[2]) === expected, `${here}.id`, `expected ${frame.fn}#${expected}`);
+        counts.set(frame.fn, expected);
+        check(!ids.has(frame.id), `${here}.id`, `duplicate frame ${pyRepr(frame.id)}`);
+        natural(frame.base, `${here}.base`);
+      }
+      ids.add(frame.id);
+      natural(frame.line, `${here}.line`);
+      natural(frame.end, `${here}.end`);
+      check(frame.line < frame.end, here, "the header line must come before the closing brace");
+      check(frame.end < source.length, `${here}.end`, "not a source line");
+      const previous = lines.get(frame.fn);
+      if (previous) {
+        check(
+          previous.line === frame.line && previous.end === frame.end,
+          here,
+          "activations of a function share its lines"
+        );
+      } else {
+        lines.set(frame.fn, { line: frame.line, end: frame.end });
+      }
+      result.push(frame);
+    }
+    return result;
   }
   function checkValue(value, cell, aliases, where, punning = false) {
     const integer = (cell == null ? void 0 : cell.kind) === "int" ? integerSpelled(cell.type ?? "", aliases) : null;
@@ -1808,7 +1940,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return !item.startsWith("≈") && Object.is(Number(item), value);
   }
-  function stored(text, where) {
+  function stored$1(text, where) {
     return storedItems(text, where).map((item) => item === "nullptr" ? 0 : item === UNKNOWN ? item : Number(item));
   }
   function arraysEqual(a, b) {
@@ -1857,7 +1989,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (kind === "addr") {
       const address = storage.addresses[name];
       check(
-        arraysEqual(stored(op.value, where), [address]),
+        arraysEqual(stored$1(op.value, where), [address]),
         `${where}.value`,
         `the address of ${name} is ${address}, not ${pyRepr(op.value)}`
       );
@@ -1989,6 +2121,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function checkReferenceOp(op, step, previous, storage, where) {
     const { kind, name, target } = op;
+    if (storage.refCells.has(name)) {
+      check(kind === "alias", where, "a reference cell is only aliased");
+      check(previous.targets[name] === target, where, `${name} does not point to ${target}`);
+      const span = checkSpan(op.span, previous.pane, `${where}.span`);
+      check(previous.pane.slice(span[0], span[1]) === codeName(name), `${where}.span`, "does not cover the name");
+      const replaced = replacement(previous.pane, step.pane, span, where);
+      check(replaced === codeName(target), where, `the replacement ${pyRepr(replaced)} is not ${pyRepr(codeName(target))}`);
+      return;
+    }
     check(storage.references.has(name), `${where}.name`, `unknown reference ${pyRepr(name)}`);
     check(Object.hasOwn(storage.addresses, target), `${where}.target`, `unknown variable ${pyRepr(target)}`);
     if (kind === "alias") {
@@ -2071,7 +2212,183 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       );
     }
   }
-  function checkOperation(op, step, previous, storage, where) {
+  function deepEqual(a, b) {
+    if (Object.is(a, b)) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => deepEqual(item, b[index]));
+    }
+    if (isPlainObject$1(a) && isPlainObject$1(b)) {
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && deepEqual(a[key], b[key]));
+    }
+    return false;
+  }
+  function frameRanges(variables, frame) {
+    const ranges = [];
+    for (const variable of variables) {
+      if ((variable.frame ?? "main") !== frame.id) continue;
+      ranges.push([variable.address, variable.address + variable.size, variableKey(variable)]);
+    }
+    if (frame.base !== void 0) {
+      ranges.push([frame.base, frame.base + 16, `bookkeeping of ${frame.id}`]);
+    }
+    return ranges;
+  }
+  function checkFrameOverlap(storage, state, frame, where) {
+    for (const liveId of state.live) {
+      const live = state.byId.get(liveId);
+      if (!live) continue;
+      for (const [start, end, name] of frameRanges(storage.variables, frame)) {
+        for (const [otherStart, otherEnd, otherName] of frameRanges(storage.variables, live)) {
+          check(start >= otherEnd || otherStart >= end, where, `${name} and ${otherName} overlap`);
+        }
+      }
+    }
+  }
+  function checkFrameOperation(op, step, previous, storage, state, where) {
+    var _a;
+    const { kind } = op;
+    const frameId = op.frame;
+    if (kind !== "pass") {
+      check(
+        typeof frameId === "string" && state.byId.has(frameId),
+        `${where}.frame`,
+        `unknown frame ${pyRepr(frameId)}`
+      );
+    }
+    const frame = kind === "pass" ? void 0 : state.byId.get(frameId);
+    if (kind === "alloc") {
+      check(state.next < state.frames.length, where, "no frame left to allocate");
+      const next = state.frames[state.next];
+      check(frameId === next.id, `${where}.frame`, `expected ${pyRepr(next.id)}`);
+      check(state.pending === null, where, "the previous frame is not called yet");
+      check(step.pane === previous.pane, where, "an alloc does not change the pane");
+      checkFrameOverlap(storage, state, frame, where);
+      state.live.add(frameId);
+      state.pending = frameId;
+      state.passed.clear();
+      state.next++;
+      return;
+    }
+    if (kind === "pass") {
+      check(state.pending !== null, where, "no frame is allocated");
+      const pending = state.byId.get(state.pending);
+      const variable = storage.variables.find((item) => variableKey(item) === op.name);
+      check(
+        variable !== void 0 && variable.frame === pending.id && variable.param === true,
+        `${where}.name`,
+        "is not a parameter of the allocated frame"
+      );
+      const cells = storage.cellsOf(op.name);
+      check(
+        cells.every((cell) => !state.passed.has(cell)),
+        `${where}.name`,
+        `the parameter ${pyRepr(op.name)} is passed once`
+      );
+      for (const cell of cells) state.passed.add(cell);
+      check(step.pane === previous.pane, where, "a pass does not change the pane");
+      const span = checkSpan(op.span, step.pane, `${where}.span`);
+      check(step.pane.slice(span[0], span[1]) === op.value, `${where}.span`, "does not cover the value");
+      if (variable.ref === true) {
+        check(Object.hasOwn(op, "target"), `${where}.target`, "a reference parameter passes its target");
+        check(
+          typeof op.target === "string" && Object.hasOwn(storage.addresses, op.target),
+          `${where}.target`,
+          `unknown variable ${pyRepr(op.target)}`
+        );
+        check(op.value === codeName(op.target), `${where}.value`, `is not ${pyRepr(codeName(op.target))}`);
+        check(
+          step.values[op.name] === storage.addresses[op.target],
+          `${where}.value`,
+          `does not hold the address of ${op.target}`
+        );
+        check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
+        return;
+      }
+      if (Object.hasOwn(op, "target")) {
+        check(variable.kind === "ptr", `${where}.target`, "only a pointer parameter has a target");
+        check(
+          typeof op.target === "string" && Object.hasOwn(storage.addresses, op.target),
+          `${where}.target`,
+          `unknown variable ${pyRepr(op.target)}`
+        );
+        check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
+        check(
+          step.values[op.name] === storage.addresses[op.target],
+          `${where}.value`,
+          `is not the address of ${op.target}`
+        );
+      }
+      checkMemory({ ...op, kind: "write" }, step, previous, storage, where);
+      return;
+    }
+    if (kind === "call") {
+      check(state.pending === frameId, where, "does not follow its alloc");
+      check(
+        storage.paramCells(frameId).every((cell) => state.passed.has(cell)),
+        where,
+        "not every parameter is passed"
+      );
+      const span = checkSpan(op.span, previous.pane, `${where}.span`);
+      const covered = previous.pane.slice(span[0], span[1]);
+      check(
+        covered.startsWith(`${frame.fn}(`) && covered.endsWith(")"),
+        `${where}.span`,
+        `does not cover ${frame.fn}(…)`
+      );
+      check(step.pane === "", `${where}.pane`, "a call empties the pane");
+      check(step.line === previous.line, `${where}.line`, "a call keeps the line");
+      check(step.frame === frameId, `${where}.frame`, `expected ${frameId}`);
+      const expected = [
+        ...previous.stack ?? [],
+        { frame: previous.frame ?? "main", line: previous.line, pane: previous.pane, call: span }
+      ];
+      check(deepEqual(step.stack ?? [], expected), `${where}.stack`, "must push the caller");
+      state.pending = null;
+      state.pendingEnter = frameId;
+      return;
+    }
+    if (kind === "enter") {
+      check(state.pendingEnter === frameId, where, "enter follows its call");
+      check(((_a = previous.op) == null ? void 0 : _a.kind) === "call" && previous.op.frame === frameId, where, "enter follows its call");
+      check(
+        (step.frame ?? "main") === (previous.frame ?? "main"),
+        `${where}.frame`,
+        "an enter keeps the frame"
+      );
+      check(deepEqual(step.stack ?? [], previous.stack ?? []), `${where}.stack`, "an enter keeps the stack");
+      check(
+        frame.line < step.line && step.line <= frame.end,
+        `${where}.line`,
+        `not in ${frameId} after its header`
+      );
+      state.pendingEnter = null;
+      return;
+    }
+    const previousActive = previous.frame ?? "main";
+    check(previousActive === frameId, `${where}.frame`, "return does not end the active frame");
+    check(frameId !== "main", `${where}.frame`, "main does not return");
+    const stack = previous.stack ?? [];
+    check(stack.length > 0, `${where}.stack`, "no caller to return to");
+    const top = stack[stack.length - 1];
+    const hasValue = Object.hasOwn(op, "value");
+    if (hasValue) {
+      check(typeof op.value === "string" && op.value.length > 0, `${where}.value`, "expected text");
+    }
+    check(
+      previous.pane === (hasValue ? `return ${op.value}` : "return"),
+      `${where}.value`,
+      "the statement is not a return"
+    );
+    check((step.frame ?? "main") === top.frame, `${where}.frame`, `expected ${top.frame}`);
+    check(step.line === top.line, `${where}.line`, `expected ${top.line}`);
+    const expectedPane = hasValue ? top.pane.slice(0, top.call[0]) + op.value + top.pane.slice(top.call[1]) : top.pane;
+    check(step.pane === expectedPane, `${where}.pane`, "must resume the caller with the call replaced");
+    check(deepEqual(step.stack ?? [], stack.slice(0, -1)), `${where}.stack`, "must pop the caller");
+    check(state.live.has(frameId), where, "the returning frame is not live");
+    state.live.delete(frameId);
+  }
+  function checkOperation(op, step, previous, storage, where, state = null) {
     var _a;
     check(
       isPlainObject$1(op) && OPERATIONS.includes(op.kind),
@@ -2089,16 +2406,28 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       bind: ["name", "target", "span", "destination"],
       alias: ["name", "target", "span"],
       convert: ["value", "span", "from", "to"],
-      clash: ["span", "destination", "from", "to"]
+      clash: ["span", "destination", "from", "to"],
+      alloc: ["frame"],
+      pass: ["name", "value", "span"],
+      call: ["frame", "span"],
+      enter: ["frame"],
+      return: ["frame"]
     };
     const fields = fieldMap[kind];
     const optional = {
       read: ["compound", "grouped", "pun"],
       deref: ["pun"],
       write: ["pun"],
-      convert: ["operator"]
+      convert: ["operator"],
+      pass: ["target"],
+      return: ["value"]
     };
     checkKeys(op, where, [...fields, "kind"], optional[kind] ?? []);
+    if (["alloc", "pass", "call", "enter", "return"].includes(kind)) {
+      check(state !== null, where, "a frame operation belongs to a frames trace");
+      checkFrameOperation(op, step, previous, storage, state, where);
+      return;
+    }
     if (Object.hasOwn(op, "pun")) {
       checkPunningAccess(op.pun, storage, `${where}.pun`);
     }
@@ -2185,7 +2514,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function checkChanges(step, previous, storage, where) {
     const op = step.op || {};
-    const written = new Set(op.kind === "write" ? storage.cellsOf(op.name) : []);
+    let written = new Set(op.kind === "write" ? storage.cellsOf(op.name) : []);
     if (op.kind === "write" && Object.hasOwn(op, "pun")) {
       const start = storage.addresses[op.name];
       const end = start + op.pun.size;
@@ -2193,6 +2522,42 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (v.kind === "int" && previous.values[v.name] !== null && v.address < end && v.address + v.size > start) {
           for (const cell of storage.cellsOf(v.name)) written.add(cell);
         }
+      }
+    }
+    if (op.kind === "alloc") {
+      for (const cell of storage.paramCells(op.frame)) {
+        check(
+          previous.values[cell] === null && step.values[cell] === UNKNOWN,
+          `${where}.values.${cell}`,
+          'an allocated frame’s parameters go from null to "?"'
+        );
+      }
+      written = new Set(storage.paramCells(op.frame));
+    } else if (op.kind === "enter") {
+      for (const cell of storage.localCells(op.frame)) {
+        check(
+          previous.values[cell] === null && step.values[cell] === UNKNOWN,
+          `${where}.values.${cell}`,
+          'a called frame’s locals go from null to "?"'
+        );
+      }
+      written = new Set(storage.localCells(op.frame));
+    } else if (op.kind === "pass") {
+      written = new Set(storage.cellsOf(op.name));
+    } else if (op.kind === "return") {
+      const cells = storage.frameCells(op.frame);
+      written = new Set(cells);
+      for (const cell of cells) {
+        check(
+          step.values[cell] === null,
+          `${where}.values.${cell}`,
+          "a returning frame’s cells become null"
+        );
+        check(
+          !Object.hasOwn(step.targets, cell),
+          `${where}.targets.${cell}`,
+          "a returning frame’s targets are removed"
+        );
       }
     }
     for (const [name, value] of Object.entries(step.values)) {
@@ -2293,7 +2658,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
   }
   function validate(trace) {
-    var _a;
+    var _a, _b, _c;
     if (isPlainObject$1(trace) && trace.kind === "layout") {
       checkLayout(trace);
       return;
@@ -2302,7 +2667,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       trace,
       "trace",
       ["format", "source", "variables", "steps"],
-      ["title", "spans", "types", "bits", "punning", "integers", "references"]
+      ["title", "spans", "types", "bits", "punning", "integers", "references", "frames"]
     );
     check(trace.format === FORMAT, "trace.format", `expected ${FORMAT}`);
     const { source } = trace;
@@ -2336,8 +2701,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "expected struct names mapped to their definitions"
       );
     }
+    const frames = Object.hasOwn(trace, "frames") ? checkFrames(trace.frames, source) : null;
+    const framesById = frames ? new Map(frames.map((frame) => [frame.id, frame])) : null;
+    if (frames) {
+      check(
+        !Object.hasOwn(trace, "references"),
+        "trace.references",
+        "references are not allowed with frames"
+      );
+      check(trace.bits !== true, "trace.bits", "bits are not allowed with frames");
+      check(trace.punning !== true, "trace.punning", "punning is not allowed with frames");
+    }
     const variables = trace.variables;
-    const cells = checkVariables(variables, "trace.variables");
+    const cells = checkVariables(variables, "trace.variables", framesById);
     const aliases = trace.integers ?? {};
     const isPunning = trace.punning === true;
     if (Object.hasOwn(trace, "integers")) {
@@ -2373,18 +2749,41 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       );
     }
     const references = Object.hasOwn(trace, "references") ? checkReferences(trace.references, variables, "trace.references") : /* @__PURE__ */ new Set();
+    const refCells = new Set(
+      frames ? variables.filter((v) => v.ref === true).map((v) => variableKey(v)) : []
+    );
     const storage = {
       variables,
       cells,
       addresses: addresses(variables),
       references,
+      refCells,
+      frames: framesById,
       punning: isPunning,
       aliases,
       punMem: isPunning ? /* @__PURE__ */ new Map() : null,
       cellsOf(name) {
         return cellsOf(variables, name);
+      },
+      frameCells(frame) {
+        return frameCells(variables, frame);
+      },
+      paramCells(frame) {
+        return paramCells(variables, frame);
+      },
+      localCells(frame) {
+        return localCells(variables, frame);
       }
     };
+    const state = frames ? {
+      frames,
+      byId: framesById,
+      live: /* @__PURE__ */ new Set(["main"]),
+      pending: null,
+      pendingEnter: null,
+      passed: /* @__PURE__ */ new Set(),
+      next: 1
+    } : null;
     const { steps } = trace;
     check(Array.isArray(steps) && steps.length > 0, "trace.steps", "expected a nonempty list");
     const sortedCellNames = Object.keys(cells).sort();
@@ -2392,11 +2791,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     for (let index = 0; index < steps.length; index++) {
       const step = steps[index];
       const where = `trace.steps[${index}]`;
+      const optional = ["expr", "refs", "types"];
+      if (frames) optional.push("frame", "stack");
       checkKeys(
         step,
         where,
         ["line", "pane", "values", "targets", "stdout", "hold", "op"],
-        ["expr", "refs", "types"]
+        optional
       );
       check(
         Number.isInteger(step.line) && typeof step.line === "number" && 0 <= step.line && step.line < source.length,
@@ -2404,6 +2805,59 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "not a source line"
       );
       check(typeof step.pane === "string", `${where}.pane`, "expected text");
+      let activeId = "main";
+      if (frames) {
+        if (Object.hasOwn(step, "frame")) {
+          check(
+            typeof step.frame === "string" && step.frame !== "main" && state.byId.has(step.frame),
+            `${where}.frame`,
+            "must name a call frame"
+          );
+          activeId = step.frame;
+        }
+        if (Object.hasOwn(step, "stack")) {
+          check(
+            Array.isArray(step.stack) && step.stack.length > 0,
+            `${where}.stack`,
+            "expected a nonempty list"
+          );
+          for (let depth = 0; depth < step.stack.length; depth++) {
+            const item = step.stack[depth];
+            const at = `${where}.stack[${depth}]`;
+            checkKeys(item, at, ["frame", "line", "pane", "call"]);
+            check(
+              typeof item.frame === "string" && state.byId.has(item.frame),
+              `${at}.frame`,
+              `unknown frame ${pyRepr(item.frame)}`
+            );
+            check(
+              Number.isInteger(item.line) && typeof item.line === "number" && 0 <= item.line && item.line < source.length,
+              `${at}.line`,
+              "not a source line"
+            );
+            check(typeof item.pane === "string", `${at}.pane`, "expected text");
+            checkSpan(item.call, item.pane, `${at}.call`);
+          }
+        }
+      }
+      const activeFrame = frames ? state.byId.get(activeId) : null;
+      const lineFrame = frames ? ((_a = step.op) == null ? void 0 : _a.kind) === "call" && previous !== null ? state.byId.get(previous.frame ?? "main") : activeFrame : null;
+      if (frames) {
+        check(
+          lineFrame.line <= step.line && step.line <= lineFrame.end,
+          `${where}.line`,
+          `not in ${lineFrame.id} between its header and closing brace`
+        );
+        if (step.line === lineFrame.end) {
+          const implicit = lineFrame.id === "main" ? "return 0" : "return";
+          check(step.pane === implicit, `${where}.pane`, `the implicit return is ${pyRepr(implicit)}`);
+          check(
+            step.op === null || step.op.kind === "enter",
+            `${where}.op`,
+            "only an enter may step onto the implicit return"
+          );
+        }
+      }
       if (step.expr !== void 0 && step.expr !== null) {
         checkSpan(step.expr, step.pane, `${where}.expr`, true);
       }
@@ -2435,14 +2889,44 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "expected references mapped to variables"
       );
       if (previous === null) {
+        if (frames) {
+          check(!Object.hasOwn(step, "frame"), `${where}.frame`, "the trace starts in main");
+          check(!Object.hasOwn(step, "stack"), `${where}.stack`, "the trace starts with an empty stack");
+        }
         check(
           step.op === null && Object.keys(stepRefs).length === 0,
           `${where}.op`,
           "the first step has no operation and no bound reference"
         );
       } else {
+        const wasPending = frames ? state.pending !== null : false;
+        const wasEntering = frames ? state.pendingEnter !== null : false;
         if (step.op !== null) {
-          checkOperation(step.op, step, previous, storage, `${where}.op`);
+          checkOperation(step.op, step, previous, storage, `${where}.op`, state);
+        }
+        if (frames) {
+          const kind = (_b = step.op) == null ? void 0 : _b.kind;
+          if (wasEntering) {
+            check(kind === "enter", `${where}.op`, "enter follows its call");
+          } else if (wasPending) {
+            check(
+              kind === "pass" || kind === "call",
+              `${where}.op`,
+              "call follows the last pass"
+            );
+          }
+          if (kind !== "call" && kind !== "return") {
+            check(
+              (step.frame ?? "main") === (previous.frame ?? "main"),
+              `${where}.frame`,
+              `a ${kind ?? "statement"} does not change the frame`
+            );
+            check(
+              deepEqual(step.stack ?? [], previous.stack ?? []),
+              `${where}.stack`,
+              `a ${kind ?? "statement"} does not change the stack`
+            );
+          }
         }
         checkChanges(step, previous, storage, where);
       }
@@ -2451,11 +2935,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       updatePunningMem(step, previous, storage);
       check(
-        index === steps.length - 1 || ((_a = step.op) == null ? void 0 : _a.kind) !== "clash",
+        index === steps.length - 1 || ((_c = step.op) == null ? void 0 : _c.kind) !== "clash",
         `${where}.op`,
         "nothing runs after a statement that does not compile"
       );
       previous = step;
+    }
+    if (frames) {
+      check(state.next === frames.length, "trace.frames", "not every frame is allocated");
+      check(state.pending === null, "trace.frames", "the last allocated frame is not called");
+      check(state.pendingEnter === null, "trace.steps", "the last called frame is not entered");
+      check(
+        state.live.size === 1 && state.live.has("main"),
+        "trace.steps",
+        "the trace ends with a live call frame"
+      );
+      check(
+        (previous.frame ?? "main") === "main" && (previous.stack ?? []).length === 0,
+        "trace.steps",
+        "the trace ends in main with an empty stack"
+      );
     }
   }
   function checkBitsStep(step, previous, aliases, where) {
@@ -2862,6 +3361,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     };
   }
   function shapeOf(node, records) {
+    if (typeSpelling(node) === "void") return null;
     const float = floatType(node, records);
     if (float) return float.size;
     const record = pointerDepth(node, records) ? void 0 : getRecord(records, recordName(node));
@@ -2977,7 +3477,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
   }
   class Reductions {
-    constructor(state, locate, records, references, storageTypes, numbers, file, punningMem = null) {
+    constructor(state, locate, records, references, storageTypes, numbers, file, punningMem = null, scope = null) {
       __publicField(this, "state");
       __publicField(this, "locate");
       __publicField(this, "reductions");
@@ -2988,8 +3488,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "numbers");
       __publicField(this, "file");
       __publicField(this, "punningMem");
+      __publicField(this, "scope");
       __publicField(this, "pendingPun", null);
       __publicField(this, "exprTainted", false);
+      this.scope = scope;
       this.state = state;
       this.numbers = numbers;
       this.file = file;
@@ -3161,6 +3663,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     variable(node) {
       const declaration = (node == null ? void 0 : node.referencedDecl) ?? {};
+      if (this.scope) return this.scoped(node, declaration);
       const name = declaration.name ?? "";
       if ((node == null ? void 0 : node.kind) === "DeclRefExpr" && declaration.kind === "VarDecl" && Object.hasOwn(this.references, name)) {
         this.reduce(node, { kind: "alias", name, target: this.references[name] });
@@ -3170,6 +3673,61 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         throw new Unsupported("expression references an undeclared or nonlocal variable");
       }
       return name;
+    }
+    /**
+     * In a program with functions, `node` names a variable of the running function: its key.
+     * A reference parameter stands for what it is bound to.
+     */
+    scoped(node, declaration) {
+      const scope = this.scope;
+      const name = declaration.name ?? "";
+      if ((node == null ? void 0 : node.kind) !== "DeclRefExpr" || declaration.kind !== "VarDecl" && declaration.kind !== "ParmVarDecl") {
+        throw new Unsupported("expression references an undeclared or nonlocal variable");
+      }
+      const key = scope.key(name);
+      if (!Object.hasOwn(this.state, key)) {
+        throw new Unsupported("expression references an undeclared or nonlocal variable");
+      }
+      if (scope.refs.has(name)) {
+        const target = asPointer(this.state[key]).target;
+        this.reduce(node, { kind: "alias", name: key, target });
+        return target;
+      }
+      return key;
+    }
+    /** A call of one of the program's functions: its arguments, then its run. */
+    call(node) {
+      var _a, _b;
+      const [callee, ...args] = node.inner ?? [];
+      const name = ((_b = (_a = stripCasts(callee)) == null ? void 0 : _a.referencedDecl) == null ? void 0 : _b.name) ?? "";
+      const program = this.scope.program;
+      const fn = program.functions.get(name);
+      if (args.length !== fn.params.length || args.some((arg) => arg.kind === "CXXDefaultArgExpr")) {
+        throw new Unsupported("default arguments are not supported");
+      }
+      const passed = fn.params.map((param, i) => {
+        var _a2, _b2;
+        const arg = args[i].kind === "CXXConstructExpr" && ((_a2 = args[i].inner) == null ? void 0 : _a2.length) === 1 ? args[i].inner[0] : args[i];
+        const span = this.locate(arg);
+        if (param.ref) {
+          let bound = arg;
+          while (bound.kind === "ImplicitCastExpr" && bound.castKind === "NoOp" && ((_b2 = bound.inner) == null ? void 0 : _b2.length) === 1) {
+            bound = bound.inner[0];
+          }
+          const target = this.lvalue(bound);
+          this.respell(bound, target, this.file.program.slice(...bounds(bound)));
+          return { param, span, value: new Pointer(target), target };
+        }
+        const [value2] = this.rvalue(arg);
+        if (value2 === null) throw new Unsupported(`passing an uninitialized value to ${fn.name}`);
+        return { param, span, value: value2, target: value2 instanceof Pointer ? value2.target : null };
+      });
+      const { activation, after } = program.invoke(fn, passed, this.state, this.scope.frame);
+      this.state = after;
+      const value = activation.value ?? null;
+      const details = { kind: "call", activation, args: passed, after, value };
+      this.reduce(node, details);
+      return value;
     }
     arrayAccess(node) {
       const [callee, ...operands] = node.inner ?? [];
@@ -3259,7 +3817,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw new Unsupported(`unsupported assignable expression: ${kind}`);
     }
     rvalue(node) {
-      var _a, _b, _c, _d, _e, _f;
+      var _a, _b, _c, _d, _e, _f, _g, _h, _i;
       const kind = node == null ? void 0 : node.kind;
       const children = (node == null ? void 0 : node.inner) ?? [];
       if (kind === "MaterializeTemporaryExpr" && children.length === 1) {
@@ -3268,6 +3826,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       }
       if (kind === "ExprWithCleanups" && children.length === 1) {
         return this.rvalue(children[0]);
+      }
+      if (kind === "CallExpr" && ((_c = this.scope) == null ? void 0 : _c.program.functions.has(((_b = (_a = stripCasts(children[0])) == null ? void 0 : _a.referencedDecl) == null ? void 0 : _b.name) ?? ""))) {
+        return [this.call(node), null];
       }
       if (kind === "ImplicitCastExpr" && children.length === 1) {
         const cast = node.castKind;
@@ -3290,7 +3851,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
             }
           }
           const value2 = this.load(name);
-          if ((_a = this.punningMem) == null ? void 0 : _a.isEndianTainted(name)) {
+          if ((_d = this.punningMem) == null ? void 0 : _d.isEndianTainted(name)) {
             this.exprTainted = true;
           }
           this.reduce(node, { kind: "read", name, record: null });
@@ -3336,7 +3897,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           return [pointer, null];
         }
       }
-      if (kind === "CallExpr" && children.length === 2 && ((_c = (_b = stripCasts(children[0])) == null ? void 0 : _b.referencedDecl) == null ? void 0 : _c.name) === "to_integer" && canonicalType(children[1]) === "std::byte") {
+      if (kind === "CallExpr" && children.length === 2 && ((_f = (_e = stripCasts(children[0])) == null ? void 0 : _e.referencedDecl) == null ? void 0 : _f.name) === "to_integer" && canonicalType(children[1]) === "std::byte") {
         return [this.convert(node, children[1]), null];
       }
       if (kind === "UnaryExprOrTypeTraitExpr" && node.name === "sizeof") {
@@ -3377,7 +3938,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         if (kind === "InitListExpr") {
           const value2 = {};
           const storage = array ? children[0] : null;
-          const elements = array ? ((_d = storage == null ? void 0 : storage.array_filler) == null ? void 0 : _d.slice(1)) ?? (storage == null ? void 0 : storage.inner) ?? [] : children;
+          const elements = array ? ((_g = storage == null ? void 0 : storage.array_filler) == null ? void 0 : _g.slice(1)) ?? (storage == null ? void 0 : storage.inner) ?? [] : children;
           for (const [i, item] of record.fields.entries()) {
             const child = elements[i];
             if (!child || child.kind === "ImplicitValueInitExpr") {
@@ -3424,7 +3985,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (kind === "ParenExpr" && children.length === 1) {
         [value] = this.rvalue(children[0]);
       } else if (kind === "UnaryOperator" && node.opcode === "&" && children.length === 1) {
-        if (((_e = children[0]) == null ? void 0 : _e.kind) !== "DeclRefExpr" && ((_f = children[0]) == null ? void 0 : _f.kind) !== "MemberExpr" && !this.arrayAccess(stripParentheses(children[0]))) {
+        if (((_h = children[0]) == null ? void 0 : _h.kind) !== "DeclRefExpr" && ((_i = children[0]) == null ? void 0 : _i.kind) !== "MemberExpr" && !this.arrayAccess(stripParentheses(children[0]))) {
           throw new Unsupported("only the address of a variable is supported");
         }
         const name = this.lvalue(children[0]);
@@ -3652,6 +4213,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "global", false);
       /** Whether `using namespace std;` precedes the statement in main. */
       __publicField(this, "opensStd", false);
+      /** A `return`: its value, if any, goes back to the caller. */
+      __publicField(this, "returns", false);
+      /** Memory once the functions the statement calls have returned, before it stores anything. */
+      __publicField(this, "settled", null);
       this.source = source;
       this.span = span;
       this.pane = pane;
@@ -3768,6 +4333,20 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     return suffix;
   }
+  function referred(node) {
+    const type = Object.fromEntries(
+      Object.entries(node.type ?? {}).map(([key, text]) => [key, String(text).slice(0, -1).replace(/\s+$/, "")])
+    );
+    return { type };
+  }
+  function stored(storageTypes, name, node, record, records) {
+    if (record) {
+      storageTypes[name] = record;
+      recordPaths(name, records[record], records, storageTypes);
+    } else {
+      storageTypes[name] = canonicalType(node).replace(/^struct /, "");
+    }
+  }
   function recordPaths(prefix, rec, records, storageTypes) {
     for (const field2 of rec.fields) {
       const path = `${prefix}.${field2.name}`;
@@ -3777,8 +4356,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       }
     }
   }
-  function analyzeStatement(node, file, state, records, references, storageTypes, numbers, punningMem = null) {
-    var _a, _b, _c, _d, _e, _f, _g;
+  function listed(file, node) {
     let cur = node;
     while ((cur == null ? void 0 : cur.kind) === "ExprWithCleanups" && (cur.inner ?? []).length === 1) {
       cur = cur.inner[0];
@@ -3786,7 +4364,11 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const [start, end] = bounds(cur);
     const finish = file.statementEnd(end);
     const [display, mapping] = file.display(start, end);
-    const source = finish > end ? display + ";" : display;
+    return { cur, start, end, finish, source: finish > end ? display + ";" : display, mapping };
+  }
+  function analyzeStatement(node, file, state, records, references, storageTypes, numbers, punningMem = null, scope = null) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+    const { cur, start, end, finish, source, mapping } = listed(file, node);
     let left = null;
     let declared = null;
     let outSuffix = null;
@@ -3800,6 +4382,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     let record = null;
     let size = null;
     let variable = null;
+    let returns = false;
+    let written = null;
     if (cur.kind === "DeclStmt") {
       const children = cur.inner ?? [];
       if (children.length === 1 && ((_a = children[0]) == null ? void 0 : _a.kind) === "CXXRecordDecl") {
@@ -3824,31 +4408,23 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         if (spelling.endsWith("&&")) {
           throw new Unsupported("rvalue references are not supported");
         }
-        const referred = Object.fromEntries(
-          Object.entries(variable.type ?? {}).map(([key, text2]) => [key, text2.slice(0, -1).replace(/\s+$/, "")])
-        );
-        pointerDepth({ type: referred }, records);
+        pointerDepth(referred(variable), records);
       } else {
         pointer = pointerDepth(variable, records) > 0;
         size = pointer ? POINTER_SIZE : ((_c = integerType(variable, records) ?? floatType(variable, records)) == null ? void 0 : _c.size) ?? null;
       }
       const aggregate = recordName(variable);
       record = !reference2 && !pointer && Object.hasOwn(records, aggregate) ? aggregate : null;
-      declared = variable.name ?? null;
-      if (!declared || declared.startsWith("__course_") || Object.hasOwn(state, declared) || Object.hasOwn(references, declared)) {
+      written = variable.name ?? null;
+      declared = written && scope ? scope.key(written) : written;
+      if (!declared || declared.startsWith("__course_") || // A function's variables are in memory before their declarations run.
+      !scope && Object.hasOwn(state, declared) || Object.hasOwn(references, declared)) {
         throw new Unsupported("unique variable names are required");
       }
       if (variable.storageClass || variable.constexpr) {
         throw new Unsupported("static and constexpr storage are outside this category");
       }
-      if (!reference2 && declared) {
-        if (record) {
-          storageTypes[declared] = record;
-          recordPaths(declared, records[record], records, storageTypes);
-        } else {
-          storageTypes[declared] = canonicalType(variable).replace(/^struct /, "");
-        }
-      }
+      if (!reference2 && declared) stored(storageTypes, declared, variable, record, records);
       nameOffset = ((_d = variable.loc) == null ? void 0 : _d.offset) ?? null;
       if (nameOffset === null) {
         throw new Unsupported("macro-expanded declarations are not supported");
@@ -3887,14 +4463,15 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (left.kind === "ParenExpr" && stripParentheses(left).kind === "DeclRefExpr") {
         throw new Unsupported("a parenthesized variable as assignment target is not supported");
       }
-      whole = left.kind !== "DeclRefExpr" || Object.hasOwn(references, ((_e = left.referencedDecl) == null ? void 0 : _e.name) ?? "");
+      const leftName = ((_e = left.referencedDecl) == null ? void 0 : _e.name) ?? "";
+      whole = left.kind !== "DeclRefExpr" || Object.hasOwn(references, leftName) || Boolean(scope == null ? void 0 : scope.refs.has(leftName));
     } else if (cur.kind === "CompoundAssignOperator") {
       return analyzeCompound(cur, source, (offset) => mapping[offset - start], file, {
         state,
         records,
         references,
         storageTypes
-      }, numbers, punningMem);
+      }, numbers, punningMem, scope);
     } else if (cur.kind === "CXXOperatorCallExpr") {
       const operands = coutOperands(cur);
       if (operands.length === 0) {
@@ -3909,8 +4486,19 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (root.kind === "ImplicitCastExpr" && (root.castKind === "BitCast" || root.castKind === "NoOp") && typeSpelling(root) === "const void *" && (root.inner ?? []).length === 1) {
         root = root.inner[0];
       }
+    } else if (scope && cur.kind === "ReturnStmt") {
+      returns = true;
+      root = ((_g = cur.inner) == null ? void 0 : _g[0]) ?? null;
+      if ((root == null ? void 0 : root.kind) === "CXXConstructExpr" && ((_h = root.inner) == null ? void 0 : _h.length) === 1) root = root.inner[0];
+    } else if (scope && cur.kind === "CallExpr") {
+      root = cur;
     } else {
       throw new Unsupported(`unsupported statement: ${cur.kind}`);
+    }
+    if (root === null && returns) {
+      const statement2 = new Statement({ source, span: null, pane: "return" });
+      statement2.returns = true;
+      return statement2;
     }
     if (root === null) {
       const pane2 = source.replace(/;$/, "").replace(/\s+$/, "");
@@ -3940,9 +4528,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       }
     }
     const text = source.slice(span[0], span[1]);
-    const written = prefix + text + suffix;
-    const braceSpaces = arrayType(canonicalType(root)) ? [...written.matchAll(new RegExp("(?<=\\{) +| +(?=\\})", "g"))] : [];
-    const pane = braceSpaces.length ? written.replace(new RegExp("(?<=\\{) +| +(?=\\})", "g"), "") : written;
+    const spelled = prefix + text + suffix;
+    const braceSpaces = arrayType(canonicalType(root)) ? [...spelled.matchAll(new RegExp("(?<=\\{) +| +(?=\\})", "g"))] : [];
+    const pane = braceSpaces.length ? spelled.replace(new RegExp("(?<=\\{) +| +(?=\\})", "g"), "") : spelled;
     function paneOffset(at) {
       return at - braceSpaces.reduce((total, space) => total + Math.max(0, Math.min(space[0].length, at - space.index)), 0);
     }
@@ -3968,7 +4556,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         printed
       });
     }
-    const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem);
+    const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem, scope);
     const names = /* @__PURE__ */ new Set([...Object.keys(state), ...Object.keys(references)]);
     const typedFor = (conversions = []) => [
       ...left !== null ? typedParts(left, locate, names, records, conversions) : [],
@@ -3989,9 +4577,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         reductions: evaluator.reductions,
         declared,
         bound,
-        destination: [toPane(nameOffset), toPane(nameOffset) + declared.length],
+        destination: [toPane(nameOffset), toPane(nameOffset) + written.length],
         typed: typedFor(),
-        slot: [0, toPane(nameOffset) + declared.length],
+        slot: [0, toPane(nameOffset) + written.length],
         type: displayedType(variable)
       });
     }
@@ -4019,16 +4607,16 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     );
     let slot = null;
     if (declared) {
-      destination = [toPane(nameOffset), toPane(nameOffset) + declared.length];
+      destination = [toPane(nameOffset), toPane(nameOffset) + written.length];
       slot = [0, destination[1]];
-    } else if (left === null && (value instanceof PoisonedValue && value.bytes.some((b) => typeof b === "number") || rhsTainted)) {
+    } else if (outSuffix !== null && (value instanceof PoisonedValue && value.bytes.some((b) => typeof b === "number") || rhsTainted)) {
       throw new Unsupported("printing an endian-dependent punned value is not supported");
-    } else if (left === null && isPlainObject(value)) {
+    } else if (outSuffix !== null && isPlainObject(value)) {
       throw new Unsupported("only integer and pointer output is supported");
-    } else if (left === null && ((_g = integerType(root)) == null ? void 0 : _g.size) === 1) {
+    } else if (outSuffix !== null && ((_i = integerType(root)) == null ? void 0 : _i.size) === 1) {
       throw new Unsupported("std::cout prints a one-byte integer as a character");
     }
-    return new Statement({
+    const statement = new Statement({
       source,
       span,
       pane,
@@ -4054,8 +4642,11 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       pun: writePun,
       tainted: rhsTainted
     });
+    statement.returns = returns;
+    if (scope) statement.settled = evaluator.state;
+    return statement;
   }
-  function analyzeCompound(node, source, toSource, file, context, numbers, punningMem = null) {
+  function analyzeCompound(node, source, toSource, file, context, numbers, punningMem = null, scope = null) {
     var _a;
     const { state, records, references, storageTypes } = context;
     const spelling = node.opcode;
@@ -4102,7 +4693,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       [copy[1], opened.right, written.slice(t1, opened.from)],
       ...grouped ? [[pane.length - 1, pane.length, ""]] : []
     ];
-    const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem);
+    const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem, scope);
     const names = /* @__PURE__ */ new Set([...Object.keys(state), ...Object.keys(references)]);
     const typed = [
       ...typedParts(left, locate, names, records),
@@ -4116,7 +4707,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const group = grouped ? [opened.right - 1, pane.length] : null;
     const value = evaluator.compound(node, target, copy, result, group);
     const [first, last] = bounds(node).map(toSource);
-    return new Statement({
+    const statement = new Statement({
       source,
       span: [first, last],
       pane,
@@ -4131,6 +4722,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       shape: shapeOf(left, records),
       signs: file.signs(bounds(node)[0], bounds(node)[1], toPane)
     });
+    if (scope) statement.settled = evaluator.state;
+    return statement;
   }
   function storedAt(value, path, newValue) {
     if (path.length === 0) {
@@ -4263,6 +4856,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     return found;
   }
+  function opensStdAt(file, node) {
+    var _a, _b;
+    return node.kind === "DeclStmt" && ((_b = (_a = node.inner) == null ? void 0 : _a[0]) == null ? void 0 : _b.kind) === "UsingDirectiveDecl" && opensStdNamespace(file.tokenText(...bounds(node)));
+  }
   function opensStdNamespace(directive) {
     return directive === "usingnamespacestd;" || directive === "usingnamespace::std;";
   }
@@ -4306,9 +4903,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     return new PunningMemory(specs);
   }
-  function analyzeSource(file, frontend, punning = false) {
-    var _a, _b, _c, _d;
-    const [ast, globalCount] = file.ast(frontend);
+  function analyzeSource(file, frontend, punning = false, [ast, globalCount] = file.ast(frontend)) {
+    var _a, _b;
     resolveArrayAliases(ast);
     const records = layoutsFromFrontend(ast, file.program, frontend);
     const statements = [];
@@ -4329,7 +4925,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         }
         throw new Unsupported("only a final return 0 is supported");
       }
-      if (node.kind === "DeclStmt" && ((_d = (_c = node.inner) == null ? void 0 : _c[0]) == null ? void 0 : _d.kind) === "UsingDirectiveDecl" && opensStdNamespace(file.tokenText(...bounds(node)))) {
+      if (opensStdAt(file, node)) {
         opensStd = true;
         continue;
       }
@@ -4359,6 +4955,273 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw new Unsupported("a variable timeline requires at least one variable");
     }
     return [statements, records, integerAliases(ast), punningMem, states];
+  }
+  const MAX_CALL_STATEMENTS = 30;
+  const MAX_LIVE_VARIABLES = 12;
+  const BOOKKEEPING = 16;
+  const INDENT = "    ";
+  class Scope {
+    constructor(program, frame, refs2 = /* @__PURE__ */ new Set()) {
+      __publicField(this, "program");
+      __publicField(this, "frame");
+      __publicField(this, "refs");
+      this.program = program;
+      this.frame = frame;
+      this.refs = refs2;
+    }
+    /** The variable `name` in memory: `name@frame`, or just `name` in main. */
+    key(name) {
+      return this.frame === "main" ? name : `${name}@${this.frame}`;
+    }
+  }
+  function slotOf(node, param, records) {
+    var _a;
+    const name = node.name;
+    if (!name) throw new Unsupported("unnamed parameters are not supported");
+    const spelling = typeSpelling(node);
+    if (spelling.endsWith("&&")) throw new Unsupported("rvalue references are not supported");
+    const ref = spelling.endsWith("&");
+    if (ref && !param) throw new Unsupported("a reference variable in a program with functions is not supported");
+    const pointer = pointerDepth(ref ? referred(node) : node, records) > 0 || ref;
+    const aggregate = recordName(node);
+    const record = !pointer && Object.hasOwn(records, aggregate) ? aggregate : null;
+    const size = pointer ? POINTER_SIZE : record ? records[record].size : (_a = integerType(node, records) ?? floatType(node, records)) == null ? void 0 : _a.size;
+    if (!size) throw new Unsupported("only integer, floating, pointer and struct variables are supported");
+    const alignment = record ? records[record].alignment : size;
+    return { name, node, size, alignment, pointer, ref, record, param };
+  }
+  function body(fn) {
+    return (fn.inner ?? []).find((child) => child.kind === "CompoundStmt");
+  }
+  class Program {
+    constructor(file, records, numbers) {
+      __publicField(this, "functions", /* @__PURE__ */ new Map());
+      /** The listing, and the span of each statement's expression in its line. */
+      __publicField(this, "source", []);
+      __publicField(this, "spans", []);
+      __publicField(this, "frames", []);
+      /** Each variable's address, by its key. */
+      __publicField(this, "addresses", {});
+      /** The output statements of the functions, left out of the replay. */
+      __publicField(this, "silenced", []);
+      __publicField(this, "storageTypes", {});
+      /** Where each frame's variables end. */
+      __publicField(this, "tops", /* @__PURE__ */ new Map());
+      __publicField(this, "running", []);
+      __publicField(this, "calls", /* @__PURE__ */ new Map());
+      __publicField(this, "executed", 0);
+      __publicField(this, "file");
+      __publicField(this, "records");
+      __publicField(this, "numbers");
+      this.file = file;
+      this.records = records;
+      this.numbers = numbers;
+    }
+    /** Lists the function `node` with the statements of its `statements`, by default its body. */
+    define(node, statements = body(node).inner ?? []) {
+      var _a;
+      const params = (node.inner ?? []).filter((child) => child.kind === "ParmVarDecl");
+      if (params.some((param) => {
+        var _a2;
+        return (_a2 = param.inner) == null ? void 0 : _a2.length;
+      })) throw new Unsupported("default arguments are not supported");
+      const result = (((_a = node.type) == null ? void 0 : _a.qualType) ?? "").replace(/\s*\(.*$/, "");
+      if (result.endsWith("&")) throw new Unsupported("returning a reference is not supported");
+      const opening = bounds(body(node))[0];
+      const header = this.file.display(bounds(node)[0], this.file.tokens.filter((token) => token.end <= opening).at(-1).end)[0];
+      const line = this.list(`${header} {`);
+      const lines = statements.map((statement) => {
+        const { cur, start, finish, source } = listed(this.file, statement);
+        if (cur.kind === "CXXOperatorCallExpr" && operatorName(cur) === "operator<<") this.silenced.push([start, finish]);
+        return this.list(INDENT + source);
+      });
+      const info = {
+        name: node.name ?? "",
+        params: params.map((param) => slotOf(param, true, this.records)),
+        locals: statements.flatMap((statement) => {
+          var _a2;
+          return statement.kind === "DeclStmt" && ((_a2 = statement.inner) == null ? void 0 : _a2.length) === 1 && statement.inner[0].kind === "VarDecl" ? [slotOf(statement.inner[0], false, this.records)] : [];
+        }),
+        body: statements,
+        returnsValue: result !== "void",
+        line,
+        lines,
+        end: this.list("}")
+      };
+      if (info.name !== "main") this.functions.set(info.name, info);
+      return info;
+    }
+    /** Runs `main`, the statements after `opensStd` with `using namespace std;` before them. */
+    run(main, opensStd) {
+      const scope = new Scope(this, "main");
+      this.frames.push({ id: "main", fn: main, base: null });
+      this.tops.set("main", this.place(scope, main.locals, FIRST_ADDRESS));
+      return this.execute(main, scope, this.declared(scope, main.locals, {}), opensStd);
+    }
+    /**
+     * Runs `fn`, called from `caller` with `passed` in memory `state`: the run, and memory once
+     * its frame is gone.
+     */
+    invoke(fn, passed, state, caller) {
+      if (this.running.includes(fn.name)) throw new Unsupported("recursion is not supported");
+      const count = (this.calls.get(fn.name) ?? 0) + 1;
+      this.calls.set(fn.name, count);
+      const frame = `${fn.name}#${count}`;
+      const scope = new Scope(this, frame, new Set(fn.params.filter((param) => param.ref).map((param) => param.name)));
+      const base = alignUp(this.tops.get(caller), POINTER_SIZE);
+      this.frames.push({ id: frame, fn, base });
+      this.tops.set(frame, this.place(scope, [...fn.params, ...fn.locals], base + BOOKKEEPING));
+      const allocated = this.declared(scope, fn.params, state);
+      const passing = { ...allocated, ...Object.fromEntries(passed.map((arg) => [scope.key(arg.param.name), arg.value])) };
+      this.running.push(fn.name);
+      const { statements, returned, finished } = this.execute(fn, scope, this.declared(scope, fn.locals, passing));
+      this.running.pop();
+      if (fn.returnsValue && !returned) throw new Unsupported(`${fn.name} must end with a return`);
+      const value = fn.returnsValue ? returned.value : void 0;
+      const own = (name) => name.split(".")[0].endsWith(`@${frame}`);
+      const after = Object.fromEntries(Object.entries(finished).filter(([name]) => !own(name)));
+      const dangles = (item) => item instanceof Pointer ? item.target !== null && own(item.target) : isPlainObject(item) && Object.values(item).some(dangles);
+      if (dangles(value) || Object.values(after).some(dangles)) {
+        throw new Unsupported("a pointer to a local variable outlives its function");
+      }
+      const activation = { frame, fn, scope, allocated, statements, implicit: !returned, finished, value };
+      return { activation, after };
+    }
+    /** Runs the statements of `fn` from `state`: each with memory around it, and the `return`. */
+    execute(fn, scope, state, opensStd = /* @__PURE__ */ new Set()) {
+      const statements = [];
+      let returned = null;
+      fn.body.forEach((node, i) => {
+        const statement = analyzeStatement(node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope);
+        statement.opensStd = opensStd.has(node);
+        if (statement.typeOnly) throw new Unsupported("a struct definition inside a function is not supported");
+        if (statement.returns && i !== fn.body.length - 1) {
+          throw new Unsupported("a return before the end of a function is not supported");
+        }
+        if (statement.returns && fn.name === "main" && statement.value !== 0) {
+          throw new Unsupported("only a final return 0 is supported");
+        }
+        const after = hooks.after(statement, statement.settled ?? state);
+        const line = fn.lines[i];
+        statements.push({ statement, line, before: state, after });
+        this.spans[line] = statement.span && [statement.span[0] + INDENT.length, statement.span[1] + INDENT.length];
+        if (++this.executed > MAX_CALL_STATEMENTS) throw new Unsupported("too many statements");
+        if (Object.keys(after).length > MAX_LIVE_VARIABLES) throw new Unsupported("too many variables");
+        if (statement.returns) returned = statement;
+        state = after;
+      });
+      return { statements, returned, finished: state };
+    }
+    /** Memory with `slots` of `scope` declared, not yet holding values. */
+    declared(scope, slots, state) {
+      const result = { ...state };
+      for (const slot of slots) {
+        const key = scope.key(slot.name);
+        result[key] = slot.record ? filled(this.records[slot.record], this.records) : null;
+        if (!slot.ref) stored(this.storageTypes, key, slot.node, slot.record, this.records);
+      }
+      return result;
+    }
+    /** Lays out `slots` of `scope` upward from `start`; returns where they end. */
+    place(scope, slots, start) {
+      let cursor = start;
+      for (const slot of slots) {
+        cursor = alignUp(cursor, slot.alignment);
+        this.addresses[scope.key(slot.name)] = cursor;
+        cursor += slot.size;
+      }
+      return cursor;
+    }
+    list(text) {
+      this.source.push(text);
+      this.spans.push(null);
+      return this.source.length - 1;
+    }
+  }
+  function alignUp(at, alignment) {
+    return Math.ceil(at / alignment) * alignment;
+  }
+  function traceCalls(file, frontend, options, parsed) {
+    if (options.types || options.bits || options.punning) {
+      throw new Unsupported("a program with functions is traced without types, bits or punning");
+    }
+    const [ast, globalCount, definitions, mainNode] = parsed;
+    resolveArrayAliases(ast);
+    definitions.forEach(resolveArrayAliases);
+    const records = layoutsFromFrontend(ast, file.program, frontend);
+    const numbers = new ClangNumbers(frontend);
+    const inner = ast.inner ?? [];
+    const structs = Object.fromEntries(inner.slice(0, globalCount).flatMap((node) => {
+      const { definition } = analyzeStatement(node, file, {}, records, {}, {}, numbers);
+      return definition ? [definition] : [];
+    }));
+    const program = new Program(file, records, numbers);
+    definitions.forEach((definition) => program.define(definition));
+    const statements = [];
+    const opensStd = /* @__PURE__ */ new Set();
+    let opening = false;
+    for (const node of inner.slice(globalCount)) {
+      if (opensStdAt(file, node)) {
+        opening = true;
+        continue;
+      }
+      if (opening) opensStd.add(node);
+      opening = false;
+      statements.push(node);
+    }
+    const main = program.define(mainNode, statements);
+    const { statements: executed, returned, finished } = program.run(main, opensStd);
+    verifyReplay(
+      frontend,
+      file.replayPreambleWith(definitions, program.silenced),
+      replaySteps(executed.map((run) => run.statement), executed.map((run) => run.after))
+    );
+    const colors = /* @__PURE__ */ new Map();
+    const shades = {};
+    const variables = program.frames.flatMap(({ id, fn }) => [...fn.params, ...fn.locals].map((slot) => {
+      const shared = `${fn.name} ${slot.name}`;
+      if (!colors.has(shared)) colors.set(shared, colors.size);
+      const color = colors.get(shared);
+      const address = program.addresses[id === "main" ? slot.name : `${slot.name}@${id}`];
+      const { name } = slot;
+      const variable = slot.record ? struct(name, records[slot.record].name, address, slot.size, traceFields(records[slot.record], records, shades), color) : {
+        ...scalar(
+          name,
+          address,
+          slot.size,
+          slot.pointer ? "ptr" : "int",
+          color,
+          null,
+          !slot.pointer && floatType(slot.node, records) !== null
+        ),
+        ...slot.ref ? { ref: true } : {}
+      };
+      if (id !== "main") variable.frame = id;
+      if (slot.param) variable.param = true;
+      return variable;
+    }));
+    if (variables.length === 0) throw new Unsupported("a variable timeline requires at least one variable");
+    const renderer = new Renderer(addresses(variables), leaves(variables));
+    for (const run of executed) renderer.statement(run.line, run.statement, run.before, run.after);
+    if (!returned) renderer.add(main.end, new Pane("return 0"), null, finished);
+    renderer.steps[renderer.steps.length - 1].hold = 3;
+    const result = {
+      format: FORMAT,
+      source: program.source,
+      spans: program.spans,
+      frames: program.frames.map(({ id, fn, base }) => ({
+        id,
+        fn: fn.name,
+        line: fn.line,
+        end: fn.end,
+        ...base === null ? {} : { base }
+      })),
+      variables,
+      steps: renderer.steps
+    };
+    if (Object.keys(structs).length > 0) result.types = structs;
+    validated(result);
+    return result;
   }
   function floorDiv(a, b) {
     return Math.floor(a / b);
@@ -4396,7 +5259,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         source: statement.source,
         global: statement.global,
         opensStd: statement.opensStd,
-        output: statement.outputSuffix !== null,
+        // Output does not run in a constant expression, and main's `return 0` would end it.
+        output: statement.outputSuffix !== null || statement.returns,
         checks
       };
     });
@@ -4514,6 +5378,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "order");
       __publicField(this, "steps");
       __publicField(this, "stdout");
+      /** The running function's frame, and the callers waiting for it, outermost first. */
+      __publicField(this, "frame", "main");
+      __publicField(this, "stack", []);
       this.addresses = addresses2;
       this.types = types;
       this.refs = hasReferences ? {} : null;
@@ -4578,6 +5445,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (expr) {
         step.expr = pane.locate(expr[0], expr[1]);
       }
+      if (this.frame !== "main") step.frame = this.frame;
+      if (this.stack.length) step.stack = this.stack.map((suspended) => ({ ...suspended }));
       this.retyped(step, pane);
       if (this.refs !== null) {
         step.refs = { ...this.refs };
@@ -4590,12 +5459,19 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (types.length) step.types = types;
       else delete step.types;
     }
-    /** A step for each reduction that changes the pane, in the state `before` the statement. */
+    /**
+     * A step for each reduction that changes the pane, from the state `before` the statement;
+     * returns the state the calls among them leave.
+     */
     reduce(line, pane, expr, before, reductions, signs) {
       var _a;
       for (const reduction of reductions) {
         let text;
         let op;
+        if (reduction.kind === "call") {
+          before = this.call(line, pane, expr, before, reduction);
+          continue;
+        }
         if (reduction.kind === "read" && reduction.compound) {
           text = this.show(load(before, reduction.name), reduction.shape);
           const [start, end] = reduction.span;
@@ -4672,14 +5548,53 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           if (((_a = last.op) == null ? void 0 : _a.kind) !== "convert") this.retyped(last, pane);
         }
       }
+      return before;
     }
-    statement(line, statement, before, after) {
+    /**
+     * A call in the caller's `pane`: the callee's frame is allocated and its arguments passed,
+     * the pane waits on the stack while the callee runs, and the call becomes its value.
+     */
+    call(line, pane, expr, before, reduction) {
+      const { activation, args } = reduction;
+      const { frame } = activation;
+      let state = activation.allocated;
+      this.add(line, pane, expr, state, { kind: "alloc", frame });
+      for (const arg of args) {
+        const name = activation.scope.key(arg.param.name);
+        state = { ...state, [name]: arg.value };
+        const op2 = {
+          kind: "pass",
+          name,
+          value: pane.read(...arg.span),
+          span: pane.locate(...arg.span),
+          ...arg.target ? { target: arg.target } : {}
+        };
+        this.add(line, pane, expr, state, op2, 1.2);
+      }
+      const call = pane.locate(...reduction.span);
+      this.stack.push({ frame: this.frame, line, pane: pane.text, call });
+      this.frame = frame;
+      this.add(line, new Pane(""), null, state, { kind: "call", frame, span: call });
+      let entering = { kind: "enter", frame };
+      for (const executed of activation.statements) {
+        this.statement(executed.line, executed.statement, executed.before, executed.after, entering);
+        entering = null;
+      }
+      if (activation.implicit) this.add(activation.fn.end, new Pane("return"), null, activation.finished, entering);
+      const returned = this.steps[this.steps.length - 1].pane.replace(/^return\b ?/, "");
+      this.frame = this.stack.pop().frame;
+      if (activation.value !== void 0) pane.replace(...reduction.span, returned, reduction.type);
+      const op = { kind: "return", frame, ...activation.value !== void 0 ? { value: returned } : {} };
+      this.add(line, pane, expr, reduction.after, op, 1.2);
+      return reduction.after;
+    }
+    /** The steps of `statement` at `line`, the first with the `opening` operation, if any. */
+    statement(line, statement, before, after, opening = null) {
       const typed = statement.slot ? [...statement.typed, [statement.slot, statement.type]] : statement.typed;
       const pane = new Pane(statement.pane, typed, statement.slot, statement.fold);
       const expr = statement.expr;
-      const writes = statement.target !== null && statement.result !== null;
-      this.add(line, pane, expr, writes ? before : after);
-      this.reduce(line, pane, expr, before, statement.reductions, statement.signs);
+      this.add(line, pane, expr, statement.result !== null ? before : after, opening);
+      before = this.reduce(line, pane, expr, before, statement.reductions, statement.signs);
       if (statement.result === null) {
         return;
       }
@@ -4706,6 +5621,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           this.add(line, pane, expr, before, op2);
         }
       }
+      if (statement.target === null && statement.outputSuffix === null) return;
       let span = pane.locate(statement.result[0], statement.result[1]);
       let text = pane.read(statement.result[0], statement.result[1]);
       if (statement.printed !== null) {
@@ -4796,6 +5712,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       return false;
     }
   }
+  function traceFields(record, records, shades) {
+    return record.fields.map((item) => {
+      if (!Object.hasOwn(shades, item.name)) shades[item.name] = Object.keys(shades).length;
+      const shade = shades[item.name];
+      return item.kind === "struct" ? structField(item.name, item.type, item.offset, item.size, traceFields(records[item.type], records, shades), shade) : field(item.name, item.offset, item.size, item.kind, shade, Boolean(item.floating));
+    });
+  }
   function traceWithFrontend(source, options) {
     const { bits = false, punning = false, frontend } = options;
     if (bits && punning) {
@@ -4803,6 +5726,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     const types = bits || (options.types ?? false);
     let file = new SourceFile(source, frontend);
+    let parsed;
+    try {
+      parsed = file.ast(frontend);
+    } catch (error) {
+      if (!(error instanceof IllFormed)) throw error;
+    }
+    if (parsed && parsed[2].length > 0) return traceCalls(file, frontend, options, parsed);
     let mismatch = null;
     let statements;
     let records;
@@ -4812,7 +5742,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     let predicted;
     try {
       try {
-        [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning);
+        [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning, parsed);
       } catch (error) {
         if (!(error instanceof IllFormed)) throw error;
         if (!types) {
@@ -4857,32 +5787,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       const alignment = record ? record.alignment : size;
       const addr = punningMem ? punningMem.addresses[name] : top = floorDiv(top - size, alignment) * alignment;
       if (record) {
-        const fieldsOf = (rec, prefix) => {
-          const flds = [];
-          for (const item of rec.fields) {
-            const path = `${prefix}.${item.name}`;
-            if (!Object.hasOwn(fieldColors, item.name)) {
-              fieldColors[item.name] = Object.keys(fieldColors).length;
-            }
-            const shade = fieldColors[item.name];
-            if (item.kind === "struct") {
-              flds.push(
-                structField(
-                  item.name,
-                  item.type,
-                  item.offset,
-                  item.size,
-                  fieldsOf(records[item.type], path),
-                  shade
-                )
-              );
-            } else {
-              flds.push(field(item.name, item.offset, item.size, item.kind, shade, Boolean(item.floating)));
-            }
-          }
-          return flds;
-        };
-        variables.push(struct(name, record.name, addr, size, fieldsOf(record, name), color));
+        variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
       } else {
         variables.push(
           scalar(
@@ -4971,15 +5876,18 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       const used = Object.entries(aliases).filter(([name]) => spelled.has(name));
       if (used.length > 0) result.integers = Object.fromEntries(used);
     }
+    validated(result);
+    return result;
+  }
+  function validated(trace) {
     try {
-      validate(result);
+      validate(trace);
     } catch (exc) {
       if (exc instanceof FormatError) {
         throw new Unsupported(`the tracer produced an invalid trace: ${exc.message}`);
       }
       throw exc;
     }
-    return result;
   }
   function traceSnippet(source, settings, context) {
     const { template, flags } = checkSettings(settings);

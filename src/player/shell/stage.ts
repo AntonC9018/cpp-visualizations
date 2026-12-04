@@ -101,6 +101,8 @@ export class Stage {
   typeBox: HTMLDivElement;
   P!: Palette;
   g!: Geometry;
+  /** The geometry the last step drew, as its view scoped it. */
+  shown: Geometry | null = null;
   stacked: boolean | null = null;
   layoutConfig: LayoutConfig;
   private layoutWidth: number | undefined;
@@ -291,6 +293,7 @@ export class Stage {
       littleEndian: opts.littleEndian,
     };
     const ctx = this.view.resolveContext ? this.view.resolveContext(c) : c;
+    this.shown = ctx.g;
     this.svg.setAttribute('viewBox', `0 0 ${Math.ceil(g.width)} ${Math.ceil(g.height)}`);
     let maxWidth = Math.ceil(g.width * this.effectiveMaxScale);
     if (maxStageHeight !== null && g.height > 0) {

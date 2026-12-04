@@ -59,7 +59,7 @@ export class Hover {
       this.shownType = hit;
       this.typeBox.innerHTML =
         '<pre>' +
-        this.m.types[hit.type]
+        (hit.note !== undefined ? esc(hit.note) : this.m.types[hit.type]
           .split(/(\b[A-Za-z_]\w*\b)/)
           .map(token => {
             const field = g.field(token);
@@ -69,7 +69,7 @@ export class Hover {
                 ? `<span class="cv-type-keyword">${esc(token)}</span>`
                 : esc(token);
           })
-          .join('') +
+          .join('')) +
         '</pre>';
       this.typeBox.hidden = false;
       const view = this.typeBox.parentElement!.getBoundingClientRect();

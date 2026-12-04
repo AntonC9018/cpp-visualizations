@@ -15,7 +15,11 @@ import { chainDelay, chainOf, memoryWalk } from './storage_path.ts';
 import { T, TYPE_COLOURS } from './constants.ts';
 
 export const stores = (op: TraceOperation): boolean =>
-  op.kind === 'write' || op.kind === 'bind';
+  op.kind === 'write' || op.kind === 'bind' || op.kind === 'pass';
+
+/** Whether an operation stores a value into a cell: a write, or an argument passed. */
+export const fills = (op: TraceOperation | null): op is Extract<TraceOperation, { kind: 'write' | 'pass' }> =>
+  op?.kind === 'write' || op?.kind === 'pass';
 
 export type WalkingOperation = Extract<TraceOperation, { kind: 'read' | 'write' | 'addr' }>;
 
@@ -59,7 +63,7 @@ export function continuesOperator(steps: TraceStep[], i: number): boolean {
 }
 
 export const departure = (op: TraceOperation): number =>
-  (stores(op) ? T.writeHold : op.kind === 'print' ? 0.2 : T.prepare) +
+  (stores(op) ? T.writeHold : op.kind === 'print' ? 0.2 : op.kind === 'return' ? 0.15 : T.prepare) +
   (walks(op) ? chainDelay(walkOf(op)) : 0);
 
 /** The extra 1× time a multi-level storage walk adds to step `i`'s animation. */
@@ -73,12 +77,18 @@ export function arrival(op: TraceOperation): number {
   if (op.kind === 'eval' || op.kind === 'alias' || op.kind === 'convert') return lead(op) + T.evaluate;
   if (op.kind === 'clash') return T.clash;
   if (op.kind === 'print') return 0.9;
+  if (op.kind === 'alloc') return T.alloc;
+  if (op.kind === 'call') return T.call;
+  if (op.kind === 'enter') return T.enter;
+  if (op.kind === 'return') return departure(op) + T.leave;
   return departure(op) + T.travel;
 }
 
 export function opSeconds(op: TraceOperation): number {
   if (op.kind === 'deref') return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
   if (op.kind === 'convert') return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+  if (op.kind === 'alloc' || op.kind === 'call') return arrival(op) + 0.45;
+  if (op.kind === 'return') return arrival(op) + T.alloc;
   return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
 }
 
