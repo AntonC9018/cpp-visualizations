@@ -2,6 +2,7 @@
 import { CODE_CHAR, CODE_GUTTER, CODE_SIZE, type PlayerStrings } from '../constants.ts';
 import type { Geometry } from '../geometry.ts';
 import { type PreparedModel, fills } from '../model.ts';
+import { animateTransform } from '../anim/track.ts';
 import { animateAttr, animated, esc, format, rect, round, text } from '../svg.ts';
 import type { SceneContext } from './focus.ts';
 import { colored } from './pane.ts';
@@ -9,7 +10,8 @@ import { colored } from './pane.ts';
 export function code(c: SceneContext, oldLine: number | null): string {
   const { m, g, P, step, op } = c;
   const x = g.code.x;
-  let out = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
+  const panel = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
+  let out = '';
   const boxes = (line: number): [number, number, number, number][] => {
     const source = m.source[line];
     const span = m.spans[line] || [0, source.replace(/;\s*$/, '').length];
@@ -75,7 +77,31 @@ export function code(c: SceneContext, oldLine: number | null): string {
         `stroke="${P.muted}" stroke-width="1.6" stroke-dasharray="1.5 3.5" stroke-linecap="round" opacity="0.6"/>`;
     }
   }
-  return out;
+  return panel + (c.scroll ? scrolling(c, out, c.scroll) : out);
+}
+
+/**
+ * Code in its scrolling window: clipped to the panel, moving from the step's old offset to its
+ * new one (`content` is drawn at the new), with a thumb showing where the window is.
+ */
+function scrolling(c: SceneContext, content: string, scroll: NonNullable<SceneContext['scroll']>): string {
+  const { g, P } = c;
+  const view = g.codeView;
+  if (!view) return content;
+  const { x, y, w, h } = g.code;
+  const shift = scroll.to - scroll.from;
+  const moving = shift
+    ? `<g transform="translate(0 ${round(shift)})">` +
+      animateTransform({ type: 'translate', from: `0 ${round(shift)}`, to: '0 0', dur: 0.45 }) +
+      `${content}</g>`
+    : content;
+  const thumbH = Math.max(28, (h * h) / view.contentH);
+  const thumbY = y + 4 + ((h - 8 - thumbH) * scroll.to) / view.maxScroll;
+  return (
+    `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs>` +
+    `<g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g>` +
+    `<rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumbY)}" width="6" height="${round(thumbH)}" rx="3" fill="${P.muted}" opacity="0.55"/>`
+  );
 }
 
 export function tether(c: SceneContext, oldLine: number | null): string {

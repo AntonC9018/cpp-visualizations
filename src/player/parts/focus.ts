@@ -18,6 +18,8 @@ export interface SceneContext {
   op: TraceStep['op'];
   focus: Focus;
   littleEndian: boolean;
+  /** The code's scroll, when it scrolls: from where to where this step, and its clip's id. */
+  scroll?: { from: number; to: number; clip: string };
   /** The context line `line` of the code is coloured in, when it differs by line (calls). */
   lineContext?(line: number): SceneContext;
 }

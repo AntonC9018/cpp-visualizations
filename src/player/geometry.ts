@@ -49,6 +49,14 @@ export interface PlacedGroup extends Omit<ModelGroup, 'color' | 'fieldColor'>, P
 
 export type PlacedBox = PlacedLeaf | PlacedGroup;
 
+export interface CodeView {
+  /** The visible height. */
+  h: number;
+  /** The code's full height. */
+  contentH: number;
+  maxScroll: number;
+}
+
 export type Gap = [x: number, w: number, y: number, frame?: string];
 
 /** An activation's box: its header bar on top, its cells inside, its bookkeeping to its left. */
@@ -150,6 +158,8 @@ export interface GeometryOptions {
   flush?: boolean;
   /** Reserve trailing alignment padding width up to this exclusive address (requires `flush`). */
   minEndAddress?: number;
+  /** Let long code scroll in a window no taller than the stage's height budget leaves it. */
+  codeScroll?: boolean;
   /** Keep memory on one row. */
   skipWrap?: boolean;
   /** Effective CSS px per SVG unit cap, so stacked memory can fill the container width. */
@@ -206,6 +216,8 @@ export interface Geometry {
   gaps: Gap[];
   /** A frames trace's activations, each drawn where its depth's frames go. */
   frames: PlacedFrame[];
+  /** The code's visible window when it scrolls, its full height past it; null when it fits. */
+  codeView: CodeView | null;
   /** Where each suspended caller's pane goes, outermost first, above the running one's. */
   suspended: PlacedRect[];
   leaves: PlacedLeaf[];
@@ -678,6 +690,32 @@ function labelSize<T extends PlacedRect>(
 }
 
 const COLUMN_GAP = 56;
+/** The fewest lines a scrolling code window shows. */
+const LEAST_CODE_LINES = 6;
+
+/**
+ * The code's drawn height: all of it, or for a view that lets code scroll, what the stage's
+ * height budget leaves at the scale the width allows, beside a column it never cuts short.
+ */
+function shownCodeHeight(
+  stacked: boolean,
+  viewport: number,
+  options: GeometryOptions,
+  codeH: number,
+  lines: number,
+  columnH: number,
+  codeW: number,
+  columnW: number
+): number {
+  if (!options.codeScroll || !options.maxStageHeight || viewport <= 0) return codeH;
+  const width = stacked
+    ? MARGIN + Math.max(codeW, columnW) + STACK_TETHER_WIDTH + MARGIN
+    : MARGIN + codeW + COLUMN_GAP + columnW + MARGIN;
+  const budget = options.maxStageHeight / Math.min(options.maxScale ?? 1, viewport / width);
+  const room = stacked ? budget - columnH - 16 - 2 * MARGIN : Math.max(columnH, budget - 2 * MARGIN);
+  const least = Math.min(codeH, (codeH / Math.max(1, lines)) * LEAST_CODE_LINES);
+  return codeH > room + 1 ? Math.max(least, room) : codeH;
+}
 const STACK_TETHER_WIDTH = 30;
 const FLUSH_BASE_BYTE = 84;
 const FLUSH_MAX_BYTE = 170;
@@ -1010,7 +1048,7 @@ function arrange(
   const rowOf = chosen.rowOf;
   const extraRows = chosen.rows.length - 1;
   const flushBounds = flush && m.tops.length > 0 ? flushRowBounds(chosen.rows) : null;
-  const { rows, height: codeH } = chosen.code;
+  const { rows, height: fullCodeH } = chosen.code;
   let codeW = chosen.code.width;
   let columnW = chosen.columnW;
   if (stacked) codeW = columnW = Math.max(codeW, columnW);
@@ -1138,6 +1176,7 @@ function arrange(
   const columnH = outputLines.length
     ? outputTop + (outputLines.length - 1) * 36 + 14
     : paneTop + paneH;
+  const codeH = shownCodeHeight(stacked, viewport, options, fullCodeH, rows.length, columnH, codeW, columnW);
 
   const codeX = MARGIN;
   let codeY: number;
@@ -1289,6 +1328,7 @@ function arrange(
     owner,
     field,
     typeTargets: [],
+    codeView: codeH < fullCodeH ? { h: codeH, contentH: fullCodeH, maxScroll: fullCodeH - codeH } : null,
     typeLabels: typeRow.labels.map(({ row, ...label }) => ({
       ...label,
       cx: label.cx + memX,

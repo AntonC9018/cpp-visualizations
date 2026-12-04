@@ -55,6 +55,11 @@ export class Player {
       layoutConfig
     );
 
+    this.stage.onScroll = () => {
+      this.render(this.clock.animated);
+      if (this.clock.animated) this.seek(this.clock.elapsed);
+    };
+
     this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.shown ?? this.stage.g);
 
     this.transport = new Transport({
@@ -292,6 +297,7 @@ export class Player {
   }
 
   disconnect(): void {
+    this.stage.dispose();
     this.pause();
     this.hostShell.disconnect();
   }
