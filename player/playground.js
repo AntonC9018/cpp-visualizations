@@ -1976,6 +1976,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return current;
   }
   const COLUMN_GAP = 56;
+  const LEAST_CODE_LINES = 6;
+  function shownCodeHeight(stacked, viewport, options, codeH, lines, columnH, codeW, columnW) {
+    if (!options.codeScroll || !options.maxStageHeight || viewport <= 0) return codeH;
+    const width = stacked ? MARGIN + Math.max(codeW, columnW) + STACK_TETHER_WIDTH + MARGIN : MARGIN + codeW + COLUMN_GAP + columnW + MARGIN;
+    const budget = options.maxStageHeight / Math.min(options.maxScale ?? 1, viewport / width);
+    const room = stacked ? budget - columnH - 16 - 2 * MARGIN : Math.max(columnH, budget - 2 * MARGIN);
+    const least = Math.min(codeH, codeH / Math.max(1, lines) * LEAST_CODE_LINES);
+    return codeH > room + 1 ? Math.max(least, room) : codeH;
+  }
   const STACK_TETHER_WIDTH = 30;
   const FLUSH_BASE_BYTE = 84;
   const FLUSH_MAX_BYTE = 170;
@@ -2210,7 +2219,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const rowOf = chosen.rowOf;
     const extraRows = chosen.rows.length - 1;
     const flushBounds = flush && m.tops.length > 0 ? flushRowBounds(chosen.rows) : null;
-    const { rows, height: codeH } = chosen.code;
+    const { rows, height: fullCodeH } = chosen.code;
     let codeW = chosen.code.width;
     let columnW = chosen.columnW;
     if (stacked) codeW = columnW = Math.max(codeW, columnW);
@@ -2327,6 +2336,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const paneH = 76 + labelRise + extraPaneHeight;
     const outputTop = paneTop + paneH + (stacked && flush ? 46 : 60);
     const columnH = outputLines.length ? outputTop + (outputLines.length - 1) * 36 + 14 : paneTop + paneH;
+    const codeH = shownCodeHeight(stacked, viewport, options, fullCodeH, rows.length, columnH, codeW, columnW);
     const codeX2 = MARGIN;
     let codeY;
     let columnX;
@@ -2454,6 +2464,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       owner,
       field,
       typeTargets: [],
+      codeView: codeH < fullCodeH ? { h: codeH, contentH: fullCodeH, maxScroll: fullCodeH - codeH } : null,
       typeLabels: typeRow.labels.map(({ row, ...label }) => ({
         ...label,
         cx: label.cx + memX,
@@ -2901,7 +2912,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function code(c, oldLine) {
     const { m, g, P, step, op } = c;
     const x = g.code.x;
-    let out = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
+    const panel = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
+    let out = "";
     const boxes = (line) => {
       const source = m.source[line];
       const span = m.spans[line] || [0, source.replace(/;\s*$/, "").length];
@@ -2960,7 +2972,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         out += `<path d="M ${round(t.x + 1)} ${round(t.y + t.h - 1)} h ${round(t.w - 2)}" stroke="${P.muted}" stroke-width="1.6" stroke-dasharray="1.5 3.5" stroke-linecap="round" opacity="0.6"/>`;
       }
     }
-    return out;
+    return panel + (c.scroll ? scrolling(c, out, c.scroll) : out);
+  }
+  function scrolling(c, content, scroll) {
+    const { g, P } = c;
+    const view = g.codeView;
+    if (!view) return content;
+    const { x, y, w, h } = g.code;
+    const shift = scroll.to - scroll.from;
+    const moving = shift ? `<g transform="translate(0 ${round(shift)})">` + animateTransform({ type: "translate", from: `0 ${round(shift)}`, to: "0 0", dur: 0.45 }) + `${content}</g>` : content;
+    const thumbH = Math.max(28, h * h / view.contentH);
+    const thumbY = y + 4 + (h - 8 - thumbH) * scroll.to / view.maxScroll;
+    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumbY)}" width="6" height="${round(thumbH)}" rx="3" fill="${P.muted}" opacity="0.55"/>`;
   }
   function tether(c, oldLine) {
     const { g, P, step } = c;
@@ -4275,6 +4298,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
   }
+  const lineEdge = (g, line) => Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, g.lineY(line) - 10));
   function jumps(c) {
     const { m, g, P, step } = c;
     const stack = step.stack ?? [];
@@ -4284,8 +4308,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       var _a;
       const callee = m.frames.find((f) => f.id === running[k]);
       if (!callee) return;
-      const from = g.lineY(s.line) - 10;
-      const to = g.lineY(callee.line) - 10;
+      const from = lineEdge(g, s.line);
+      const to = lineEdge(g, callee.line);
       const x = g.code.x + 8;
       const bend = x - 14 - 6 * k;
       const d = `M ${x} ${from} C ${bend} ${from}, ${bend} ${to}, ${x + 4} ${to}`;
@@ -4355,7 +4379,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const at = slot(g, stack.length, k);
       const mid = at.y + at.h / 2;
       const x = round(right + 14 + 4 * k);
-      return `<path d="M ${round(right + 5)} ${g.lineY(s.line) - 10} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
     }).join("");
   }
   function callFlights(c) {
@@ -4426,6 +4450,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const CALLS_VIEW = {
     sizing: { stackBelow: STACK_BELOW, maxScale: MAX_SCALE },
     byteOrder: false,
+    geometry: () => ({ codeScroll: true }),
     resolveContext,
     scene,
     describe,
@@ -5690,6 +5715,30 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function stageMarkup(m, S) {
     return `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${escAttr(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines">${lineTargets(m, S)}</g></svg><div class="cv-type" aria-hidden="true" hidden></div></div>`;
   }
+  function follow(g, line, offset) {
+    const view = g.codeView;
+    if (!view) return 0;
+    const pad = 40;
+    const top = g.lineY(line) - 44 - g.code.y;
+    const bottom = g.codeRows[line].at(-1).y + 22 - g.code.y;
+    let next = offset;
+    if (top - pad < next) next = top - pad;
+    if (bottom + pad > next + view.h) next = bottom + pad - view.h;
+    return Math.max(0, Math.min(view.maxScroll, next));
+  }
+  function scrolledBy(g, offset) {
+    if (!offset) return g;
+    const within = (y) => y >= g.code.y && y <= g.code.y + g.code.h;
+    return {
+      ...g,
+      lineY: (i) => g.lineY(i) - offset,
+      codeRows: g.codeRows.map((rows) => rows.map((row) => ({ ...row, y: row.y - offset }))),
+      typeTargets: g.typeTargets.flatMap(
+        (t) => !t.underline ? [t] : within(t.y - offset) ? [{ ...t, y: t.y - offset }] : []
+      )
+    };
+  }
+  let clipSeq = 0;
   class Stage {
     constructor(host, root, m, S, view, layoutConfig = {}) {
       __publicField(this, "host");
@@ -5707,6 +5756,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "shown", null);
       __publicField(this, "stacked", null);
       __publicField(this, "layoutConfig");
+      /** Redraws the current moment after the reader scrolls the code. */
+      __publicField(this, "onScroll", null);
+      /** Where the code is scrolled, whether the reader put it there, and for which step. */
+      __publicField(this, "scroll", { offset: 0, manual: false, index: -1 });
+      __publicField(this, "clipId", `cv-code-clip-${++clipSeq}`);
+      __publicField(this, "frame", 0);
       __publicField(this, "layoutWidth");
       __publicField(this, "layoutStageHeight");
       __publicField(this, "effectiveMaxScale");
@@ -5721,6 +5776,97 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.scene = root.querySelector(".cv-scene");
       this.lines = [...root.querySelectorAll(".cv-line")];
       this.typeBox = root.querySelector(".cv-type");
+      this.listenToScroll();
+    }
+    /** The point under a pointer event, in the stage's units. */
+    point(event) {
+      const matrix = this.svg.getScreenCTM();
+      return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
+    }
+    /** Stage units per CSS pixel. */
+    unitsPerPixel() {
+      const width = this.svg.getBoundingClientRect().width;
+      return width > 0 && this.g ? this.g.width / width : 1;
+    }
+    scrollTo(offset) {
+      var _a;
+      const view = (_a = this.g) == null ? void 0 : _a.codeView;
+      if (!view) return;
+      const next = Math.max(0, Math.min(view.maxScroll, offset));
+      if (next === this.scroll.offset) return;
+      this.scroll.offset = next;
+      this.scroll.manual = true;
+      if (!this.frame) {
+        this.frame = requestAnimationFrame(() => {
+          var _a2;
+          this.frame = 0;
+          (_a2 = this.onScroll) == null ? void 0 : _a2.call(this);
+        });
+      }
+    }
+    /** The wheel over the code, a dragged thumb, and focus on a hidden line scroll the code. */
+    listenToScroll() {
+      var _a;
+      this.svg.addEventListener(
+        "wheel",
+        (event) => {
+          const g = this.g;
+          const p = this.point(event);
+          if (!(g == null ? void 0 : g.codeView) || !p) return;
+          const { x, y, w, h } = g.code;
+          if (p.x < x || p.x > x + w || p.y < y || p.y > y + h) return;
+          event.preventDefault();
+          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? h : 1;
+          this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()));
+        },
+        { passive: false }
+      );
+      this.svg.addEventListener("pointerdown", (event) => {
+        var _a2, _b, _c;
+        const view = (_a2 = this.g) == null ? void 0 : _a2.codeView;
+        if (!view || !((_c = (_b = event.target).closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"))) return;
+        event.preventDefault();
+        const start = { y: event.clientY, offset: this.scroll.offset };
+        const travel = view.contentH / view.h;
+        this.svg.setPointerCapture(event.pointerId);
+        const move = (e) => this.scrollTo(start.offset + (e.clientY - start.y) * this.unitsPerPixel() * travel);
+        const up = () => {
+          this.svg.removeEventListener("pointermove", move);
+          this.svg.removeEventListener("pointerup", up);
+          this.svg.removeEventListener("pointercancel", up);
+        };
+        this.svg.addEventListener("pointermove", move);
+        this.svg.addEventListener("pointerup", up);
+        this.svg.addEventListener("pointercancel", up);
+      });
+      (_a = this.svg.querySelector(".cv-lines")) == null ? void 0 : _a.addEventListener("focusin", (event) => {
+        var _a2, _b;
+        const line = Number((_a2 = event.target.dataset) == null ? void 0 : _a2.line);
+        if (!((_b = this.g) == null ? void 0 : _b.codeView) || Number.isNaN(line)) return;
+        this.scrollTo(follow(this.g, line, this.scroll.offset));
+      });
+    }
+    dispose() {
+      if (this.frame) cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+    /** The step's code scroll: following its line unless the reader scrolled during it. */
+    scrollFor(index, line, animate) {
+      const g = this.g;
+      const lines = this.svg.querySelector(".cv-lines");
+      if (!g.codeView) {
+        this.scroll = { offset: 0, manual: false, index };
+        lines == null ? void 0 : lines.removeAttribute("clip-path");
+        return void 0;
+      }
+      lines == null ? void 0 : lines.setAttribute("clip-path", `url(#${this.clipId})`);
+      const from = this.scroll.offset;
+      if (index !== this.scroll.index) this.scroll.manual = false;
+      if (!this.scroll.manual) this.scroll.offset = follow(g, line, from);
+      this.scroll.offset = Math.min(this.scroll.offset, g.codeView.maxScroll);
+      this.scroll.index = index;
+      const to = this.scroll.offset;
+      return { from: animate && !this.scroll.manual ? from : to, to, clip: this.clipId };
     }
     readPalette() {
       const style = getComputedStyle(this.root);
@@ -5838,10 +5984,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const steps = this.m.steps;
       const step = steps[opts.index];
       const prev = opts.index ? steps[opts.index - 1] : null;
-      const g = this.g;
+      const scroll = this.scrollFor(opts.index, step.line, opts.animate);
+      const g = scroll ? scrolledBy(this.g, scroll.to) : this.g;
       const c = {
         m: this.m,
         g,
+        scroll,
         P: this.P,
         S: this.S,
         index: opts.index,
@@ -6065,6 +6213,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         this.view,
         layoutConfig
       );
+      this.stage.onScroll = () => {
+        this.render(this.clock.animated);
+        if (this.clock.animated) this.seek(this.clock.elapsed);
+      };
       this.hover = new Hover(this.stage.svg, this.stage.typeBox, this.m, () => this.stage.shown ?? this.stage.g);
       this.transport = new Transport({
         root: this.hostShell.root,
@@ -6258,6 +6410,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.clock.pause();
     }
     disconnect() {
+      this.stage.dispose();
       this.pause();
       this.hostShell.disconnect();
     }

@@ -344,6 +344,10 @@ function beams(c: SceneContext): string {
   return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
 }
 
+/** Where a line's arcs and tethers leave the code: at the line, or the window's edge past it. */
+const lineEdge = (g: Geometry, line: number): number =>
+  Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, g.lineY(line) - 10));
+
 /** Dashed arcs left of the code, from each waiting call's line to the header it jumped to. */
 function jumps(c: SceneContext): string {
   const { m, g, P, step } = c;
@@ -353,8 +357,8 @@ function jumps(c: SceneContext): string {
   stack.forEach((s, k) => {
     const callee = m.frames.find(f => f.id === running[k]);
     if (!callee) return;
-    const from = g.lineY(s.line) - 10;
-    const to = g.lineY(callee.line) - 10;
+    const from = lineEdge(g, s.line);
+    const to = lineEdge(g, callee.line);
     const x = g.code.x + 8;
     const bend = x - 14 - 6 * k;
     const d = `M ${x} ${from} C ${bend} ${from}, ${bend} ${to}, ${x + 4} ${to}`;
@@ -453,7 +457,7 @@ function stackTethers(c: SceneContext): string {
       const at = slot(g, stack.length, k);
       const mid = at.y + at.h / 2;
       const x = round(right + 14 + 4 * k);
-      return `<path d="M ${round(right + 5)} ${g.lineY(s.line) - 10} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
     })
     .join('');
 }
@@ -558,6 +562,7 @@ export function describe(c: SceneContext): string {
 export const CALLS_VIEW: TraceView = {
   sizing: { stackBelow: STACK_BELOW, maxScale: MAX_SCALE },
   byteOrder: false,
+  geometry: () => ({ codeScroll: true }),
   resolveContext,
   scene,
   describe,

@@ -89,6 +89,36 @@ export function stageMarkup(m: PreparedModel, S: PlayerStrings): string {
   );
 }
 
+/** The offset that shows `line` in the code's window, moving as little as it can from `offset`. */
+export function follow(g: Geometry, line: number, offset: number): number {
+  const view = g.codeView;
+  if (!view) return 0;
+  const pad = 40;
+  // The line's highlight, and the implicit-return pill above a closing brace.
+  const top = g.lineY(line) - 44 - g.code.y;
+  const bottom = g.codeRows[line].at(-1)!.y + 22 - g.code.y;
+  let next = offset;
+  if (top - pad < next) next = top - pad;
+  if (bottom + pad > next + view.h) next = bottom + pad - view.h;
+  return Math.max(0, Math.min(view.maxScroll, next));
+}
+
+/** The geometry with its code scrolled `offset` units up. */
+function scrolledBy(g: Geometry, offset: number): Geometry {
+  if (!offset) return g;
+  const within = (y: number): boolean => y >= g.code.y && y <= g.code.y + g.code.h;
+  return {
+    ...g,
+    lineY: i => g.lineY(i) - offset,
+    codeRows: g.codeRows.map(rows => rows.map(row => ({ ...row, y: row.y - offset }))),
+    typeTargets: g.typeTargets.flatMap(t =>
+      !t.underline ? [t] : within(t.y - offset) ? [{ ...t, y: t.y - offset }] : []
+    ),
+  };
+}
+
+let clipSeq = 0;
+
 export class Stage {
   host: HTMLElement;
   root: HTMLDivElement;
@@ -105,6 +135,12 @@ export class Stage {
   shown: Geometry | null = null;
   stacked: boolean | null = null;
   layoutConfig: LayoutConfig;
+  /** Redraws the current moment after the reader scrolls the code. */
+  onScroll: (() => void) | null = null;
+  /** Where the code is scrolled, whether the reader put it there, and for which step. */
+  private scroll = { offset: 0, manual: false, index: -1 };
+  private readonly clipId = `cv-code-clip-${++clipSeq}`;
+  private frame = 0;
   private layoutWidth: number | undefined;
   private layoutStageHeight: number | null | undefined;
   private effectiveMaxScale: number;
@@ -128,6 +164,99 @@ export class Stage {
     this.scene = root.querySelector('.cv-scene') as SVGGElement;
     this.lines = [...root.querySelectorAll('.cv-line')];
     this.typeBox = root.querySelector('.cv-type') as HTMLDivElement;
+    this.listenToScroll();
+  }
+
+  /** The point under a pointer event, in the stage's units. */
+  private point(event: { clientX: number; clientY: number }): DOMPoint | null {
+    const matrix = this.svg.getScreenCTM();
+    return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
+  }
+
+  /** Stage units per CSS pixel. */
+  private unitsPerPixel(): number {
+    const width = this.svg.getBoundingClientRect().width;
+    return width > 0 && this.g ? this.g.width / width : 1;
+  }
+
+  private scrollTo(offset: number): void {
+    const view = this.g?.codeView;
+    if (!view) return;
+    const next = Math.max(0, Math.min(view.maxScroll, offset));
+    if (next === this.scroll.offset) return;
+    this.scroll.offset = next;
+    this.scroll.manual = true;
+    if (!this.frame) {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = 0;
+        this.onScroll?.();
+      });
+    }
+  }
+
+  /** The wheel over the code, a dragged thumb, and focus on a hidden line scroll the code. */
+  private listenToScroll(): void {
+    this.svg.addEventListener(
+      'wheel',
+      event => {
+        const g = this.g;
+        const p = this.point(event);
+        if (!g?.codeView || !p) return;
+        const { x, y, w, h } = g.code;
+        if (p.x < x || p.x > x + w || p.y < y || p.y > y + h) return;
+        event.preventDefault();
+        const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? h : 1;
+        this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()));
+      },
+      { passive: false }
+    );
+    this.svg.addEventListener('pointerdown', event => {
+      const view = this.g?.codeView;
+      if (!view || !(event.target as Element).closest?.('.cv-code-thumb')) return;
+      event.preventDefault();
+      const start = { y: event.clientY, offset: this.scroll.offset };
+      const travel = view.contentH / view.h;
+      this.svg.setPointerCapture(event.pointerId);
+      const move = (e: PointerEvent): void =>
+        this.scrollTo(start.offset + (e.clientY - start.y) * this.unitsPerPixel() * travel);
+      const up = (): void => {
+        this.svg.removeEventListener('pointermove', move);
+        this.svg.removeEventListener('pointerup', up);
+        this.svg.removeEventListener('pointercancel', up);
+      };
+      this.svg.addEventListener('pointermove', move);
+      this.svg.addEventListener('pointerup', up);
+      this.svg.addEventListener('pointercancel', up);
+    });
+    this.svg.querySelector('.cv-lines')?.addEventListener('focusin', event => {
+      const line = Number((event.target as HTMLElement).dataset?.line);
+      if (!this.g?.codeView || Number.isNaN(line)) return;
+      this.scrollTo(follow(this.g, line, this.scroll.offset));
+    });
+  }
+
+  dispose(): void {
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
+  }
+
+  /** The step's code scroll: following its line unless the reader scrolled during it. */
+  private scrollFor(index: number, line: number, animate: boolean): SceneContext['scroll'] {
+    const g = this.g;
+    const lines = this.svg.querySelector('.cv-lines');
+    if (!g.codeView) {
+      this.scroll = { offset: 0, manual: false, index };
+      lines?.removeAttribute('clip-path');
+      return undefined;
+    }
+    lines?.setAttribute('clip-path', `url(#${this.clipId})`);
+    const from = this.scroll.offset;
+    if (index !== this.scroll.index) this.scroll.manual = false;
+    if (!this.scroll.manual) this.scroll.offset = follow(g, line, from);
+    this.scroll.offset = Math.min(this.scroll.offset, g.codeView.maxScroll);
+    this.scroll.index = index;
+    const to = this.scroll.offset;
+    return { from: animate && !this.scroll.manual ? from : to, to, clip: this.clipId };
   }
 
   readPalette(): Palette {
@@ -278,10 +407,12 @@ export class Stage {
     const steps = this.m.steps;
     const step = steps[opts.index];
     const prev = opts.index ? steps[opts.index - 1] : null;
-    const g = this.g;
+    const scroll = this.scrollFor(opts.index, step.line, opts.animate);
+    const g = scroll ? scrolledBy(this.g, scroll.to) : this.g;
     const c: SceneContext = {
       m: this.m,
       g,
+      scroll,
       P: this.P,
       S: this.S,
       index: opts.index,
