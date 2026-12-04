@@ -94,17 +94,34 @@ function scrolling(c: SceneContext, content: string, scroll: NonNullable<SceneCo
   const { x, y, w, h } = g.code;
   const shift = scroll.to - scroll.from;
   const moving = shift
-    ? `<g transform="translate(0 ${round(shift)})">` +
-      animateTransform({ type: 'translate', from: `0 ${round(shift)}`, to: '0 0', dur: 0.45 }) +
-      `${content}</g>`
+    ? `<g transform="translate(0 ${round(shift)})">${scrollGlide(shift)}${content}</g>`
     : content;
-  const thumbH = Math.max(28, (h * h) / view.contentH);
-  const thumbY = y + 4 + ((h - 8 - thumbH) * scroll.to) / view.maxScroll;
+  const thumb = codeThumb(g, scroll.to)!;
   return (
     `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs>` +
     `<g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g>` +
-    `<rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumbY)}" width="6" height="${round(thumbH)}" rx="3" fill="${P.muted}" opacity="0.55"/>`
+    `<rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/>`
   );
+}
+
+/** The glide of what the code window holds, from `shift` units below its place to its place. */
+export const scrollGlide = (shift: number): string =>
+  animateTransform({ type: 'translate', from: `0 ${round(shift)}`, to: '0 0', dur: 0.45 });
+
+/** Inset of the thumb's track from the code window's top and bottom. */
+const TRACK_INSET = 4;
+
+/**
+ * The scroll thumb at `offset`: its top and height, and the scroll offset one unit of its travel
+ * along the track moves. Null when the code does not scroll.
+ */
+export function codeThumb(g: Geometry, offset: number): { y: number; h: number; scrollPerUnit: number } | null {
+  const view = g.codeView;
+  if (!view) return null;
+  const track = g.code.h - 2 * TRACK_INSET;
+  const h = Math.max(28, (track * view.h) / view.contentH);
+  const travel = Math.max(1, track - h);
+  return { y: g.code.y + TRACK_INSET + (travel * offset) / view.maxScroll, h, scrollPerUnit: view.maxScroll / travel };
 }
 
 /** Where a line's arcs and tethers leave the code: at the line, or the window's edge past it. */
