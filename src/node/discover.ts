@@ -23,7 +23,7 @@ import { type Flag, type Flags, enabledFlags, isFlag, parseSettings } from '../c
 import type { ExecutionTrace } from '../core/trace_format.ts';
 import { applicable } from './generate.ts';
 import { createClangFrontend } from './toolchain.ts';
-import { Unsupported, trace, traceNatively } from './tracing.ts';
+import { Unsupported, traceNatively } from './tracing.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const SUMMARIES: Record<string, string> = { en: 'Execution trace', ru: 'Выполнение по шагам' };
@@ -395,7 +395,12 @@ export function discover(
         try {
           const frontend = createClangFrontend();
           const accept = (traced: ExecutionTrace): void => applicable(traced, fence.source, frontend);
-          accept(trace(fence.source, { accept, frontend, ...flags }));
+          const result = traceNatively(
+            fence.source,
+            { template: 'expression-timeline', flags },
+            { accept, frontend }
+          );
+          if (result.kind !== 'decoy') accept(result);
           cache.set(fence.source, null);
         } catch (exc) {
           if (exc instanceof Unsupported) {

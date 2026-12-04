@@ -179,34 +179,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function icon(name) {
     return `<svg class="cv-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false" fill="currentColor">${ICONS[name]}</svg>`;
   }
-  class Decoy {
-    constructor(host, trace) {
-      __publicField(this, "host");
-      __publicField(this, "trace");
-      __publicField(this, "stale", false);
-      __publicField(this, "root");
-      this.host = host;
-      this.trace = trace;
-      this.root = document.createElement("div");
-      this.root.className = "cv-decoy";
-      this.host.append(this.root);
-      this.refresh();
-    }
-    pause() {
-    }
-    disconnect() {
-      this.root.remove();
-    }
-    refresh() {
-      const message = document.createElement("p");
-      message.className = "cv-decoy-message";
-      message.textContent = strings().decoy;
-      const diagnostic = document.createElement("pre");
-      diagnostic.className = "cv-decoy-diagnostic";
-      diagnostic.textContent = this.trace.diagnostic;
-      this.root.replaceChildren(message, diagnostic);
-    }
-  }
   class Host {
     constructor(host, opts) {
       __publicField(this, "host");
@@ -262,6 +234,38 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         window.removeEventListener("resize", this.onWindowResize);
         this.onWindowResize = null;
       }
+    }
+  }
+  class Decoy {
+    constructor(host, trace) {
+      __publicField(this, "host");
+      __publicField(this, "trace");
+      __publicField(this, "stale", false);
+      __publicField(this, "hostShell");
+      __publicField(this, "root");
+      this.host = host;
+      this.trace = trace;
+      this.hostShell = new Host(host, {
+        className: "cv-player cv-decoy not-content"
+      });
+      this.root = this.hostShell.root;
+      this.refresh();
+    }
+    pause() {
+    }
+    disconnect() {
+      this.hostShell.disconnect();
+      this.root.remove();
+    }
+    refresh() {
+      this.hostShell.applyTheme();
+      const message = document.createElement("p");
+      message.className = "cv-decoy-message";
+      message.textContent = strings().decoy;
+      const diagnostic = document.createElement("pre");
+      diagnostic.className = "cv-decoy-diagnostic";
+      diagnostic.textContent = this.trace.diagnostic;
+      this.root.replaceChildren(message, diagnostic);
     }
   }
   const STANDARD = [0.4, 0, 0.2, 1];

@@ -1,29 +1,34 @@
 // Non-compiling decoy view: renders a localized notice and compiler diagnostic when opened.
 import type { DecoyTrace } from '../core/trace_format.ts';
 import { strings } from './constants.ts';
+import { Host } from './shell/host.ts';
 
 export class Decoy {
   readonly host: HTMLElement;
   readonly trace: DecoyTrace;
   stale = false;
+  private hostShell: Host;
   private root: HTMLDivElement;
 
   constructor(host: HTMLElement, trace: DecoyTrace) {
     this.host = host;
     this.trace = trace;
-    this.root = document.createElement('div');
-    this.root.className = 'cv-decoy';
-    this.host.append(this.root);
+    this.hostShell = new Host(host, {
+      className: 'cv-player cv-decoy not-content',
+    });
+    this.root = this.hostShell.root;
     this.refresh();
   }
 
   pause(): void {}
 
   disconnect(): void {
+    this.hostShell.disconnect();
     this.root.remove();
   }
 
   refresh(): void {
+    this.hostShell.applyTheme();
     const message = document.createElement('p');
     message.className = 'cv-decoy-message';
     message.textContent = strings().decoy;
