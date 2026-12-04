@@ -30,6 +30,7 @@ import {
   type PunningAccess,
   type Span,
   type StoredCellValue,
+  type Suspended,
   type TypedPart,
   type TraceField,
   type TraceReference,
@@ -298,6 +299,8 @@ function recordShape(record: RecordInfo, records: unknown): RecordShape {
 }
 
 function shapeOf(node: AstNode | null | undefined, records: unknown): Shape {
+  // A call of a function that returns nothing.
+  if (typeSpelling(node) === 'void') return null;
   const float = floatType(node, records);
   if (float) return float.size;
   const record = pointerDepth(node, records) ? undefined : getRecord(records, recordName(node));
@@ -387,6 +390,8 @@ function dedent(text: string): string {
  * - `eval`: `value`, with `record` as for `read`.
  * - `convert`: a value of the type `source` becomes the `value` it has in `type`, even when it
  *   reads the same.
+ * - `call`: a function runs, `activation`, with `args` passed, and its call becomes `value`;
+ *   memory is `after` once it has returned.
  */
 export type Reduction = { readonly span: Span; readonly type: string; readonly shape: Shape } & (
   | {
@@ -409,6 +414,13 @@ export type Reduction = { readonly span: Span; readonly type: string; readonly s
       readonly source: string;
       // The operator whose operands' conversions this is one of, as `+` promotes in `a + a`.
       readonly operator?: Span;
+    }
+  | {
+      readonly kind: 'call';
+      readonly activation: Activation;
+      readonly args: readonly Passed[];
+      readonly after: State;
+      readonly value: Value;
     }
 );
 
@@ -505,6 +517,7 @@ class Reductions {
   private readonly numbers: ClangNumbers;
   private readonly file: SourceFile;
   private readonly punningMem: PunningMemory | null;
+  private readonly scope: Scope | null;
   private pendingPun: { access: PunningAccess; signed: boolean } | null = null;
   exprTainted = false;
 
@@ -516,8 +529,10 @@ class Reductions {
     storageTypes: Record<string, string>,
     numbers: ClangNumbers,
     file: SourceFile,
-    punningMem: PunningMemory | null = null
+    punningMem: PunningMemory | null = null,
+    scope: Scope | null = null
   ) {
+    this.scope = scope;
     this.state = state;
     this.numbers = numbers;
     this.file = file;
@@ -705,6 +720,7 @@ class Reductions {
 
   variable(node: AstNode): string {
     const declaration = node?.referencedDecl ?? {};
+    if (this.scope) return this.scoped(node, declaration);
     const name = declaration.name ?? '';
     if (
       node?.kind === 'DeclRefExpr' &&
@@ -722,6 +738,62 @@ class Reductions {
       throw new Unsupported('expression references an undeclared or nonlocal variable');
     }
     return name;
+  }
+
+  /**
+   * In a program with functions, `node` names a variable of the running function: its key.
+   * A reference parameter stands for what it is bound to.
+   */
+  private scoped(node: AstNode, declaration: AstNode): string {
+    const scope = this.scope!;
+    const name = declaration.name ?? '';
+    if (node?.kind !== 'DeclRefExpr' || (declaration.kind !== 'VarDecl' && declaration.kind !== 'ParmVarDecl')) {
+      throw new Unsupported('expression references an undeclared or nonlocal variable');
+    }
+    const key = scope.key(name);
+    if (!Object.hasOwn(this.state, key)) {
+      throw new Unsupported('expression references an undeclared or nonlocal variable');
+    }
+    if (scope.refs.has(name)) {
+      const target = asPointer(this.state[key]).target!;
+      this.reduce(node, { kind: 'alias', name: key, target });
+      return target;
+    }
+    return key;
+  }
+
+  /** A call of one of the program's functions: its arguments, then its run. */
+  private call(node: AstNode): Value {
+    const [callee, ...args] = node.inner ?? [];
+    const name = stripCasts(callee)?.referencedDecl?.name ?? '';
+    const program = this.scope!.program;
+    const fn = program.functions.get(name)!;
+    if (args.length !== fn.params.length || args.some(arg => arg.kind === 'CXXDefaultArgExpr')) {
+      throw new Unsupported('default arguments are not supported');
+    }
+    const passed: Passed[] = fn.params.map((param, i) => {
+      // A record is passed by its copy constructor.
+      const arg = args[i].kind === 'CXXConstructExpr' && args[i].inner?.length === 1 ? args[i].inner![0] : args[i];
+      const span = this.locate(arg);
+      if (param.ref) {
+        let bound = arg;
+        while (bound.kind === 'ImplicitCastExpr' && bound.castKind === 'NoOp' && bound.inner?.length === 1) {
+          bound = bound.inner[0];
+        }
+        const target = this.lvalue(bound);
+        this.respell(bound, target, this.file.program.slice(...bounds(bound)));
+        return { param, span, value: new Pointer(target), target };
+      }
+      const [value] = this.rvalue(arg);
+      if (value === null) throw new Unsupported(`passing an uninitialized value to ${fn.name}`);
+      return { param, span, value, target: value instanceof Pointer ? value.target : null };
+    });
+    const { activation, after } = program.invoke(fn, passed, this.state, this.scope!.frame);
+    this.state = after;
+    const value = activation.value ?? null;
+    const details = { kind: 'call' as const, activation, args: passed, after, value };
+    this.reduce(node, details);
+    return value;
   }
 
   private arrayAccess(node: AstNode): { object: AstNode; array: NonNullable<ReturnType<typeof arrayType>>; member: AstNode | null; args: AstNode[] } | null {
@@ -825,6 +897,9 @@ class Reductions {
     }
     if (kind === 'ExprWithCleanups' && children.length === 1) {
       return this.rvalue(children[0]);
+    }
+    if (kind === 'CallExpr' && this.scope?.program.functions.has(stripCasts(children[0])?.referencedDecl?.name ?? '')) {
+      return [this.call(node), null];
     }
     if (kind === 'ImplicitCastExpr' && children.length === 1) {
       const cast = node.castKind;
@@ -1273,6 +1348,10 @@ export class Statement {
   global = false;
   /** Whether `using namespace std;` precedes the statement in main. */
   opensStd = false;
+  /** A `return`: its value, if any, goes back to the caller. */
+  returns = false;
+  /** Memory once the functions the statement calls have returned, before it stores anything. */
+  settled: State | null = null;
 
   constructor({
     source,
@@ -1481,6 +1560,30 @@ function outputSuffix(operands: AstNode[]): string {
   return suffix;
 }
 
+/** The type a reference `node` refers to, as a node of that type. */
+function referred(node: AstNode): AstNode {
+  const type = Object.fromEntries(
+    Object.entries(node.type ?? {}).map(([key, text]) => [key, String(text).slice(0, -1).replace(/\s+$/, '')])
+  );
+  return { type } as AstNode;
+}
+
+/** Records the storage type of the variable `name` declared at `node`, and of its fields. */
+function stored(
+  storageTypes: Record<string, string>,
+  name: string,
+  node: AstNode,
+  record: string | null,
+  records: Record<string, RecordInfo>
+): void {
+  if (record) {
+    storageTypes[name] = record;
+    recordPaths(name, records[record], records, storageTypes);
+  } else {
+    storageTypes[name] = canonicalType(node).replace(/^struct /, '');
+  }
+}
+
 function recordPaths(
   prefix: string,
   rec: RecordInfo,
@@ -1496,6 +1599,24 @@ function recordPaths(
   }
 }
 
+/**
+ * A statement as the source listing shows it, compactly spaced with its semicolon: `source`,
+ * where `mapping` takes each program offset from `start`; the statement node `cur` spans
+ * `[start, end)`, and `finish` is past its semicolon.
+ */
+function listed(file: SourceFile, node: AstNode): {
+  cur: AstNode; start: number; end: number; finish: number; source: string; mapping: number[];
+} {
+  let cur = node;
+  while (cur?.kind === 'ExprWithCleanups' && (cur.inner ?? []).length === 1) {
+    cur = cur.inner![0];
+  }
+  const [start, end] = bounds(cur);
+  const finish = file.statementEnd(end);
+  const [display, mapping] = file.display(start, end);
+  return { cur, start, end, finish, source: finish > end ? display + ';' : display, mapping };
+}
+
 function analyzeStatement(
   node: AstNode,
   file: SourceFile,
@@ -1504,16 +1625,10 @@ function analyzeStatement(
   references: Record<string, string>,
   storageTypes: Record<string, string>,
   numbers: ClangNumbers,
-  punningMem: PunningMemory | null = null
+  punningMem: PunningMemory | null = null,
+  scope: Scope | null = null
 ): Statement {
-  let cur = node;
-  while (cur?.kind === 'ExprWithCleanups' && (cur.inner ?? []).length === 1) {
-    cur = cur.inner![0];
-  }
-  const [start, end] = bounds(cur);
-  const finish = file.statementEnd(end);
-  const [display, mapping] = file.display(start, end);
-  const source = finish > end ? display + ';' : display;
+  const { cur, start, end, finish, source, mapping } = listed(file, node);
   let left: AstNode | null = null;
   let declared: string | null = null;
   let outSuffix: string | null = null;
@@ -1527,6 +1642,9 @@ function analyzeStatement(
   let record: string | null = null;
   let size: number | null = null;
   let variable: AstNode | null = null;
+  let returns = false;
+  // The declared variable's name as written, and its key in memory: in a function, `name@frame`.
+  let written: string | null = null;
 
   if (cur.kind === 'DeclStmt') {
     const children = cur.inner ?? [];
@@ -1553,21 +1671,20 @@ function analyzeStatement(
         throw new Unsupported('rvalue references are not supported');
       }
       // A reference to anything a variable may hold.
-      const referred = Object.fromEntries(
-        Object.entries(variable.type ?? {}).map(([key, text]) => [key, text.slice(0, -1).replace(/\s+$/, '')])
-      );
-      pointerDepth({ type: referred }, records);
+      pointerDepth(referred(variable), records);
     } else {
       pointer = pointerDepth(variable, records) > 0;
       size = pointer ? POINTER_SIZE : ((integerType(variable, records) ?? floatType(variable, records))?.size ?? null);
     }
     const aggregate = recordName(variable);
     record = !reference && !pointer && Object.hasOwn(records, aggregate) ? aggregate : null;
-    declared = variable.name ?? null;
+    written = variable.name ?? null;
+    declared = written && scope ? scope.key(written) : written;
     if (
       !declared ||
       declared.startsWith('__course_') ||
-      Object.hasOwn(state, declared) ||
+      // A function's variables are in memory before their declarations run.
+      (!scope && Object.hasOwn(state, declared)) ||
       Object.hasOwn(references, declared)
     ) {
       throw new Unsupported('unique variable names are required');
@@ -1575,14 +1692,7 @@ function analyzeStatement(
     if (variable.storageClass || variable.constexpr) {
       throw new Unsupported('static and constexpr storage are outside this category');
     }
-    if (!reference && declared) {
-      if (record) {
-        storageTypes[declared] = record;
-        recordPaths(declared, records[record], records, storageTypes);
-      } else {
-        storageTypes[declared] = canonicalType(variable).replace(/^struct /, "");
-      }
-    }
+    if (!reference && declared) stored(storageTypes, declared, variable, record, records);
     nameOffset = variable.loc?.offset ?? null;
     if (nameOffset === null) {
       throw new Unsupported('macro-expanded declarations are not supported');
@@ -1638,16 +1748,18 @@ function analyzeStatement(
     if (left.kind === 'ParenExpr' && stripParentheses(left).kind === 'DeclRefExpr') {
       throw new Unsupported('a parenthesized variable as assignment target is not supported');
     }
+    const leftName = left.referencedDecl?.name ?? '';
     whole =
       left.kind !== 'DeclRefExpr' ||
-      Object.hasOwn(references, left.referencedDecl?.name ?? '');
+      Object.hasOwn(references, leftName) ||
+      Boolean(scope?.refs.has(leftName));
   } else if (cur.kind === 'CompoundAssignOperator') {
     return analyzeCompound(cur, source, (offset: number) => mapping[offset - start], file, {
       state,
       records,
       references,
       storageTypes,
-    }, numbers, punningMem);
+    }, numbers, punningMem, scope);
   } else if (cur.kind === 'CXXOperatorCallExpr') {
     const operands = coutOperands(cur);
     if (operands.length === 0) {
@@ -1667,10 +1779,22 @@ function analyzeStatement(
     ) {
       root = root.inner![0];
     }
+  } else if (scope && cur.kind === 'ReturnStmt') {
+    returns = true;
+    root = cur.inner?.[0] ?? null;
+    // A record is returned by its copy constructor.
+    if (root?.kind === 'CXXConstructExpr' && root.inner?.length === 1) root = root.inner[0];
+  } else if (scope && cur.kind === 'CallExpr') {
+    root = cur;
   } else {
     throw new Unsupported(`unsupported statement: ${cur.kind}`);
   }
 
+  if (root === null && returns) {
+    const statement = new Statement({ source, span: null, pane: 'return' });
+    statement.returns = true;
+    return statement;
+  }
   if (root === null) {
     const pane = source.replace(/;$/, '').replace(/\s+$/, '');
     return new Statement({
@@ -1701,12 +1825,12 @@ function analyzeStatement(
     }
   }
   const text = source.slice(span[0], span[1]);
-  const written = prefix + text + suffix;
+  const spelled = prefix + text + suffix;
   // Array brace lists use the same compact spacing in initializers and assignments.
   const braceSpaces = arrayType(canonicalType(root))
-    ? [...written.matchAll(/(?<=\{) +| +(?=\})/g)]
+    ? [...spelled.matchAll(/(?<=\{) +| +(?=\})/g)]
     : [];
-  const pane = braceSpaces.length ? written.replace(/(?<=\{) +| +(?=\})/g, '') : written;
+  const pane = braceSpaces.length ? spelled.replace(/(?<=\{) +| +(?=\})/g, '') : spelled;
 
   function paneOffset(at: number): number {
     return at - braceSpaces.reduce((total, space) =>
@@ -1738,7 +1862,7 @@ function analyzeStatement(
     });
   }
 
-  const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem);
+  const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem, scope);
   const names = new Set([...Object.keys(state), ...Object.keys(references)]);
   const typedFor = (conversions: Span[] = []): Typed[] =>
     [
@@ -1760,9 +1884,9 @@ function analyzeStatement(
       reductions: evaluator.reductions,
       declared,
       bound,
-      destination: [toPane(nameOffset!), toPane(nameOffset!) + declared!.length],
+      destination: [toPane(nameOffset!), toPane(nameOffset!) + written!.length],
       typed: typedFor(),
-      slot: [0, toPane(nameOffset!) + declared!.length],
+      slot: [0, toPane(nameOffset!) + written!.length],
       type: displayedType(variable),
     });
   }
@@ -1794,19 +1918,19 @@ function analyzeStatement(
   );
   let slot: Span | null = null;
   if (declared) {
-    destination = [toPane(nameOffset!), toPane(nameOffset!) + declared.length];
+    destination = [toPane(nameOffset!), toPane(nameOffset!) + written!.length];
     slot = [0, destination[1]];
   } else if (
-    left === null &&
+    outSuffix !== null &&
     ((value instanceof PoisonedValue && value.bytes.some(b => typeof b === 'number')) || rhsTainted)
   ) {
     throw new Unsupported('printing an endian-dependent punned value is not supported');
-  } else if (left === null && isPlainObject(value)) {
+  } else if (outSuffix !== null && isPlainObject(value)) {
     throw new Unsupported('only integer and pointer output is supported');
-  } else if (left === null && integerType(root)?.size === 1) {
+  } else if (outSuffix !== null && integerType(root)?.size === 1) {
     throw new Unsupported('std::cout prints a one-byte integer as a character');
   }
-  return new Statement({
+  const statement = new Statement({
     source,
     span,
     pane,
@@ -1832,6 +1956,9 @@ function analyzeStatement(
     pun: writePun,
     tainted: rhsTainted,
   });
+  statement.returns = returns;
+  if (scope) statement.settled = evaluator.state;
+  return statement;
 }
 
 /**
@@ -1850,7 +1977,8 @@ function analyzeCompound(
     storageTypes: Record<string, string>;
   },
   numbers: ClangNumbers,
-  punningMem: PunningMemory | null = null
+  punningMem: PunningMemory | null = null,
+  scope: Scope | null = null
 ): Statement {
   const { state, records, references, storageTypes } = context;
   const spelling = node.opcode!;
@@ -1901,7 +2029,7 @@ function analyzeCompound(
     ...(grouped ? [[pane.length - 1, pane.length, ''] as [number, number, string]] : []),
   ];
 
-  const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem);
+  const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem, scope);
   const names = new Set([...Object.keys(state), ...Object.keys(references)]);
   const typed = [
     ...typedParts(left, locate, names, records),
@@ -1916,7 +2044,7 @@ function analyzeCompound(
   const group: Span | null = grouped ? [opened.right - 1, pane.length] : null;
   const value = evaluator.compound(node, target, copy, result, group);
   const [first, last] = bounds(node).map(toSource);
-  return new Statement({
+  const statement = new Statement({
     source,
     span: [first, last],
     pane,
@@ -1931,6 +2059,8 @@ function analyzeCompound(
     shape: shapeOf(left, records),
     signs: file.signs(bounds(node)[0], bounds(node)[1], toPane),
   });
+  if (scope) statement.settled = evaluator.state;
+  return statement;
 }
 
 function storedAt(value: Value, path: string[], newValue: Value): Value {
@@ -2135,6 +2265,12 @@ export function analyzeWithFrontend(
 }
 
 /** Whether a using-directive's tokens name the standard library's namespace itself. */
+/** Whether `node` is `using namespace std;`. */
+function opensStdAt(file: SourceFile, node: AstNode): boolean {
+  return node.kind === 'DeclStmt' && node.inner?.[0]?.kind === 'UsingDirectiveDecl' &&
+    opensStdNamespace(file.tokenText(...bounds(node)));
+}
+
 function opensStdNamespace(directive: string): boolean {
   return directive === 'usingnamespacestd;' || directive === 'usingnamespace::std;';
 }
@@ -2182,9 +2318,9 @@ function buildPunningMemory(inner: AstNode[], records: Record<string, RecordInfo
 function analyzeSource(
   file: SourceFile,
   frontend: CompilerFrontend,
-  punning = false
+  punning = false,
+  [ast, globalCount] = file.ast(frontend)
 ): [Statement[], Record<string, RecordInfo>, Record<string, string>, PunningMemory | null, State[]] {
-  const [ast, globalCount] = file.ast(frontend);
   resolveArrayAliases(ast);
   const records = layoutsFromFrontend(ast, file.program, frontend);
   const statements: Statement[] = [];
@@ -2210,8 +2346,7 @@ function analyzeSource(
       }
       throw new Unsupported('only a final return 0 is supported');
     }
-    if (node.kind === 'DeclStmt' && node.inner?.[0]?.kind === 'UsingDirectiveDecl' &&
-        opensStdNamespace(file.tokenText(...bounds(node)))) {
+    if (opensStdAt(file, node)) {
       opensStd = true;
       continue;
     }
@@ -2241,6 +2376,370 @@ function analyzeSource(
     throw new Unsupported('a variable timeline requires at least one variable');
   }
   return [statements, records, integerAliases(ast), punningMem, states];
+}
+
+// Functions --------------------------------------------------------------------------------
+
+/** A program with functions runs at most this many statements and keeps this many variables. */
+const MAX_CALL_STATEMENTS = 30;
+const MAX_LIVE_VARIABLES = 12;
+/** The bytes under a called frame's variables: the saved frame pointer and the return address. */
+const BOOKKEEPING = 16;
+/** How the listing indents a function's statements. */
+const INDENT = '    ';
+
+/** What `SourceFile.ast` finds: main's body, its global declarations, the functions and main. */
+type Parsed = [AstNode, number, AstNode[], AstNode];
+
+/** Where a statement runs: its frame, and the reference parameters whose names stand for targets. */
+class Scope {
+  readonly program: Program;
+  readonly frame: string;
+  readonly refs: ReadonlySet<string>;
+
+  constructor(program: Program, frame: string, refs: ReadonlySet<string> = new Set()) {
+    this.program = program;
+    this.frame = frame;
+    this.refs = refs;
+  }
+
+  /** The variable `name` in memory: `name@frame`, or just `name` in main. */
+  key(name: string): string {
+    return this.frame === 'main' ? name : `${name}@${this.frame}`;
+  }
+}
+
+/** An argument: the parameter it initializes, where the pane spells it, and its value. */
+interface Passed {
+  readonly param: Slot;
+  readonly span: Span;
+  readonly value: Value;
+  /** What a pointer or a reference argument points to. */
+  readonly target: string | null;
+}
+
+/** A statement that ran, at `line` of the listing, with memory around it. */
+interface Executed {
+  readonly statement: Statement;
+  readonly line: number;
+  readonly before: State;
+  readonly after: State;
+}
+
+/** One run of a function, in its own `frame`. */
+interface Activation {
+  readonly frame: string;
+  readonly fn: FunctionInfo;
+  readonly scope: Scope;
+  /** Memory once the frame is allocated, before the arguments are passed. */
+  readonly allocated: State;
+  readonly statements: readonly Executed[];
+  /** Whether the function ends at its closing brace rather than at a `return`. */
+  readonly implicit: boolean;
+  /** Memory as the function ends, its frame still there. */
+  readonly finished: State;
+  /** What the call evaluates to; `undefined` for a function that returns nothing. */
+  readonly value: Value | undefined;
+}
+
+/** A parameter or a local variable, as its frame lays it out. */
+interface Slot {
+  readonly name: string;
+  readonly node: AstNode;
+  readonly size: number;
+  readonly alignment: number;
+  readonly pointer: boolean;
+  /** A reference parameter: a pointer cell holding its target's address. */
+  readonly ref: boolean;
+  readonly record: string | null;
+  readonly param: boolean;
+}
+
+/** A function and the lines of the listing that spell it. */
+interface FunctionInfo {
+  readonly name: string;
+  readonly params: readonly Slot[];
+  readonly locals: readonly Slot[];
+  readonly body: readonly AstNode[];
+  readonly returnsValue: boolean;
+  /** The header's line, each statement's line, and the closing brace's line. */
+  readonly line: number;
+  readonly lines: readonly number[];
+  readonly end: number;
+}
+
+/** A frame as it is allocated: `base` is where its bookkeeping bytes start, none for main. */
+interface FrameInfo {
+  readonly id: string;
+  readonly fn: FunctionInfo;
+  readonly base: number | null;
+}
+
+function slotOf(node: AstNode, param: boolean, records: Record<string, RecordInfo>): Slot {
+  const name = node.name;
+  if (!name) throw new Unsupported('unnamed parameters are not supported');
+  const spelling = typeSpelling(node);
+  if (spelling.endsWith('&&')) throw new Unsupported('rvalue references are not supported');
+  const ref = spelling.endsWith('&');
+  if (ref && !param) throw new Unsupported('a reference variable in a program with functions is not supported');
+  const pointer = pointerDepth(ref ? referred(node) : node, records) > 0 || ref;
+  const aggregate = recordName(node);
+  const record = !pointer && Object.hasOwn(records, aggregate) ? aggregate : null;
+  const size = pointer
+    ? POINTER_SIZE
+    : record
+      ? records[record].size
+      : (integerType(node, records) ?? floatType(node, records))?.size;
+  if (!size) throw new Unsupported('only integer, floating, pointer and struct variables are supported');
+  const alignment = record ? records[record].alignment : size;
+  return { name, node, size, alignment, pointer, ref, record, param };
+}
+
+function body(fn: AstNode): AstNode {
+  return (fn.inner ?? []).find(child => child.kind === 'CompoundStmt')!;
+}
+
+/**
+ * The functions of a program and their runs: the listing they make, the frames they allocate
+ * and where their variables are, laid out upward from main with bookkeeping bytes under each
+ * called frame.
+ */
+class Program {
+  readonly functions = new Map<string, FunctionInfo>();
+  /** The listing, and the span of each statement's expression in its line. */
+  readonly source: string[] = [];
+  readonly spans: (Span | null)[] = [];
+  readonly frames: FrameInfo[] = [];
+  /** Each variable's address, by its key. */
+  readonly addresses: Record<string, number> = {};
+  /** The output statements of the functions, left out of the replay. */
+  readonly silenced: Span[] = [];
+  private readonly storageTypes: Record<string, string> = {};
+  /** Where each frame's variables end. */
+  private readonly tops = new Map<string, number>();
+  private readonly running: string[] = [];
+  private readonly calls = new Map<string, number>();
+  private executed = 0;
+  private readonly file: SourceFile;
+  private readonly records: Record<string, RecordInfo>;
+  private readonly numbers: ClangNumbers;
+
+  constructor(file: SourceFile, records: Record<string, RecordInfo>, numbers: ClangNumbers) {
+    this.file = file;
+    this.records = records;
+    this.numbers = numbers;
+  }
+
+  /** Lists the function `node` with the statements of its `statements`, by default its body. */
+  define(node: AstNode, statements: AstNode[] = body(node).inner ?? []): FunctionInfo {
+    const params = (node.inner ?? []).filter(child => child.kind === 'ParmVarDecl');
+    if (params.some(param => param.inner?.length)) throw new Unsupported('default arguments are not supported');
+    const result = (node.type?.qualType ?? '').replace(/\s*\(.*$/, '');
+    if (result.endsWith('&')) throw new Unsupported('returning a reference is not supported');
+    const opening = bounds(body(node))[0];
+    const header = this.file.display(bounds(node)[0], this.file.tokens.filter(token => token.end <= opening).at(-1)!.end)[0];
+    const line = this.list(`${header} {`);
+    const lines = statements.map(statement => {
+      const { cur, start, finish, source } = listed(this.file, statement);
+      if (cur.kind === 'CXXOperatorCallExpr' && operatorName(cur) === 'operator<<') this.silenced.push([start, finish]);
+      return this.list(INDENT + source);
+    });
+    const info: FunctionInfo = {
+      name: node.name ?? '',
+      params: params.map(param => slotOf(param, true, this.records)),
+      locals: statements.flatMap(statement =>
+        statement.kind === 'DeclStmt' && statement.inner?.length === 1 && statement.inner[0].kind === 'VarDecl'
+          ? [slotOf(statement.inner[0], false, this.records)]
+          : []),
+      body: statements,
+      returnsValue: result !== 'void',
+      line,
+      lines,
+      end: this.list('}'),
+    };
+    if (info.name !== 'main') this.functions.set(info.name, info);
+    return info;
+  }
+
+  /** Runs `main`, the statements after `opensStd` with `using namespace std;` before them. */
+  run(main: FunctionInfo, opensStd: ReadonlySet<AstNode>): ReturnType<Program['execute']> {
+    const scope = new Scope(this, 'main');
+    this.frames.push({ id: 'main', fn: main, base: null });
+    this.tops.set('main', this.place(scope, main.locals, FIRST_ADDRESS));
+    return this.execute(main, scope, this.declared(scope, main.locals, {}), opensStd);
+  }
+
+  /**
+   * Runs `fn`, called from `caller` with `passed` in memory `state`: the run, and memory once
+   * its frame is gone.
+   */
+  invoke(fn: FunctionInfo, passed: readonly Passed[], state: State, caller: string): { activation: Activation; after: State } {
+    if (this.running.includes(fn.name)) throw new Unsupported('recursion is not supported');
+    const count = (this.calls.get(fn.name) ?? 0) + 1;
+    this.calls.set(fn.name, count);
+    const frame = `${fn.name}#${count}`;
+    const scope = new Scope(this, frame, new Set(fn.params.filter(param => param.ref).map(param => param.name)));
+    const base = alignUp(this.tops.get(caller)!, POINTER_SIZE);
+    this.frames.push({ id: frame, fn, base });
+    this.tops.set(frame, this.place(scope, [...fn.params, ...fn.locals], base + BOOKKEEPING));
+    const allocated = this.declared(scope, fn.params, state);
+    const passing = { ...allocated, ...Object.fromEntries(passed.map(arg => [scope.key(arg.param.name), arg.value])) };
+    this.running.push(fn.name);
+    const { statements, returned, finished } = this.execute(fn, scope, this.declared(scope, fn.locals, passing));
+    this.running.pop();
+    if (fn.returnsValue && !returned) throw new Unsupported(`${fn.name} must end with a return`);
+    const value = fn.returnsValue ? returned!.value : undefined;
+    const own = (name: string): boolean => name.split('.')[0].endsWith(`@${frame}`);
+    const after = Object.fromEntries(Object.entries(finished).filter(([name]) => !own(name)));
+    const dangles = (item: Value | undefined): boolean =>
+      item instanceof Pointer ? item.target !== null && own(item.target) : isPlainObject(item) && Object.values(item).some(dangles);
+    if (dangles(value) || Object.values(after).some(dangles)) {
+      throw new Unsupported('a pointer to a local variable outlives its function');
+    }
+    const activation = { frame, fn, scope, allocated, statements, implicit: !returned, finished, value };
+    return { activation, after };
+  }
+
+  /** Runs the statements of `fn` from `state`: each with memory around it, and the `return`. */
+  private execute(fn: FunctionInfo, scope: Scope, state: State, opensStd: ReadonlySet<AstNode> = new Set()): {
+    statements: Executed[]; returned: Statement | null; finished: State;
+  } {
+    const statements: Executed[] = [];
+    let returned: Statement | null = null;
+    fn.body.forEach((node, i) => {
+      const statement = analyzeStatement(node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope);
+      statement.opensStd = opensStd.has(node);
+      if (statement.typeOnly) throw new Unsupported('a struct definition inside a function is not supported');
+      if (statement.returns && i !== fn.body.length - 1) {
+        throw new Unsupported('a return before the end of a function is not supported');
+      }
+      if (statement.returns && fn.name === 'main' && statement.value !== 0) {
+        throw new Unsupported('only a final return 0 is supported');
+      }
+      const after = hooks.after(statement, statement.settled ?? state);
+      const line = fn.lines[i];
+      statements.push({ statement, line, before: state, after });
+      this.spans[line] = statement.span && [statement.span[0] + INDENT.length, statement.span[1] + INDENT.length];
+      if (++this.executed > MAX_CALL_STATEMENTS) throw new Unsupported('too many statements');
+      if (Object.keys(after).length > MAX_LIVE_VARIABLES) throw new Unsupported('too many variables');
+      if (statement.returns) returned = statement;
+      state = after;
+    });
+    return { statements, returned, finished: state };
+  }
+
+  /** Memory with `slots` of `scope` declared, not yet holding values. */
+  private declared(scope: Scope, slots: readonly Slot[], state: State): State {
+    const result = { ...state };
+    for (const slot of slots) {
+      const key = scope.key(slot.name);
+      result[key] = slot.record ? filled(this.records[slot.record], this.records) : null;
+      if (!slot.ref) stored(this.storageTypes, key, slot.node, slot.record, this.records);
+    }
+    return result;
+  }
+
+  /** Lays out `slots` of `scope` upward from `start`; returns where they end. */
+  private place(scope: Scope, slots: readonly Slot[], start: number): number {
+    let cursor = start;
+    for (const slot of slots) {
+      cursor = alignUp(cursor, slot.alignment);
+      this.addresses[scope.key(slot.name)] = cursor;
+      cursor += slot.size;
+    }
+    return cursor;
+  }
+
+  private list(text: string): number {
+    this.source.push(text);
+    this.spans.push(null);
+    return this.source.length - 1;
+  }
+}
+
+function alignUp(at: number, alignment: number): number {
+  return Math.ceil(at / alignment) * alignment;
+}
+
+/**
+ * The trace of a program with functions: its listing, a frame for each call and its steps
+ * through main, into each call and back. Types, bits and punning are not drawn here.
+ */
+function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: TraceOptions, parsed: Parsed): ExecutionTrace {
+  if (options.types || options.bits || options.punning) {
+    throw new Unsupported('a program with functions is traced without types, bits or punning');
+  }
+  const [ast, globalCount, definitions, mainNode] = parsed;
+  resolveArrayAliases(ast);
+  definitions.forEach(resolveArrayAliases);
+  const records = layoutsFromFrontend(ast, file.program, frontend);
+  const numbers = new ClangNumbers(frontend);
+  const inner = ast.inner ?? [];
+  const structs = Object.fromEntries(inner.slice(0, globalCount).flatMap(node => {
+    const { definition } = analyzeStatement(node, file, {}, records, {}, {}, numbers);
+    return definition ? [definition] : [];
+  }));
+  const program = new Program(file, records, numbers);
+  definitions.forEach(definition => program.define(definition));
+  const statements: AstNode[] = [];
+  const opensStd = new Set<AstNode>();
+  let opening = false;
+  for (const node of inner.slice(globalCount)) {
+    if (opensStdAt(file, node)) {
+      opening = true;
+      continue;
+    }
+    if (opening) opensStd.add(node);
+    opening = false;
+    statements.push(node);
+  }
+  const main = program.define(mainNode, statements);
+  const { statements: executed, returned, finished } = program.run(main, opensStd);
+  verifyReplay(
+    frontend,
+    file.replayPreambleWith(definitions, program.silenced),
+    replaySteps(executed.map(run => run.statement), executed.map(run => run.after))
+  );
+
+  const colors = new Map<string, number>();
+  const shades: Record<string, number> = {};
+  const variables: TraceVariable[] = program.frames.flatMap(({ id, fn }) => [...fn.params, ...fn.locals].map(slot => {
+    // Every activation of a function draws a variable in the same color.
+    const shared = `${fn.name} ${slot.name}`;
+    if (!colors.has(shared)) colors.set(shared, colors.size);
+    const color = colors.get(shared)!;
+    const address = program.addresses[id === 'main' ? slot.name : `${slot.name}@${id}`];
+    const { name } = slot;
+    const variable: TraceVariable = slot.record
+      ? struct(name, records[slot.record].name, address, slot.size, traceFields(records[slot.record], records, shades), color)
+      : {
+        ...scalar(name, address, slot.size, slot.pointer ? 'ptr' : 'int', color, null,
+          !slot.pointer && floatType(slot.node, records) !== null),
+        ...(slot.ref ? { ref: true as const } : {}),
+      };
+    if (id !== 'main') variable.frame = id;
+    if (slot.param) variable.param = true;
+    return variable;
+  }));
+  if (variables.length === 0) throw new Unsupported('a variable timeline requires at least one variable');
+
+  const renderer = new Renderer(storageAddresses(variables), leaves(variables));
+  for (const run of executed) renderer.statement(run.line, run.statement, run.before, run.after);
+  if (!returned) renderer.add(main.end, new Pane('return 0'), null, finished);
+  renderer.steps[renderer.steps.length - 1].hold = 3;
+  const result: ExecutionTrace = {
+    format: FORMAT,
+    source: program.source,
+    spans: program.spans,
+    frames: program.frames.map(({ id, fn, base }) => ({
+      id, fn: fn.name, line: fn.line, end: fn.end, ...(base === null ? {} : { base }),
+    })),
+    variables,
+    steps: renderer.steps,
+  };
+  if (Object.keys(structs).length > 0) result.types = structs;
+  validated(result);
+  return result;
 }
 
 // Memory -----------------------------------------------------------------------------------
@@ -2289,7 +2788,8 @@ function replaySteps(statements: Statement[], states: State[]): ReplayStep[] {
       source: statement.source,
       global: statement.global,
       opensStd: statement.opensStd,
-      output: statement.outputSuffix !== null,
+      // Output does not run in a constant expression, and main's `return 0` would end it.
+      output: statement.outputSuffix !== null || statement.returns,
       checks,
     };
   });
@@ -2422,6 +2922,9 @@ class Renderer {
   order: string[];
   steps: TraceStep[];
   stdout: string;
+  /** The running function's frame, and the callers waiting for it, outermost first. */
+  frame = 'main';
+  stack: Suspended[] = [];
 
   constructor(
     addresses: Record<string, number>,
@@ -2510,6 +3013,8 @@ class Renderer {
     if (expr) {
       step.expr = pane.locate(expr[0], expr[1]);
     }
+    if (this.frame !== 'main') step.frame = this.frame;
+    if (this.stack.length) step.stack = this.stack.map(suspended => ({ ...suspended }));
     this.retyped(step, pane);
     if (this.refs !== null) {
       step.refs = { ...this.refs };
@@ -2524,7 +3029,10 @@ class Renderer {
     else delete step.types;
   }
 
-  /** A step for each reduction that changes the pane, in the state `before` the statement. */
+  /**
+   * A step for each reduction that changes the pane, from the state `before` the statement;
+   * returns the state the calls among them leave.
+   */
   reduce(
     line: number,
     pane: Pane,
@@ -2532,10 +3040,14 @@ class Renderer {
     before: State,
     reductions: Reduction[],
     signs: Map<number, string>
-  ): void {
+  ): State {
     for (const reduction of reductions) {
       let text: string;
       let op: Unplaced<TraceOperation>;
+      if (reduction.kind === 'call') {
+        before = this.call(line, pane, expr, before, reduction);
+        continue;
+      }
       if (reduction.kind === 'read' && reduction.compound) {
         text = this.show(load(before, reduction.name), reduction.shape);
         const [start, end] = reduction.span;
@@ -2620,20 +3132,63 @@ class Renderer {
         if (last.op?.kind !== 'convert') this.retyped(last, pane);
       }
     }
+    return before;
   }
 
+  /**
+   * A call in the caller's `pane`: the callee's frame is allocated and its arguments passed,
+   * the pane waits on the stack while the callee runs, and the call becomes its value.
+   */
+  private call(line: number, pane: Pane, expr: Span | null, before: State, reduction: Reduction & { kind: 'call' }): State {
+    const { activation, args } = reduction;
+    const { frame } = activation;
+    let state = activation.allocated;
+    this.add(line, pane, expr, state, { kind: 'alloc', frame });
+    for (const arg of args) {
+      const name = activation.scope.key(arg.param.name);
+      state = { ...state, [name]: arg.value };
+      const op = {
+        kind: 'pass' as const,
+        name,
+        value: pane.read(...arg.span),
+        span: pane.locate(...arg.span),
+        ...(arg.target ? { target: arg.target } : {}),
+      };
+      this.add(line, pane, expr, state, op, 1.2);
+    }
+    const call = pane.locate(...reduction.span);
+    this.stack.push({ frame: this.frame, line, pane: pane.text, call });
+    this.frame = frame;
+    this.add(line, new Pane(''), null, state, { kind: 'call', frame, span: call });
+    let entering: TraceOperation | null = { kind: 'enter', frame };
+    for (const executed of activation.statements) {
+      this.statement(executed.line, executed.statement, executed.before, executed.after, entering);
+      entering = null;
+    }
+    if (activation.implicit) this.add(activation.fn.end, new Pane('return'), null, activation.finished, entering);
+    const returned = this.steps[this.steps.length - 1].pane.replace(/^return\b ?/, '');
+    this.frame = this.stack.pop()!.frame;
+    if (activation.value !== undefined) pane.replace(...reduction.span, returned, reduction.type);
+    const op = { kind: 'return' as const, frame, ...(activation.value !== undefined ? { value: returned } : {}) };
+    this.add(line, pane, expr, reduction.after, op, 1.2);
+    return reduction.after;
+  }
+
+  /** The steps of `statement` at `line`, the first with the `opening` operation, if any. */
   statement(
     line: number,
     statement: Statement,
     before: State,
-    after: State
+    after: State,
+    opening: TraceOperation | null = null
   ): void {
     const typed: Typed[] = statement.slot ? [...statement.typed, [statement.slot, statement.type!]] : statement.typed;
     const pane = new Pane(statement.pane, typed, statement.slot, statement.fold);
     const expr = statement.expr;
-    const writes = statement.target !== null && statement.result !== null;
-    this.add(line, pane, expr, writes ? before : after);
-    this.reduce(line, pane, expr, before, statement.reductions, statement.signs);
+    // Memory as the statement starts, but with a declared variable that takes no value.
+    this.add(line, pane, expr, statement.result !== null ? before : after, opening);
+    // The functions the statement calls may change memory before it stores anything.
+    before = this.reduce(line, pane, expr, before, statement.reductions, statement.signs);
     if (statement.result === null) {
       return;
     }
@@ -2663,6 +3218,8 @@ class Renderer {
         this.add(line, pane, expr, before, op);
       }
     }
+    // A return, or a call for its effects: nothing is stored or printed.
+    if (statement.target === null && statement.outputSuffix === null) return;
     let span = pane.locate(statement.result[0], statement.result[1]);
     let text = pane.read(statement.result[0], statement.result[1]);
     if (statement.printed !== null) {
@@ -2782,6 +3339,21 @@ function tracesWithPunning(source: string, options: TraceOptions, error: Unsuppo
  *
  * Both CLI and browser use the same compiler-backed evaluation and illustrative memory layout.
  */
+/** A record's fields as the trace draws them; each field name keeps one of the `shades`. */
+function traceFields(
+  record: RecordInfo,
+  records: Record<string, RecordInfo>,
+  shades: Record<string, number>
+): TraceField[] {
+  return record.fields.map(item => {
+    if (!Object.hasOwn(shades, item.name)) shades[item.name] = Object.keys(shades).length;
+    const shade = shades[item.name];
+    return item.kind === 'struct'
+      ? structField(item.name, item.type!, item.offset, item.size, traceFields(records[item.type!], records, shades), shade)
+      : traceField(item.name, item.offset, item.size, item.kind, shade, Boolean(item.floating));
+  });
+}
+
 export function traceWithFrontend(source: string, options: TraceOptions): ExecutionTrace {
   const { bits = false, punning = false, frontend } = options;
   if (bits && punning) {
@@ -2789,6 +3361,14 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
   }
   const types = bits || (options.types ?? false);
   let file = new SourceFile(source, frontend);
+  let parsed: Parsed | undefined;
+  try {
+    parsed = file.ast(frontend);
+  } catch (error) {
+    // An ill-formed program is analyzed below, for a statement that may be cut.
+    if (!(error instanceof IllFormed)) throw error;
+  }
+  if (parsed && parsed[2].length > 0) return traceCalls(file, frontend, options, parsed);
   let mismatch: Mismatch | null = null;
   let statements: Statement[];
   let records: Record<string, RecordInfo>;
@@ -2798,7 +3378,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
   let predicted: State[];
   try {
     try {
-      [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning);
+      [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning, parsed);
     } catch (error) {
       if (!(error instanceof IllFormed)) throw error;
       if (!types) {
@@ -2851,32 +3431,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
     const alignment = record ? record.alignment : size;
     const addr = punningMem ? punningMem.addresses[name] : (top = floorDiv(top - size, alignment) * alignment);
     if (record) {
-      const fieldsOf = (rec: RecordInfo, prefix: string): TraceField[] => {
-        const flds: TraceField[] = [];
-        for (const item of rec.fields) {
-          const path = `${prefix}.${item.name}`;
-          if (!Object.hasOwn(fieldColors, item.name)) {
-            fieldColors[item.name] = Object.keys(fieldColors).length;
-          }
-          const shade = fieldColors[item.name];
-          if (item.kind === 'struct') {
-            flds.push(
-              structField(
-                item.name,
-                item.type!,
-                item.offset,
-                item.size,
-                fieldsOf(records[item.type!], path),
-                shade
-              )
-            );
-          } else {
-            flds.push(traceField(item.name, item.offset, item.size, item.kind, shade, Boolean(item.floating)));
-          }
-        }
-        return flds;
-      };
-      variables.push(struct(name, record.name, addr, size, fieldsOf(record, name), color));
+      variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
     } else {
       variables.push(
         scalar(
@@ -2970,13 +3525,18 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
     const used = Object.entries(aliases).filter(([name]) => spelled.has(name));
     if (used.length > 0) result.integers = Object.fromEntries(used);
   }
+  validated(result);
+  return result;
+}
+
+/** Checks the tracer's own output against the trace format. */
+function validated(trace: ExecutionTrace): void {
   try {
-    validate(result);
+    validate(trace);
   } catch (exc) {
     if (exc instanceof FormatError) {
       throw new Unsupported(`the tracer produced an invalid trace: ${exc.message}`);
     }
     throw exc;
   }
-  return result;
 }
