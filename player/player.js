@@ -1955,6 +1955,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return best.scale >= plainScale * SQUEEZE_GAIN ? best.g : plain;
   }
   function wrapped(m, P, stacked, viewport, options) {
+    if (options.codeFloorPx !== void 0 && options.maxStageHeight && viewport > 0) {
+      return leastWrapped(m, P, stacked, viewport, options, options.codeFloorPx);
+    }
     let best = arrange(m, P, stacked, viewport, options);
     if (!options.maxStageHeight || viewport <= 0) return best;
     let bestScale = drawnScale(best, viewport, options);
@@ -1970,6 +1973,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     return best;
+  }
+  function leastWrapped(m, P, stacked, viewport, options, floorPx) {
+    const lengths = [...new Set(m.source.map((line) => line.length))].sort((a, b) => b - a);
+    const frameRows = m.frames.length > 0 && !stacked ? [false, true] : [false];
+    const candidates = [];
+    for (const rows of frameRows) {
+      candidates.push(arrange(m, P, stacked, viewport, { ...options, frameRows: rows }));
+      for (const length of lengths) {
+        candidates.push(arrange(m, P, stacked, viewport, { ...options, frameRows: rows, codeBudget: budgetForColumns(length) }));
+      }
+    }
+    const scored = candidates.map((g) => ({
+      g,
+      scale: drawnScale(g, viewport, options),
+      wraps: g.codeRows.flat().length - g.codeRows.length
+    }));
+    const readable = scored.filter((c) => c.scale * CODE_SIZE >= floorPx);
+    const pool = readable.length ? readable : scored;
+    pool.sort((a, b) => a.wraps - b.wraps || b.scale - a.scale);
+    return pool[0].g;
   }
   function arrange(m, P, stacked, viewport, options) {
     const baseCellH = options.cellHeight ?? CELL;
@@ -2111,7 +2134,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const baseH = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + pitch + 132;
     const limit = Math.max(single.code.height, baseH) * WRAP_HEIGHT_FACTOR;
     let chosen = single;
-    const horizontalFits = framed && single.byte >= widest * 0.8 && (!Number.isFinite(canvasBudget) || single.width + 2 * MARGIN <= canvasBudget + 1);
+    const horizontalFits = framed && !options.frameRows && single.byte >= widest * 0.8 && (!Number.isFinite(canvasBudget) || single.width + 2 * MARGIN <= canvasBudget + 1);
     for (let count = 2; canWrap && !horizontalFits && count <= Math.min(3, units.length); count++) {
       if (baseH + (count - 1) * pitch > limit) break;
       for (const rows2 of partitions(units.length, count)) {
@@ -2119,6 +2142,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (candidate.width <= single.width + 1 && candidate.cell > chosen.cell * 1.1) chosen = candidate;
       }
     }
+    if (framed && options.frameRows && units.length > 1) chosen = plan(units.map((_, u) => [u]));
     if (flush && stacked && !options.skipWrap && m.tops.length > 1) {
       const singleSpan = flushRowBounds(single.rows)[0];
       const totalBytes = singleSpan.end - singleSpan.start;
@@ -2278,8 +2302,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const paneGap = stacked ? lastExtraBottom > 0 ? 16 : flush ? 22 : 40 : 56;
     const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap + stackH;
     const paneH = 76 + labelRise + extraPaneHeight;
-    const outputTop = paneTop + paneH + (stacked && flush ? 46 : 60);
-    const columnH = outputLines.length ? outputTop + (outputLines.length - 1) * 36 + 14 : paneTop + paneH;
+    const paneFoot = options.paneFoot ?? 0;
+    const outputTop = paneTop + paneH + paneFoot + (stacked && flush ? 46 : 60);
+    const columnH = outputLines.length ? outputTop + (outputLines.length - 1) * 36 + 14 : paneTop + paneH + paneFoot;
     const codeH = shownCodeHeight(stacked, viewport, options, fullCodeH, rows.length, columnH, codeW, columnW);
     const codeX2 = MARGIN;
     let codeY;
@@ -2586,8 +2611,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       out += dim(c, cell.name, markup);
     }
     if (op && (op.kind === "read" || op.kind === "write" || op.kind === "addr")) {
-      out += chainHighlight(c, op, at);
+      out += chainHighlight(c, op.kind === "write" ? P.write : P.read, walkOf(op), at);
     }
+    if (op && op.kind === "pass") out += chainHighlight(c, P.write, [op.name], at);
     if (op && op.kind === "deref") {
       out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target), P.fg)}</g>`;
     }
@@ -2604,10 +2630,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return out + tags(c, at);
   }
-  function chainHighlight(c, op, at) {
-    const { g, P } = c;
-    const color = op.kind === "write" ? P.write : P.read;
-    const levels = walkOf(op);
+  function chainHighlight(c, color, levels, at) {
+    const { g } = c;
     const windows = memoryWalk(levels, at);
     return levels.map((level, k) => {
       const box = g.box(level);
@@ -3350,8 +3374,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }) + "</g>";
     return out;
   }
-  function valueBox(c, value, color, path, begin, travel, end) {
+  function valueToken(c, value, color) {
     const half = Math.max(28, String(value).length * c.g.paneChar / 2 + 12);
+    return rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) + text(0, 11, value, c.g.paneSize, c.P.fg, "middle");
+  }
+  function valueBox(c, value, color, path, begin, travel, end) {
     return flight({
       path,
       begin,
@@ -3359,7 +3386,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       end,
       fadeIn: 0.12,
       hideAt: end,
-      token: rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) + text(0, 11, value, c.g.paneSize, c.P.fg, "middle"),
+      token: valueToken(c, value, color),
       trail: {
         color,
         width: 3,
@@ -3407,7 +3434,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         at
       );
     }
-    if (op.kind === "write") {
+    if (op.kind === "write" || op.kind === "pass") {
       const sx = spanCentre(op.span);
       const [ex, ey] = valueCentre(g.box(op.name));
       return valueBox(
@@ -4017,7 +4044,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     stepSeconds: (m, index) => stepSeconds(m.steps, index)
   };
   const JUMP = { begin: 0.05, end: 0.05 + T.jump };
-  const RETURN = { begin: 0.1, landed: 0.6 };
+  function returnTiming(op) {
+    const valued = op.kind === "return" && "value" in op;
+    const begin = valued ? departure(op) + 0.5 : 0.1;
+    return { drop: departure(op), begin, landed: begin + 0.5, rise: begin + 0.55 };
+  }
   const frameOfKey = (name) => frameOfName({ name });
   const shownCache = /* @__PURE__ */ new WeakMap();
   function activations(m) {
@@ -4384,7 +4415,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         return;
       }
       const mask = sceneId(c, `jump-${k}`);
-      out += `<defs><mask id="${mask}" maskUnits="userSpaceOnUse"><path d="${d}" fill="none" stroke="#fff" stroke-width="6" data-grow="${JUMP.begin}" data-grow-dur="${T.jump}"/></mask></defs><g mask="url(#${mask})">${arc}</g><g opacity="0">${fade(0, 1, 0.15, JUMP.end - 0.1)}${head}</g>`;
+      out += `<defs><mask id="${mask}" maskUnits="userSpaceOnUse"><path d="${d}" fill="none" stroke="#fff" stroke-width="6" data-grow="${JUMP.begin}" data-dur="${T.jump}"/></mask></defs><g mask="url(#${mask})">${arc}</g><g opacity="0">${fade(0, 1, 0.15, JUMP.end - 0.1)}${head}</g>`;
     });
     return out;
   }
@@ -4415,17 +4446,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const y = at.y + at.h / 2 + size * 0.36;
     return `<g class="cv-suspended"><rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(frameContext(c, s.frame), x, y, s.pane, size) + `</g>`;
   }
-  function descendingPane(c, s, from) {
+  function descendingPane(c, s, from, op) {
     const { g, P } = c;
+    const { begin, landed } = returnTiming(op);
+    const dur = landed - begin;
     const k = SUSPENDED.scale;
     const size = round(g.paneSize * k);
     const x = from.x + 12;
     const y = from.y + from.h / 2 + size * 0.36;
-    const dur = RETURN.landed - RETURN.begin;
-    const frame = `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`;
+    const to = g.pane;
+    const morph = (name, a, b) => animateAttr(name, a, b, dur, begin);
+    const frame = animated(
+      `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`,
+      morph("x", from.x, to.x) + morph("y", from.y, to.y) + morph("width", from.w, to.w) + morph("height", from.h, to.h) + morph("rx", 5, 8) + morph("stroke-opacity", 1, 0)
+    );
     const caller = frameContext(c, s.frame);
     const content = exprBackground(caller, 0, 0, s.call) + colored(caller, 0, 0, s.pane, g.paneSize);
-    return `<g>${fade(1, 0, 0.25, RETURN.begin)}${frame}</g><g>${hide(RETURN.landed)}<g transform="translate(${round(x)} ${round(y)})">` + animateTransform({ type: "translate", from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin: RETURN.begin, dur }) + `<g transform="scale(${k})">${animateTransform({ type: "scale", from: k, to: 1, begin: RETURN.begin, dur })}` + content + "</g></g></g>";
+    return `<g>${hide(landed)}${frame}<g transform="translate(${round(x)} ${round(y)})">` + animateTransform({ type: "translate", from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin, dur }) + `<g transform="scale(${k})">${animateTransform({ type: "scale", from: k, to: 1, begin, dur })}` + content + "</g></g></g>";
   }
   const slot = (g, depth, k) => g.suspended[g.suspended.length - depth + k];
   function paneStack(c) {
@@ -4441,6 +4478,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         out += drawn;
       }
     });
+    return out;
+  }
+  function paneMotions(c) {
+    const { g, step, prev, op } = c;
+    const stack = step.stack ?? [];
+    let out = "";
     if (c.animate && (op == null ? void 0 : op.kind) === "call" && prev) {
       const to = slot(g, stack.length, stack.length - 1);
       const k = SUSPENDED.scale;
@@ -4451,7 +4494,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (c.animate && (op == null ? void 0 : op.kind) === "return" && prev) {
       const callers = prev.stack ?? [];
       const s = callers.at(-1);
-      if (s) out += descendingPane(c, s, slot(g, callers.length, callers.length - 1));
+      if (s) out += descendingPane(c, s, slot(g, callers.length, callers.length - 1), op);
     }
     return out;
   }
@@ -4468,38 +4511,37 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function callFlights(c) {
     var _a;
-    const { g, P, op, prev } = c;
+    const { g, op, prev } = c;
     if (!op || !prev) return "";
-    const p = (...values) => values.map(round).join(" ");
     const centre = (span) => g.tx + (span[0] + span[1]) / 2 * g.paneChar;
     const ty = g.ty - 11;
-    if (op.kind === "pass") {
-      const cell = g.box(op.name);
-      if (!cell) return "";
-      const sx = centre(op.span);
-      const ex = cell.x + cell.w / 2;
-      const ey = cell.y + cell.h / 2;
-      return valueBox(c, op.value, P.write, `M ${p(sx, ty)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ey)}`, departure(op), T.travel, arrival(op));
-    }
     if (op.kind === "return" && "value" in op) {
       const s = (_a = prev.stack) == null ? void 0 : _a.at(-1);
       if (!s) return "";
-      const ex = centre([s.call[0], s.call[0] + op.value.length]);
+      const end = { x: centre([s.call[0], s.call[0] + op.value.length]), y: ty };
       const retPrefix = /^return\s+/.exec(prev.pane);
-      if (retPrefix) {
-        const valStart = retPrefix[0].length;
-        const sx2 = centre([valStart, valStart + op.value.length]);
-        const midX = (sx2 + ex) / 2;
-        const peakY = ty - 64;
-        return valueBox(c, op.value, P.read, `M ${p(sx2, ty)} Q ${p(midX, peakY)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
-      }
       const frame = c.g.frames.find((f) => f.id === op.frame);
-      if (!frame) return "";
-      const sx = frame.x + frame.w / 2;
-      const sy = frame.y + frame.h - 20;
-      return valueBox(c, op.value, P.read, `M ${p(sx, sy)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
+      let start;
+      if (retPrefix) start = { x: centre([retPrefix[0].length, retPrefix[0].length + op.value.length]), y: ty };
+      else if (frame) start = { x: frame.x + frame.w / 2, y: frame.y + frame.h - 20 };
+      else return "";
+      return returnFlight(c, op, op.value, start, { x: retPrefix ? start.x : end.x, y: ty + RETURN_DROP }, end);
     }
     return "";
+  }
+  const RETURN_DROP = 66;
+  const CODE_FLOOR_PX = 12;
+  const RETURN_FOOT = 44;
+  function returnFlight(c, op, value, start, drop, end) {
+    const { P } = c;
+    const { drop: leave, begin, rise } = returnTiming(op);
+    const at = arrival(op);
+    const p = (...values) => values.map(round).join(" ");
+    const down = `M ${p(start.x, start.y)} L ${p(drop.x, drop.y)}`;
+    const up = `M ${p(drop.x, drop.y)} Q ${p(end.x, drop.y)}, ${p(end.x, end.y)}`;
+    const upRelative = `M 0 0 Q ${p(end.x - drop.x, 0)}, ${p(end.x - drop.x, end.y - drop.y)}`;
+    const trail = (d, from, dur) => `<g opacity="0.7">${fade(0.7, 0, 0.25, at - 0.1)}<path d="${d}" fill="none" stroke="${P.read}" stroke-width="4" stroke-linecap="round" data-grow="${round(from)}" data-dur="${round(dur)}"/></g>`;
+    return trail(down, leave, begin - 0.05 - leave) + trail(up, rise, at - rise) + `<g opacity="0">${fade(0, 1, 0.12, leave)}${hide(at)}<g>` + animateMotion({ path: down, begin: leave, dur: begin - 0.05 - leave }) + `<g>${animateMotion({ path: upRelative, begin: rise, dur: at - rise })}` + valueToken(c, value, P.read) + "</g></g></g>";
   }
   function callPane(c) {
     var _a, _b;
@@ -4509,9 +4551,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const waiting = (_b = (_a = c.prev) == null ? void 0 : _a.stack) == null ? void 0 : _b.at(-1);
     if ((op == null ? void 0 : op.kind) === "return" && c.animate && waiting) {
       const at = arrival(op);
+      const { landed } = returnTiming(op);
       const caller = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
       const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
-      return `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g><g>${fade(1, 0, 0.2, RETURN.begin)}${previousPane(c)}</g><g opacity="0">${show(RETURN.landed)}${hide(at)}${pane(calling, false)}</g><g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`;
+      return `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g><g>${hide(landed)}${previousPane(c)}</g><g opacity="0">${show(landed)}${hide(at)}${pane(calling, false)}</g><g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`;
     }
     const pill2 = copying ? implicitReturnGeom(c) : null;
     const flight2 = pill2 ? { x: pill2.x + 8, y: pill2.y + pill2.size + 1, scale: pill2.size / c.g.paneSize } : (op == null ? void 0 : op.kind) === "enter" ? { begin: JUMP.end - 0.1 } : {};
@@ -4533,7 +4576,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const { step, prev, animate } = c;
     const lineChanged = animate && prev !== null && prev.line !== step.line;
     const oldLine = lineChanged && prev ? prev.line : null;
-    return hatch(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + frames(c) + arrows(c) + cells(c) + callPane(c) + paneStack(c) + output(c) + transfers(c) + callFlights(c);
+    return hatch(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + paneMotions(c) + output(c) + transfers(c) + callFlights(c);
   }
   const fnOf = (c, frame) => {
     var _a;
@@ -4554,7 +4597,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const CALLS_VIEW = {
     sizing: { stackBelow: STACK_BELOW, maxScale: MAX_SCALE },
     byteOrder: false,
-    geometry: () => ({ codeScroll: true }),
+    // A returned value drops under the pane while its caller's pane comes down.
+    geometry: (m) => ({
+      codeScroll: true,
+      // Function headers run long: code shrinks a little, or frames stack, before lines wrap.
+      codeFloorPx: CODE_FLOOR_PX,
+      paneFoot: m.steps.some((s) => {
+        var _a;
+        return ((_a = s.op) == null ? void 0 : _a.kind) === "return" && "value" in s.op;
+      }) ? RETURN_FOOT : 0
+    }),
     resolveContext,
     scene,
     describe,
@@ -6163,7 +6215,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const length = path.getTotalLength();
         const grow = path.dataset.grow !== void 0;
         const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-        const dur = grow ? Number(path.dataset.growDur ?? 0.6) : T.follow;
+        const dur = Number(path.dataset.dur ?? (grow ? 0.6 : T.follow));
         path.setAttribute("stroke-dasharray", `${length} ${length}`);
         path.setAttribute("stroke-dashoffset", String(length));
         const add = (attributes) => {

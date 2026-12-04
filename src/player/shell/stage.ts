@@ -487,7 +487,7 @@ export class Stage {
       const length = path.getTotalLength();
       const grow = path.dataset.grow !== undefined;
       const begin = Number(grow ? path.dataset.grow : path.dataset.follow);
-      const dur = grow ? Number(path.dataset.growDur ?? 0.6) : T.follow;
+      const dur = Number(path.dataset.dur ?? (grow ? 0.6 : T.follow));
       path.setAttribute('stroke-dasharray', `${length} ${length}`);
       path.setAttribute('stroke-dashoffset', String(length));
       const add = (attributes: Record<string, string | number>): void => {
