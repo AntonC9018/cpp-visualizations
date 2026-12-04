@@ -2373,7 +2373,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const y = memY + (rowOffsets[at.row] ?? 0) - frameAbove;
       const h = frameAbove + named + frameBottom;
       const placedFrame = { id: frame.id, fn: frame.fn, depth: frame.depth, x: memX + at.x, y, w: at.w, h };
-      if (frame.depth > 0 && at.x > 0) {
+      if (frame.depth > 0) {
         const sx = memX + at.x - (STACK.between + STACK.sliver) / 2;
         placedFrame.sliver = { x: sx, y: y + STACK.header, w: STACK.sliver, h: h - STACK.header };
       }
