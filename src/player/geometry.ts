@@ -1149,7 +1149,7 @@ function arrange(
     })),
     nameSize: labelSize(
       [...groups.filter(s => !s.parent), ...leaves.filter(l => !l.group)],
-      c => c.name,
+      c => c.label,
       26
     ),
     fieldSize: labelSize(
