@@ -144,6 +144,11 @@ export interface PlayerStrings {
   print: string;
   bind: string;
   alias: string;
+  alloc: string;
+  pass: string;
+  call: string;
+  enter: string;
+  return: string;
   blank: Record<string, string>;
   convert: string;
   clash: string;
@@ -180,6 +185,11 @@ export const STRINGS: Record<string, PlayerStrings> = {
     print: 'Print {value}',
     bind: '{name} becomes another name for {target}',
     alias: '{name} is another name for {target}',
+    alloc: 'Allocate a frame for {frame}',
+    pass: 'Pass {value} into {name}',
+    call: 'Call {frame}; the caller waits',
+    enter: 'Enter {frame}',
+    return: 'Return from {frame}',
     blank: { '\n': 'Print a newline', '\t': 'Print a tab', ' ': 'Print a space' },
     convert: 'Convert {from} to {to}: {value}',
     clash: 'Does not compile: {value} is {from}, {slot} needs {to}',
@@ -214,6 +224,11 @@ export const STRINGS: Record<string, PlayerStrings> = {
     print: 'Вывод {value}',
     bind: '{name} становится ещё одним именем для {target}',
     alias: '{name} — другое имя для {target}',
+    alloc: 'Выделение кадра для {frame}',
+    pass: 'Передача {value} в {name}',
+    call: 'Вызов {frame}; вызывающий ждёт',
+    enter: 'Вход в {frame}',
+    return: 'Возврат из {frame}',
     blank: { '\n': 'Вывод перевода строки', '\t': 'Вывод табуляции', ' ': 'Вывод пробела' },
     convert: 'Преобразование {from} в {to}: {value}',
     clash: 'Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}',

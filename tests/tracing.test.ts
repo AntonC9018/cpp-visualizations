@@ -300,7 +300,9 @@ describe('StaticPointerTraceTests', () => {
       'std::cout << 12',
       'std::cout << 12',
     ]);
-    assert.deepEqual(ops(trace, 2)[1].span, [13, 18]);
+    const op = ops(trace, 2)[1];
+    assert.ok('span' in op);
+    assert.deepEqual(op.span, [13, 18]);
   });
 
   test('auto_deduces_pointers', () => {

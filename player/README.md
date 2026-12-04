@@ -206,10 +206,69 @@ a value may only change from `null` to `"?"` (a declaration).
 The double-pointer fixture shows a full reduction: `**pp = 7` → `**72 = 7` (read) → `*p = 7`
 (deref) → `*64 = 7` (read) → `a = 7` (deref) → write.
 
+### Function calls
+
+A trace with `frames` steps through a program with functions. Its `source` is the whole
+program, function headers and closing braces included, without struct definitions.
+
+```text
+trace     += {frames: [frame…]}
+frame     = {id, fn, line, end, base?}
+variable  += {frame?, param?: true, ref?: true}
+step      += {frame?, stack?: [suspended…]}
+suspended = {frame, line, pane, call: span}
+```
+
+- `frames` lists one entry per activation, in the order they are allocated. The first is
+  `{id: "main", fn: "main"}`; every other `id` is `fn#n`, so recursion gets one frame per call.
+  `line` is the function's header line and `end` its closing brace; activations of one function
+  share them. `base` (every frame but `main`) is the address of the frame's 16 bookkeeping
+  bytes, the saved frame pointer and the return address, drawn as a sliver.
+- A variable with `frame` belongs to that activation; without it, to `main`. Its key, used in
+  `values`, `targets` and operations, is `name@frame` (`a@add#1`, a field `p@add#1.x`); in
+  `main` it is `name`. The pane spells the name alone: `codeName` drops `@frame`. `param`
+  marks a parameter. `ref` marks a reference parameter, a `ptr` cell holding its target's
+  address, drawn dashed.
+- Cells of frames live at the same time do not overlap, bookkeeping bytes included; frames that
+  are never live together may reuse addresses. A frame is live from its `alloc` until its
+  `return`; `main` always.
+- `frame` is the active frame (absent: `main`), and `stack` the suspended callers, outermost
+  first (absent: none). Each `suspended` keeps the caller's `pane` and `line` and the `call`
+  span in that pane. `line` is always in the active frame's function, header to closing brace.
+- A statement at a frame's `end` line is the implicit return: `return` in a function, `return 0`
+  in `main`.
+- `references` are not allowed with `frames`, nor are `bits` and `punning`. The trace ends in
+  `main` with an empty stack.
+
+| `kind` | Fields | Meaning |
+| --- | --- | --- |
+| `alloc` | `frame` | The next frame in `frames` is allocated: its parameters go from `null` to `"?"`. |
+| `pass` | `name`, `value`, `span`, optional `target` | The argument `value` at `span` is stored in the parameter `name` of the allocated frame. |
+| `call` | `frame`, `span` | The pane, with the call at `span`, is suspended onto `stack`; `frame` becomes active with an empty pane. |
+| `enter` | `frame` | The callee starts its first statement; its locals go from `null` to `"?"`. |
+| `return` | `frame`, optional `value` | `frame` ends: its cells become `null`, the caller resumes with the call replaced by `value`. |
+
+- `alloc` names the next unallocated frame in `frames`; at most one frame is allocated and not
+  yet called. It, `pass` and `call` leave the pane unchanged, except that `call` empties it.
+- `pass` writes one parameter of that frame, like a `write` without `destination`: `span`
+  covers `value` in the pane. A pointer parameter with a target names it in `target`. A `ref`
+  parameter's `value` is its target's name as the pane spells it, and the cell stores the
+  target's address.
+- `call` follows the last `pass` (or `alloc`, without parameters). `span` covers `fn(…)` in the
+  pane. The step keeps `line`, makes `frame` active and pushes `{frame, line, pane, call}` of the
+  caller onto `stack`.
+- `enter` follows its `call`. Its step is the callee's first statement, or the implicit return.
+- `return` follows a statement whose pane is `return value` (or `return` without `value`). Its
+  step pops `stack`: the caller's `frame` and `line` come back, and its `pane` with `call`
+  replaced by `value`, or unchanged without one. The frame's cells become `null` and lose their
+  targets.
+- An `alias` may name a `ref` cell: its `target` is the cell's target.
+
 ## Fixtures and demo
 
-`fixtures.mjs` writes the manual pointer and struct traces from the approved prototypes to
-`fixtures/*.json`; the tests check they are current. `demo.mjs` writes `demo.html` (git-ignored)
+`fixtures.mjs` writes the manual pointer, struct and function-call traces from the approved
+prototypes to `fixtures/*.json`; the tests check they are current. `demo.mjs` writes `demo.html`
+(git-ignored)
 with real tracer outputs for lesson 2, pointer and conversion lesson examples and every
 fixture, each in a `<details>`, plus
 theme and language switches:

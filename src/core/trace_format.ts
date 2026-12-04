@@ -25,7 +25,12 @@ export type OperationKind =
   | 'bind'
   | 'alias'
   | 'convert'
-  | 'clash';
+  | 'clash'
+  | 'alloc'
+  | 'pass'
+  | 'call'
+  | 'enter'
+  | 'return';
 export const OPERATIONS: readonly OperationKind[] = [
   'read',
   'addr',
@@ -37,12 +42,39 @@ export const OPERATIONS: readonly OperationKind[] = [
   'alias',
   'convert',
   'clash',
+  'alloc',
+  'pass',
+  'call',
+  'enter',
+  'return',
 ];
 export const UNKNOWN = '?' as const;
 /** Poisoned hexadecimal integer value produced by reading indeterminate padding bytes (`0x??????2A`). */
 export const POISONED_HEX = /^0x(?=(?:[0-9A-F]{2}|\?\?)*\?\?)(?:[0-9A-F]{2}|\?\?)+$/;
 export type StoredCellValue = number | typeof UNKNOWN | string | null;
 export type Span = [number, number];
+
+/** One activation of a function in a frames trace, in allocation order. */
+export interface TraceFrame {
+  /** `main`, or `fn#n` for the n-th activation of `fn`. */
+  id: string;
+  fn: string;
+  /** The function's header line. */
+  line: number;
+  /** The function's closing brace line. */
+  end: number;
+  /** The address of the frame's 16 bookkeeping bytes; absent on `main`. */
+  base?: number;
+}
+
+/** A caller waiting for a call to return. */
+export interface Suspended {
+  frame: string;
+  line: number;
+  pane: string;
+  /** The call expression in `pane`. */
+  call: Span;
+}
 
 /** Metadata for a dereference, read, or write through a pointer whose pointee type differs from storage. */
 export interface PunningAccess {
@@ -87,6 +119,12 @@ export interface ScalarVariable {
   type?: string;
   /** A float (size 4) or double (size 8) cell: its value shows as `displayFloat` reads it. */
   floating?: true;
+  /** The activation this variable belongs to; absent in `main`. */
+  frame?: string;
+  /** A parameter of the frame, declared when it is allocated. */
+  param?: true;
+  /** A reference parameter: a pointer cell holding its target's address. */
+  ref?: true;
 }
 
 export interface StructVariable {
@@ -97,6 +135,10 @@ export interface StructVariable {
   kind: typeof STRUCT;
   color: number;
   fields: TraceField[];
+  /** The activation this variable belongs to; absent in `main`. */
+  frame?: string;
+  /** A parameter of the frame, declared when it is allocated. */
+  param?: true;
 }
 
 export type TraceVariable = ScalarVariable | StructVariable;
@@ -190,6 +232,42 @@ export type ClashOperation = {
   to: string;
 };
 
+export type AllocOperation = {
+  kind: 'alloc';
+  frame: string;
+};
+
+export type PassOperation = {
+  kind: 'pass';
+  name: string;
+  value: string;
+  span: Span;
+  /** The variable a pointer or reference parameter points to. */
+  target?: string;
+};
+
+export type CallOperation = {
+  kind: 'call';
+  frame: string;
+  span: Span;
+};
+
+export type EnterOperation = {
+  kind: 'enter';
+  frame: string;
+};
+
+export type ReturnOperation =
+  | {
+      kind: 'return';
+      frame: string;
+      value: string;
+    }
+  | {
+      kind: 'return';
+      frame: string;
+    };
+
 export type TraceOperation =
   | ReadOperation
   | AddrOperation
@@ -200,7 +278,12 @@ export type TraceOperation =
   | BindOperation
   | AliasOperation
   | ConvertOperation
-  | ClashOperation;
+  | ClashOperation
+  | AllocOperation
+  | PassOperation
+  | CallOperation
+  | EnterOperation
+  | ReturnOperation;
 
 /** A typed part of a pane; at most one per step is the statement's `slot`. */
 export interface TypedPart {
@@ -220,6 +303,10 @@ export interface TraceStep {
   hold: number;
   op: TraceOperation | null;
   types?: TypedPart[];
+  /** The active frame; absent in `main`. */
+  frame?: string;
+  /** The suspended callers, outermost first; absent when empty. */
+  stack?: Suspended[];
 }
 
 export interface ExecutionTrace {
@@ -235,6 +322,8 @@ export interface ExecutionTrace {
   punning?: true;
   /** In a bits or punning trace, integer aliases the builtin table lacks: `{streamsize: "long"}`. */
   integers?: Record<string, string>;
+  /** A trace of a program with functions: one entry per activation, in allocation order. */
+  frames?: TraceFrame[];
   variables: TraceVariable[];
   references?: TraceReference[];
   steps: TraceStep[];
@@ -344,9 +433,19 @@ export function structField(
 
 type WalkItem = TraceVariable | TraceField;
 
+/** A variable's key: `name` in `main`, `name@frame` in a call frame. */
+export function variableKey(variable: TraceVariable): string {
+  return variable.frame ? `${variable.name}@${variable.frame}` : variable.name;
+}
+
 function* walk(variables: TraceVariable[]): Generator<[string, number, WalkItem]> {
-  function* visit(prefix: string, base: number, item: WalkItem): Generator<[string, number, WalkItem]> {
-    const name = prefix + item.name;
+  function* visit(
+    prefix: string,
+    base: number,
+    item: WalkItem,
+    key: string | null = null
+  ): Generator<[string, number, WalkItem]> {
+    const name = key ?? prefix + item.name;
     const itemOffset = 'offset' in item ? item.offset : item.address;
     const address = base + (itemOffset ?? 0);
     yield [name, address, item];
@@ -357,7 +456,7 @@ function* walk(variables: TraceVariable[]): Generator<[string, number, WalkItem]
     }
   }
   for (const variable of variables) {
-    yield* visit('', 0, variable);
+    yield* visit('', 0, variable, variableKey(variable));
   }
 }
 
@@ -395,6 +494,29 @@ export function addresses(variables: TraceVariable[]): Record<string, number> {
 
 export function cellsOf(variables: TraceVariable[], name: string): string[] {
   return Object.keys(leaves(variables)).filter(leaf => leaf === name || leaf.startsWith(name + '.'));
+}
+
+function variablesOfFrame(variables: TraceVariable[], frame: string): TraceVariable[] {
+  return variables.filter(variable => (variable.frame ?? 'main') === frame);
+}
+
+/** Every cell of a frame, parameters and locals. */
+export function frameCells(variables: TraceVariable[], frame: string): string[] {
+  return variablesOfFrame(variables, frame).flatMap(variable => Object.keys(leaves([variable])));
+}
+
+/** The cells of a frame's parameters. */
+export function paramCells(variables: TraceVariable[], frame: string): string[] {
+  return variablesOfFrame(variables, frame)
+    .filter(variable => variable.param === true)
+    .flatMap(variable => Object.keys(leaves([variable])));
+}
+
+/** The cells of a frame's locals, which are not parameters. */
+export function localCells(variables: TraceVariable[], frame: string): string[] {
+  return variablesOfFrame(variables, frame)
+    .filter(variable => variable.param !== true)
+    .flatMap(variable => Object.keys(leaves([variable])));
 }
 
 // Validation -----------------------------------------------------------------------------------
@@ -515,26 +637,63 @@ function checkFloating(cell: Record<string, any>, where: string): void {
 
 function checkVariables(
   variables: unknown,
-  where: string
+  where: string,
+  frames: Map<string, TraceFrame> | null = null
 ): Record<string, ScalarVariable | ScalarField> {
   check(Array.isArray(variables) && variables.length > 0, where, 'expected a nonempty list');
   const names = new Set<string>();
-  const ranges: [number, number, string][] = [];
+  const rangesByFrame = new Map<string, [number, number, string][]>();
   for (let index = 0; index < variables.length; index++) {
     const variable = variables[index];
     const here = `${where}[${index}]`;
     const struct_ = isPlainObject(variable) && variable.kind === 'struct';
     const req = ['name', 'address', 'size', 'kind', 'color', ...(struct_ ? ['type', 'fields'] : [])];
-    checkKeys(variable, here, req, struct_ ? ['type'] : ['type', 'floating']);
+    const optional = frames
+      ? struct_
+        ? ['type', 'frame', 'param']
+        : ['type', 'floating', 'frame', 'param', 'ref']
+      : struct_
+        ? ['type']
+        : ['type', 'floating'];
+    checkKeys(variable, here, req, optional);
     checkFloating(variable, here);
     check(typeof (variable.type ?? '') === 'string', `${here}.type`, 'expected text');
     check(IDENTIFIER.test(String(variable.name)), here, 'name is not an identifier');
-    check(!names.has(variable.name), here, `duplicate variable ${pyRepr(variable.name)}`);
-    names.add(variable.name);
+    const key = frames
+      ? variableKey(variable as TraceVariable)
+      : String(variable.name);
+    check(!names.has(key), here, `duplicate variable ${pyRepr(key)}`);
+    names.add(key);
+    if (frames) {
+      if (Object.hasOwn(variable, 'frame')) {
+        check(
+          typeof variable.frame === 'string' &&
+            variable.frame !== 'main' &&
+            frames.has(variable.frame),
+          `${here}.frame`,
+          'must name a call frame'
+        );
+      }
+      if (Object.hasOwn(variable, 'param')) {
+        check(variable.param === true, `${here}.param`, 'expected true when present');
+        check(Object.hasOwn(variable, 'frame'), `${here}.param`, 'a parameter belongs to a call frame');
+      }
+      if (Object.hasOwn(variable, 'ref')) {
+        check(variable.ref === true, `${here}.ref`, 'expected true when present');
+        check(
+          variable.kind === 'ptr' && Object.hasOwn(variable, 'param'),
+          `${here}.ref`,
+          'a reference is a pointer parameter'
+        );
+      }
+    }
     natural(variable.address, `${here}.address`);
     natural(variable.size, `${here}.size`, true);
     natural(variable.color, `${here}.color`);
-    ranges.push([variable.address, variable.address + variable.size, variable.name]);
+    const frame = frames ? String(variable.frame ?? 'main') : '';
+    const ranges = rangesByFrame.get(frame) ?? [];
+    ranges.push([variable.address, variable.address + variable.size, key]);
+    rangesByFrame.set(frame, ranges);
     if (!struct_) {
       check(
         (SCALAR_KINDS as readonly string[]).includes(variable.kind),
@@ -545,11 +704,17 @@ function checkVariables(
     }
     checkFields(variable, here);
   }
-  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]));
-  for (let i = 0; i < ranges.length - 1; i++) {
-    const [, end, left] = ranges[i];
-    const [start, , right] = ranges[i + 1];
-    check(start >= end, where, `${pyRepr(left)} and ${pyRepr(right)} overlap`);
+  for (const [frame, ranges] of rangesByFrame) {
+    const bounds = frames?.get(frame);
+    if (bounds?.base !== undefined) {
+      ranges.push([bounds.base, bounds.base + 16, `bookkeeping of ${frame}`]);
+    }
+    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]));
+    for (let i = 0; i < ranges.length - 1; i++) {
+      const [, end, left] = ranges[i];
+      const [start, , right] = ranges[i + 1];
+      check(start >= end, where, `${pyRepr(left)} and ${pyRepr(right)} overlap`);
+    }
   }
   return leaves(variables as TraceVariable[]);
 }
@@ -572,6 +737,53 @@ function checkReferences(
     natural(item.color, `${here}.color`);
   }
   return names;
+}
+
+/** The activations of a frames trace, in allocation order. */
+function checkFrames(value: unknown, source: string[]): TraceFrame[] {
+  check(Array.isArray(value) && value.length > 0, 'trace.frames', 'expected a nonempty list');
+  const ids = new Set<string>();
+  const lines = new Map<string, { line: number; end: number }>();
+  const counts = new Map<string, number>();
+  const result: TraceFrame[] = [];
+  for (let index = 0; index < value.length; index++) {
+    const frame = value[index];
+    const here = `trace.frames[${index}]`;
+    checkKeys(frame, here, ['id', 'fn', 'line', 'end'], ['base']);
+    check(typeof frame.id === 'string' && frame.id.length > 0, `${here}.id`, 'expected text');
+    check(typeof frame.fn === 'string' && IDENTIFIER.test(frame.fn), `${here}.fn`, 'name is not an identifier');
+    if (index === 0) {
+      check(frame.id === 'main' && frame.fn === 'main', here, 'the first frame is main');
+      check(!Object.hasOwn(frame, 'base'), `${here}.base`, 'main has no bookkeeping bytes');
+    } else {
+      const match = /^([A-Za-z_]\w*)#([1-9]\d*)$/.exec(frame.id);
+      check(match !== null, `${here}.id`, 'expected an activation id fn#n');
+      check(match[1] === frame.fn, `${here}.id`, `does not name ${pyRepr(frame.fn)}`);
+      check(frame.fn !== 'main', `${here}.id`, 'only the first frame is main');
+      const expected = (counts.get(frame.fn) ?? 0) + 1;
+      check(Number(match[2]) === expected, `${here}.id`, `expected ${frame.fn}#${expected}`);
+      counts.set(frame.fn, expected);
+      check(!ids.has(frame.id), `${here}.id`, `duplicate frame ${pyRepr(frame.id)}`);
+      natural(frame.base, `${here}.base`);
+    }
+    ids.add(frame.id);
+    natural(frame.line, `${here}.line`);
+    natural(frame.end, `${here}.end`);
+    check(frame.line < frame.end, here, 'the header line must come before the closing brace');
+    check(frame.end < source.length, `${here}.end`, 'not a source line');
+    const previous = lines.get(frame.fn);
+    if (previous) {
+      check(
+        previous.line === frame.line && previous.end === frame.end,
+        here,
+        'activations of a function share its lines'
+      );
+    } else {
+      lines.set(frame.fn, { line: frame.line, end: frame.end });
+    }
+    result.push(frame as TraceFrame);
+  }
+  return result;
 }
 
 function checkValue(
@@ -777,10 +989,16 @@ interface StorageContext {
   cells: Record<string, ScalarVariable | ScalarField>;
   addresses: Record<string, number>;
   references: Set<string>;
+  /** The reference cells of a frames trace, keyed by `name@frame`. */
+  refCells: Set<string>;
+  frames: Map<string, TraceFrame> | null;
   punning: boolean;
   aliases: Record<string, string>;
   punMem: Map<number, ByteValue> | null;
   cellsOf(name: string): string[];
+  frameCells(frame: string): string[];
+  paramCells(frame: string): string[];
+  localCells(frame: string): string[];
 }
 
 function bytesFromCellValue(value: unknown, size: number): ByteValue[] | null {
@@ -989,6 +1207,15 @@ function checkReferenceOp(
   where: string
 ): void {
   const { kind, name, target } = op;
+  if (storage.refCells.has(name)) {
+    check(kind === 'alias', where, 'a reference cell is only aliased');
+    check(previous.targets[name] === target, where, `${name} does not point to ${target}`);
+    const span = checkSpan(op.span, previous.pane, `${where}.span`);
+    check(previous.pane.slice(span[0], span[1]) === codeName(name), `${where}.span`, 'does not cover the name');
+    const replaced = replacement(previous.pane, step.pane, span, where);
+    check(replaced === codeName(target), where, `the replacement ${pyRepr(replaced)} is not ${pyRepr(codeName(target))}`);
+    return;
+  }
   check(storage.references.has(name), `${where}.name`, `unknown reference ${pyRepr(name)}`);
   check(Object.hasOwn(storage.addresses, target), `${where}.target`, `unknown variable ${pyRepr(target)}`);
   if (kind === 'alias') {
@@ -1088,12 +1315,231 @@ function unchangedPane(
   }
 }
 
+/** The frames and the call state of a frames trace while its steps are validated. */
+interface FrameState {
+  frames: TraceFrame[];
+  byId: Map<string, TraceFrame>;
+  live: Set<string>;
+  /** The allocated frame whose arguments are being passed, if any. */
+  pending: string | null;
+  /** The called frame whose first step has not run yet, if any. */
+  pendingEnter: string | null;
+  /** The cells of the pending frame's parameters passed so far. */
+  passed: Set<string>;
+  next: number;
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, index) => deepEqual(item, b[index]))
+    );
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every(key => Object.hasOwn(b, key) && deepEqual(a[key], b[key]))
+    );
+  }
+  return false;
+}
+
+/** The address ranges of a frame's cells and its 16 bookkeeping bytes. */
+function frameRanges(variables: TraceVariable[], frame: TraceFrame): [number, number, string][] {
+  const ranges: [number, number, string][] = [];
+  for (const variable of variables) {
+    if ((variable.frame ?? 'main') !== frame.id) continue;
+    ranges.push([variable.address, variable.address + variable.size, variableKey(variable)]);
+  }
+  if (frame.base !== undefined) {
+    ranges.push([frame.base, frame.base + 16, `bookkeeping of ${frame.id}`]);
+  }
+  return ranges;
+}
+
+/** A newly allocated frame may not overlap a frame that is still live. */
+function checkFrameOverlap(
+  storage: StorageContext,
+  state: FrameState,
+  frame: TraceFrame,
+  where: string
+): void {
+  for (const liveId of state.live) {
+    const live = state.byId.get(liveId);
+    if (!live) continue;
+    for (const [start, end, name] of frameRanges(storage.variables, frame)) {
+      for (const [otherStart, otherEnd, otherName] of frameRanges(storage.variables, live)) {
+        check(start >= otherEnd || otherStart >= end, where, `${name} and ${otherName} overlap`);
+      }
+    }
+  }
+}
+
+function checkFrameOperation(
+  op: Record<string, any>,
+  step: Record<string, any>,
+  previous: Record<string, any>,
+  storage: StorageContext,
+  state: FrameState,
+  where: string
+): void {
+  const { kind } = op;
+  const frameId = op.frame;
+  if (kind !== 'pass') {
+    check(
+      typeof frameId === 'string' && state.byId.has(frameId),
+      `${where}.frame`,
+      `unknown frame ${pyRepr(frameId)}`
+    );
+  }
+  const frame = kind === 'pass' ? undefined : state.byId.get(frameId);
+  if (kind === 'alloc') {
+    check(state.next < state.frames.length, where, 'no frame left to allocate');
+    const next = state.frames[state.next];
+    check(frameId === next.id, `${where}.frame`, `expected ${pyRepr(next.id)}`);
+    check(state.pending === null, where, 'the previous frame is not called yet');
+    check(step.pane === previous.pane, where, 'an alloc does not change the pane');
+    checkFrameOverlap(storage, state, frame!, where);
+    state.live.add(frameId);
+    state.pending = frameId;
+    state.passed.clear();
+    state.next++;
+    return;
+  }
+  if (kind === 'pass') {
+    check(state.pending !== null, where, 'no frame is allocated');
+    const pending = state.byId.get(state.pending!)!;
+    const variable = storage.variables.find(item => variableKey(item) === op.name);
+    check(
+      variable !== undefined && variable.frame === pending.id && variable.param === true,
+      `${where}.name`,
+      'is not a parameter of the allocated frame'
+    );
+    const cells = storage.cellsOf(op.name);
+    check(
+      cells.every(cell => !state.passed.has(cell)),
+      `${where}.name`,
+      `the parameter ${pyRepr(op.name)} is passed once`
+    );
+    for (const cell of cells) state.passed.add(cell);
+    check(step.pane === previous.pane, where, 'a pass does not change the pane');
+    const span = checkSpan(op.span, step.pane, `${where}.span`);
+    check(step.pane.slice(span[0], span[1]) === op.value, `${where}.span`, 'does not cover the value');
+    if ((variable as ScalarVariable).ref === true) {
+      check(Object.hasOwn(op, 'target'), `${where}.target`, 'a reference parameter passes its target');
+      check(
+        typeof op.target === 'string' && Object.hasOwn(storage.addresses, op.target),
+        `${where}.target`,
+        `unknown variable ${pyRepr(op.target)}`
+      );
+      check(op.value === codeName(op.target), `${where}.value`, `is not ${pyRepr(codeName(op.target))}`);
+      check(
+        step.values[op.name] === storage.addresses[op.target],
+        `${where}.value`,
+        `does not hold the address of ${op.target}`
+      );
+      check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
+      return;
+    }
+    if (Object.hasOwn(op, 'target')) {
+      check(variable!.kind === 'ptr', `${where}.target`, 'only a pointer parameter has a target');
+      check(
+        typeof op.target === 'string' && Object.hasOwn(storage.addresses, op.target),
+        `${where}.target`,
+        `unknown variable ${pyRepr(op.target)}`
+      );
+      check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
+      check(
+        step.values[op.name] === storage.addresses[op.target],
+        `${where}.value`,
+        `is not the address of ${op.target}`
+      );
+    }
+    checkMemory({ ...op, kind: 'write' }, step, previous, storage, where);
+    return;
+  }
+  if (kind === 'call') {
+    check(state.pending === frameId, where, 'does not follow its alloc');
+    check(
+      storage.paramCells(frameId).every(cell => state.passed.has(cell)),
+      where,
+      'not every parameter is passed'
+    );
+    const span = checkSpan(op.span, previous.pane, `${where}.span`);
+    const covered = previous.pane.slice(span[0], span[1]);
+    check(
+      covered.startsWith(`${frame!.fn}(`) && covered.endsWith(')'),
+      `${where}.span`,
+      `does not cover ${frame!.fn}(…)`
+    );
+    check(step.pane === '', `${where}.pane`, 'a call empties the pane');
+    check(step.line === previous.line, `${where}.line`, 'a call keeps the line');
+    check(step.frame === frameId, `${where}.frame`, `expected ${frameId}`);
+    const expected = [
+      ...(previous.stack ?? []),
+      { frame: previous.frame ?? 'main', line: previous.line, pane: previous.pane, call: span },
+    ];
+    check(deepEqual(step.stack ?? [], expected), `${where}.stack`, 'must push the caller');
+    state.pending = null;
+    state.pendingEnter = frameId;
+    return;
+  }
+  if (kind === 'enter') {
+    check(state.pendingEnter === frameId, where, 'enter follows its call');
+    check(previous.op?.kind === 'call' && previous.op.frame === frameId, where, 'enter follows its call');
+    check(
+      (step.frame ?? 'main') === (previous.frame ?? 'main'),
+      `${where}.frame`,
+      'an enter keeps the frame'
+    );
+    check(deepEqual(step.stack ?? [], previous.stack ?? []), `${where}.stack`, 'an enter keeps the stack');
+    check(
+      frame!.line < step.line && step.line <= frame!.end,
+      `${where}.line`,
+      `not in ${frameId} after its header`
+    );
+    state.pendingEnter = null;
+    return;
+  }
+  // return
+  const previousActive = previous.frame ?? 'main';
+  check(previousActive === frameId, `${where}.frame`, 'return does not end the active frame');
+  check(frameId !== 'main', `${where}.frame`, 'main does not return');
+  const stack = previous.stack ?? [];
+  check(stack.length > 0, `${where}.stack`, 'no caller to return to');
+  const top = stack[stack.length - 1];
+  const hasValue = Object.hasOwn(op, 'value');
+  if (hasValue) {
+    check(typeof op.value === 'string' && op.value.length > 0, `${where}.value`, 'expected text');
+  }
+  check(
+    previous.pane === (hasValue ? `return ${op.value}` : 'return'),
+    `${where}.value`,
+    'the statement is not a return'
+  );
+  check((step.frame ?? 'main') === top.frame, `${where}.frame`, `expected ${top.frame}`);
+  check(step.line === top.line, `${where}.line`, `expected ${top.line}`);
+  const expectedPane = hasValue
+    ? top.pane.slice(0, top.call[0]) + op.value + top.pane.slice(top.call[1])
+    : top.pane;
+  check(step.pane === expectedPane, `${where}.pane`, 'must resume the caller with the call replaced');
+  check(deepEqual(step.stack ?? [], stack.slice(0, -1)), `${where}.stack`, 'must pop the caller');
+  check(state.live.has(frameId), where, 'the returning frame is not live');
+  state.live.delete(frameId);
+}
+
 function checkOperation(
   op: unknown,
   step: Record<string, any>,
   previous: Record<string, any>,
   storage: StorageContext,
-  where: string
+  where: string,
+  state: FrameState | null = null
 ): void {
   check(
     isPlainObject(op) && (OPERATIONS as readonly string[]).includes(op.kind),
@@ -1112,6 +1558,11 @@ function checkOperation(
     alias: ['name', 'target', 'span'],
     convert: ['value', 'span', 'from', 'to'],
     clash: ['span', 'destination', 'from', 'to'],
+    alloc: ['frame'],
+    pass: ['name', 'value', 'span'],
+    call: ['frame', 'span'],
+    enter: ['frame'],
+    return: ['frame'],
   };
   const fields = fieldMap[kind];
   const optional: Partial<Record<OperationKind, string[]>> = {
@@ -1119,8 +1570,15 @@ function checkOperation(
     deref: ['pun'],
     write: ['pun'],
     convert: ['operator'],
+    pass: ['target'],
+    return: ['value'],
   };
   checkKeys(op, where, [...fields, 'kind'], optional[kind] ?? []);
+  if (['alloc', 'pass', 'call', 'enter', 'return'].includes(kind)) {
+    check(state !== null, where, 'a frame operation belongs to a frames trace');
+    checkFrameOperation(op, step, previous, storage, state, where);
+    return;
+  }
   if (Object.hasOwn(op, 'pun')) {
     checkPunningAccess(op.pun, storage, `${where}.pun`);
   }
@@ -1212,7 +1670,7 @@ function checkChanges(
   where: string
 ): void {
   const op = step.op || {};
-  const written = new Set<string>(op.kind === 'write' ? storage.cellsOf(op.name) : []);
+  let written = new Set<string>(op.kind === 'write' ? storage.cellsOf(op.name) : []);
   if (op.kind === 'write' && Object.hasOwn(op, 'pun')) {
     const start = storage.addresses[op.name];
     const end = start + op.pun.size;
@@ -1220,6 +1678,42 @@ function checkChanges(
       if (v.kind === 'int' && previous.values[v.name] !== null && v.address < end && v.address + v.size > start) {
         for (const cell of storage.cellsOf(v.name)) written.add(cell);
       }
+    }
+  }
+  if (op.kind === 'alloc') {
+    for (const cell of storage.paramCells(op.frame)) {
+      check(
+        previous.values[cell] === null && step.values[cell] === UNKNOWN,
+        `${where}.values.${cell}`,
+        'an allocated frame’s parameters go from null to "?"'
+      );
+    }
+    written = new Set(storage.paramCells(op.frame));
+  } else if (op.kind === 'enter') {
+    for (const cell of storage.localCells(op.frame)) {
+      check(
+        previous.values[cell] === null && step.values[cell] === UNKNOWN,
+        `${where}.values.${cell}`,
+        'a called frame’s locals go from null to "?"'
+      );
+    }
+    written = new Set(storage.localCells(op.frame));
+  } else if (op.kind === 'pass') {
+    written = new Set(storage.cellsOf(op.name));
+  } else if (op.kind === 'return') {
+    const cells = storage.frameCells(op.frame);
+    written = new Set(cells);
+    for (const cell of cells) {
+      check(
+        step.values[cell] === null,
+        `${where}.values.${cell}`,
+        'a returning frame’s cells become null'
+      );
+      check(
+        !Object.hasOwn(step.targets, cell),
+        `${where}.targets.${cell}`,
+        'a returning frame’s targets are removed'
+      );
     }
   }
   for (const [name, value] of Object.entries(step.values)) {
@@ -1331,7 +1825,7 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
     trace,
     'trace',
     ['format', 'source', 'variables', 'steps'],
-    ['title', 'spans', 'types', 'bits', 'punning', 'integers', 'references']
+    ['title', 'spans', 'types', 'bits', 'punning', 'integers', 'references', 'frames']
   );
   check(trace.format === FORMAT, 'trace.format', `expected ${FORMAT}`);
   const { source } = trace;
@@ -1367,8 +1861,19 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
       'expected struct names mapped to their definitions'
     );
   }
+  const frames = Object.hasOwn(trace, 'frames') ? checkFrames(trace.frames, source) : null;
+  const framesById = frames ? new Map(frames.map(frame => [frame.id, frame])) : null;
+  if (frames) {
+    check(
+      !Object.hasOwn(trace, 'references'),
+      'trace.references',
+      'references are not allowed with frames'
+    );
+    check(trace.bits !== true, 'trace.bits', 'bits are not allowed with frames');
+    check(trace.punning !== true, 'trace.punning', 'punning is not allowed with frames');
+  }
   const variables = trace.variables as TraceVariable[];
-  const cells = checkVariables(variables, 'trace.variables');
+  const cells = checkVariables(variables, 'trace.variables', framesById);
   const aliases: Record<string, string> = trace.integers ?? {};
   const isPunning = trace.punning === true;
   if (Object.hasOwn(trace, 'integers')) {
@@ -1406,18 +1911,45 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
   const references = Object.hasOwn(trace, 'references')
     ? checkReferences(trace.references, variables, 'trace.references')
     : new Set<string>();
+  const refCells = new Set<string>(
+    frames
+      ? variables.filter(v => (v as ScalarVariable).ref === true).map(v => variableKey(v))
+      : []
+  );
   const storage: StorageContext = {
     variables,
     cells,
     addresses: addresses(variables),
     references,
+    refCells,
+    frames: framesById,
     punning: isPunning,
     aliases,
     punMem: isPunning ? new Map<number, ByteValue>() : null,
     cellsOf(name: string) {
       return cellsOf(variables, name);
     },
+    frameCells(frame: string) {
+      return frameCells(variables, frame);
+    },
+    paramCells(frame: string) {
+      return paramCells(variables, frame);
+    },
+    localCells(frame: string) {
+      return localCells(variables, frame);
+    },
   };
+  const state: FrameState | null = frames
+    ? {
+        frames,
+        byId: framesById!,
+        live: new Set(['main']),
+        pending: null,
+        pendingEnter: null,
+        passed: new Set(),
+        next: 1,
+      }
+    : null;
   const { steps } = trace;
   check(Array.isArray(steps) && steps.length > 0, 'trace.steps', 'expected a nonempty list');
   const sortedCellNames = Object.keys(cells).sort();
@@ -1425,11 +1957,13 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
   for (let index = 0; index < steps.length; index++) {
     const step = steps[index];
     const where = `trace.steps[${index}]`;
+    const optional = ['expr', 'refs', 'types'];
+    if (frames) optional.push('frame', 'stack');
     checkKeys(
       step,
       where,
       ['line', 'pane', 'values', 'targets', 'stdout', 'hold', 'op'],
-      ['expr', 'refs', 'types']
+      optional
     );
     check(
       Number.isInteger(step.line) && typeof step.line === 'number' && 0 <= step.line && step.line < source.length,
@@ -1437,6 +1971,66 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
       'not a source line'
     );
     check(typeof step.pane === 'string', `${where}.pane`, 'expected text');
+    let activeId = 'main';
+    if (frames) {
+      if (Object.hasOwn(step, 'frame')) {
+        check(
+          typeof step.frame === 'string' && step.frame !== 'main' && state!.byId.has(step.frame),
+          `${where}.frame`,
+          'must name a call frame'
+        );
+        activeId = step.frame;
+      }
+      if (Object.hasOwn(step, 'stack')) {
+        check(
+          Array.isArray(step.stack) && step.stack.length > 0,
+          `${where}.stack`,
+          'expected a nonempty list'
+        );
+        for (let depth = 0; depth < step.stack.length; depth++) {
+          const item = step.stack[depth];
+          const at = `${where}.stack[${depth}]`;
+          checkKeys(item, at, ['frame', 'line', 'pane', 'call']);
+          check(
+            typeof item.frame === 'string' && state!.byId.has(item.frame),
+            `${at}.frame`,
+            `unknown frame ${pyRepr(item.frame)}`
+          );
+          check(
+            Number.isInteger(item.line) &&
+              typeof item.line === 'number' &&
+              0 <= item.line &&
+              item.line < source.length,
+            `${at}.line`,
+            'not a source line'
+          );
+          check(typeof item.pane === 'string', `${at}.pane`, 'expected text');
+          checkSpan(item.call, item.pane, `${at}.call`);
+        }
+      }
+    }
+    const activeFrame = frames ? state!.byId.get(activeId)! : null;
+    const lineFrame = frames
+      ? step.op?.kind === 'call' && previous !== null
+        ? state!.byId.get(previous.frame ?? 'main')!
+        : activeFrame!
+      : null;
+    if (frames) {
+      check(
+        lineFrame!.line <= step.line && step.line <= lineFrame!.end,
+        `${where}.line`,
+        `not in ${lineFrame!.id} between its header and closing brace`
+      );
+      if (step.line === lineFrame!.end) {
+        const implicit = lineFrame!.id === 'main' ? 'return 0' : 'return';
+        check(step.pane === implicit, `${where}.pane`, `the implicit return is ${pyRepr(implicit)}`);
+        check(
+          step.op === null || step.op.kind === 'enter',
+          `${where}.op`,
+          'only an enter may step onto the implicit return'
+        );
+      }
+    }
     if (step.expr !== undefined && step.expr !== null) {
       checkSpan(step.expr, step.pane, `${where}.expr`, true);
     }
@@ -1470,14 +2064,44 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
       'expected references mapped to variables'
     );
     if (previous === null) {
+      if (frames) {
+        check(!Object.hasOwn(step, 'frame'), `${where}.frame`, 'the trace starts in main');
+        check(!Object.hasOwn(step, 'stack'), `${where}.stack`, 'the trace starts with an empty stack');
+      }
       check(
         step.op === null && Object.keys(stepRefs).length === 0,
         `${where}.op`,
         'the first step has no operation and no bound reference'
       );
     } else {
+      const wasPending = frames ? state!.pending !== null : false;
+      const wasEntering = frames ? state!.pendingEnter !== null : false;
       if (step.op !== null) {
-        checkOperation(step.op, step, previous, storage, `${where}.op`);
+        checkOperation(step.op, step, previous, storage, `${where}.op`, state);
+      }
+      if (frames) {
+        const kind = step.op?.kind;
+        if (wasEntering) {
+          check(kind === 'enter', `${where}.op`, 'enter follows its call');
+        } else if (wasPending) {
+          check(
+            kind === 'pass' || kind === 'call',
+            `${where}.op`,
+            'call follows the last pass'
+          );
+        }
+        if (kind !== 'call' && kind !== 'return') {
+          check(
+            (step.frame ?? 'main') === (previous.frame ?? 'main'),
+            `${where}.frame`,
+            `a ${kind ?? 'statement'} does not change the frame`
+          );
+          check(
+            deepEqual(step.stack ?? [], previous.stack ?? []),
+            `${where}.stack`,
+            `a ${kind ?? 'statement'} does not change the stack`
+          );
+        }
       }
       checkChanges(step, previous, storage, where);
     }
@@ -1491,6 +2115,21 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
       'nothing runs after a statement that does not compile'
     );
     previous = step;
+  }
+  if (frames) {
+    check(state!.next === frames.length, 'trace.frames', 'not every frame is allocated');
+    check(state!.pending === null, 'trace.frames', 'the last allocated frame is not called');
+    check(state!.pendingEnter === null, 'trace.steps', 'the last called frame is not entered');
+    check(
+      state!.live.size === 1 && state!.live.has('main'),
+      'trace.steps',
+      'the trace ends with a live call frame'
+    );
+    check(
+      (previous!.frame ?? 'main') === 'main' && (previous!.stack ?? []).length === 0,
+      'trace.steps',
+      'the trace ends in main with an empty stack'
+    );
   }
 }
 
@@ -1559,6 +2198,7 @@ export class Builder {
   source: string[];
   variables: TraceVariable[];
   title: string | null;
+  frames: TraceFrame[] | null;
   cells: Record<string, ScalarVariable | ScalarField>;
   values: Record<string, StoredCellValue>;
   targets: Record<string, string>;
@@ -1567,11 +2207,20 @@ export class Builder {
   line: number;
   stdout: string;
   carry: string | ['address', string] | null;
+  frame: string | null;
+  stack: Suspended[];
+  pending: string | null;
 
-  constructor(source: string[], variables: TraceVariable[], title: string | null = null) {
+  constructor(
+    source: string[],
+    variables: TraceVariable[],
+    title: string | null = null,
+    frames: TraceFrame[] | null = null
+  ) {
     this.source = source;
     this.variables = variables;
     this.title = title;
+    this.frames = frames;
     this.cells = leaves(variables);
     this.values = Object.fromEntries(Object.keys(this.cells).map(name => [name, null]));
     this.targets = {};
@@ -1580,6 +2229,9 @@ export class Builder {
     this.line = 0;
     this.stdout = '';
     this.carry = null;
+    this.frame = null;
+    this.stack = [];
+    this.pending = null;
   }
 
   _add(op: TraceOperation | null = null, hold = 1.0): void {
@@ -1591,6 +2243,10 @@ export class Builder {
       op,
       stdout: this.stdout,
       hold,
+      ...(this.frame ? { frame: this.frame } : {}),
+      ...(this.stack.length
+        ? { stack: this.stack.map(item => ({ ...item, call: [...item.call] as Span })) }
+        : {}),
     });
   }
 
@@ -1601,6 +2257,14 @@ export class Builder {
     return `{${cellsOf(this.variables, name).map(cell => String(this.values[cell])).join(', ')}}`;
   }
 
+  _frame(frameId: string): TraceFrame {
+    const frame = this.frames?.find(item => item.id === frameId);
+    if (!frame) {
+      throw new Error(`unknown frame ${pyRepr(frameId)}`);
+    }
+    return frame;
+  }
+
   _find(token: string): number {
     let pattern = escapeRegExp(token);
     if (isWordChar(token[0])) {
@@ -1609,11 +2273,22 @@ export class Builder {
     if (isWordChar(token[token.length - 1])) {
       pattern += '(?![\\w.])';
     }
-    const match = new RegExp(pattern).exec(this.pane);
-    if (!match) {
+    const regex = new RegExp(pattern, 'g');
+    const matches: number[] = [];
+    for (let match = regex.exec(this.pane); match !== null; match = regex.exec(this.pane)) {
+      matches.push(match.index);
+    }
+    if (matches.length === 0) {
       throw new Error(`${pyRepr(token)} is not in ${pyRepr(this.pane)}`);
     }
-    return match.index;
+    const equals = this.pane.lastIndexOf('= ');
+    const threshold = equals === -1 ? 0 : equals + 2;
+    return matches.find(index => index >= threshold) ?? matches[0];
+  }
+
+  _span(token: string): Span {
+    const start = this._find(token);
+    return [start, start + token.length];
   }
 
   _replace(token: string, newText: string): Span {
@@ -1623,10 +2298,14 @@ export class Builder {
     return [start, start + token.length];
   }
 
+  _pane(line: number, pane: string | null = null): string {
+    const stripped = this.source[line].trim().replace(/;+$/, '');
+    return pane ?? stripped.replace(/(\w)\s*\{\s*(.*?)\s*\}$/, '$1 = $2');
+  }
+
   statement(line: number, pane: string | null = null): this {
     this.line = line;
-    const stripped = this.source[line].replace(/;+$/, '');
-    this.pane = pane ?? stripped.replace(/(\w)\s*\{\s*(.*?)\s*\}$/, '$1 = $2');
+    this.pane = this._pane(line, pane);
     this._add();
     return this;
   }
@@ -1641,7 +2320,7 @@ export class Builder {
 
   read(name: string, token: string | null = null): this {
     const value = this._value(name);
-    const span = this._replace(token ?? name, value);
+    const span = this._replace(token ?? codeName(name), value);
     this._carry(span, name);
     this._add({ kind: 'read', name, value, span });
     return this;
@@ -1657,7 +2336,7 @@ export class Builder {
 
   address(name: string): this {
     const value = String(this._address(name));
-    const span = this._replace('&' + name, value);
+    const span = this._replace('&' + codeName(name), value);
     this._carry(span, ['address', name]);
     this._add({ kind: 'addr', name, value, span });
     return this;
@@ -1680,39 +2359,158 @@ export class Builder {
     return this;
   }
 
-  write(name: string, hold = 1.2): this {
-    const start = this.pane.lastIndexOf('= ') + 2;
-    const text = this.pane.slice(start);
+  alias(name: string, target: string, token: string | null = null): this {
+    const span = this._replace(token ?? codeName(name), codeName(target));
+    this.carry = null;
+    this._add({ kind: 'alias', name, target, span });
+    return this;
+  }
+
+  alloc(frameId: string): this {
+    this._frame(frameId);
+    if (this.pending !== null) {
+      throw new Error(`${pyRepr(this.pending)} is not called yet`);
+    }
+    this.pending = frameId;
+    for (const cell of paramCells(this.variables, frameId)) {
+      this.values[cell] = UNKNOWN;
+      delete this.targets[cell];
+    }
+    this.carry = null;
+    this._add({ kind: 'alloc', frame: frameId });
+    return this;
+  }
+
+  pass(name: string, value: string, token: string | null = null, target: string | null = null): this {
+    if (this.pending === null) {
+      throw new Error('no allocated frame to pass an argument to');
+    }
+    const cell = this.cells[name];
+    if (!cell) {
+      throw new Error(`unknown variable ${pyRepr(name)}`);
+    }
+    const span = this._replace(token ?? value, value);
+    if ('ref' in cell && cell.ref) {
+      if (target === null) {
+        throw new Error(`the reference ${name} needs its target`);
+      }
+      this.values[name] = this._address(target);
+      this.targets[name] = target;
+    } else if (target !== null) {
+      if (cell.kind !== 'ptr') {
+        throw new Error(`${name} is not a pointer`);
+      }
+      this.values[name] = this._address(target);
+      this.targets[name] = target;
+    } else {
+      this._assign(name, value);
+    }
+    this.carry = null;
+    this._add({ kind: 'pass', name, value, span, ...(target !== null ? { target } : {}) });
+    return this;
+  }
+
+  call(frameId: string, token: string): this {
+    const frame = this._frame(frameId);
+    const span = this._span(token);
+    this.stack.push({
+      frame: this.frame ?? 'main',
+      line: this.line,
+      pane: this.pane,
+      call: span,
+    });
+    this.frame = frameId === 'main' ? null : frame.id;
+    this.pane = '';
+    this.carry = null;
+    this._add({ kind: 'call', frame: frameId, span });
+    this.pending = null;
+    return this;
+  }
+
+  enter(frameId: string, line: number, pane: string | null = null): this {
+    const frame = this._frame(frameId);
+    this.line = line;
+    this.pane = pane ?? (line === frame.end ? 'return' : this._pane(line));
+    for (const cell of localCells(this.variables, frameId)) {
+      this.values[cell] = UNKNOWN;
+      delete this.targets[cell];
+    }
+    this.carry = null;
+    this._add({ kind: 'enter', frame: frameId });
+    return this;
+  }
+
+  ret(frameId: string, value: string | null = null): this {
+    if (this.stack.length === 0) {
+      throw new Error('no caller to return to');
+    }
+    const top = this.stack.pop()!;
+    for (const cell of frameCells(this.variables, frameId)) {
+      this.values[cell] = null;
+      delete this.targets[cell];
+    }
+    this.frame = top.frame === 'main' ? null : top.frame;
+    this.line = top.line;
+    this.pane =
+      value === null
+        ? top.pane
+        : top.pane.slice(0, top.call[0]) + value + top.pane.slice(top.call[1]);
+    this.carry = null;
+    this._add({ kind: 'return', frame: frameId, ...(value !== null ? { value } : {}) });
+    return this;
+  }
+
+  implicitReturn(frameId: string): this {
+    const frame = this._frame(frameId);
+    this.line = frame.end;
+    this.pane = frameId === 'main' ? 'return 0' : 'return';
+    this.carry = null;
+    this._add();
+    return this;
+  }
+
+  _assign(name: string, text: string): void {
     const values = text.startsWith('{')
       ? text.replace(/^[{}]+|[{}]+$/g, '').split(', ')
       : [text];
     const cells = cellsOf(this.variables, name);
-    const sources: (string | null)[] =
-      typeof this.carry === 'string'
-        ? cellsOf(this.variables, this.carry)
-        : Array(cells.length).fill(null);
-    const sourceTargets = sources.map(source =>
-      source && Object.hasOwn(this.targets, source) ? this.targets[source] : null
-    );
     for (let i = 0; i < cells.length; i++) {
-      const cell = cells[i];
       const value = values[i];
-      const sourceTarget = sourceTargets[i];
-      this.values[cell] =
+      this.values[cells[i]] =
         value === 'nullptr'
           ? 0
           : /^-?\d+$/.test(value)
             ? Number.parseInt(value, 10)
             : (value as typeof UNKNOWN);
-      delete this.targets[cell];
+      delete this.targets[cells[i]];
+    }
+  }
+
+  write(name: string, hold = 1.2): this {
+    const start = this.pane.lastIndexOf('= ') + 2;
+    const text = this.pane.slice(start);
+    const cells = cellsOf(this.variables, name);
+    const sources: (string | null)[] =
+      typeof this.carry === 'string'
+        ? cellsOf(this.variables, this.carry)
+        : Array(cells.length).fill(null);
+    const sourceTargets: (string | null)[] = sources.map(source =>
+      source !== null && Object.hasOwn(this.targets, source) ? this.targets[source] : null
+    );
+    this._assign(name, text);
+    for (let i = 0; i < cells.length; i++) {
+      const sourceTarget = sourceTargets[i];
       if (Array.isArray(this.carry)) {
-        this.targets[cell] = this.carry[1];
+        this.targets[cells[i]] = this.carry[1];
       } else if (sourceTarget !== null) {
-        this.targets[cell] = sourceTarget;
+        this.targets[cells[i]] = sourceTarget;
       }
     }
     this.carry = null;
-    const targetMatch = new RegExp(`(?<![\\w.])${escapeRegExp(name)}(?=\\s*=)`).exec(this.pane)!;
+    const destination = codeName(name);
+    const targetMatch = new RegExp(
+      `(?<![\\w.])${escapeRegExp(destination)}(?=\\s*=)`
+    ).exec(this.pane)!;
     const target = targetMatch.index;
     this._add(
       {
@@ -1720,7 +2518,7 @@ export class Builder {
         name,
         value: text,
         span: [start, this.pane.length],
-        destination: [target, target + name.length],
+        destination: [target, target + destination.length],
       },
       hold
     );
@@ -1749,6 +2547,9 @@ export class Builder {
     };
     if (this.title) {
       trace.title = this.title;
+    }
+    if (this.frames) {
+      trace.frames = this.frames;
     }
     validate(trace);
     return trace;

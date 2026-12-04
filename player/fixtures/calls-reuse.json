@@ -1,0 +1,628 @@
+{
+ "format": 1,
+ "frames": [
+  {
+   "end": 13,
+   "fn": "main",
+   "id": "main",
+   "line": 9
+  },
+  {
+   "base": 68,
+   "end": 2,
+   "fn": "seed",
+   "id": "seed#1",
+   "line": 0
+  },
+  {
+   "base": 68,
+   "end": 8,
+   "fn": "peek",
+   "id": "peek#1",
+   "line": 3
+  }
+ ],
+ "source": [
+  "void seed() {",
+  "    int secret = 42;",
+  "}",
+  "void peek() {",
+  "    int reused;",
+  "    int fresh;",
+  "    int a = reused + 1;",
+  "    int b = fresh + 1;",
+  "}",
+  "int main() {",
+  "    int base = 1;",
+  "    seed();",
+  "    peek();",
+  "}"
+ ],
+ "steps": [
+  {
+   "hold": 1,
+   "line": 10,
+   "op": null,
+   "pane": "int base = 1",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": null,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 1.2,
+   "line": 10,
+   "op": {
+    "destination": [
+     4,
+     8
+    ],
+    "kind": "write",
+    "name": "base",
+    "span": [
+     11,
+     12
+    ],
+    "value": "1"
+   },
+   "pane": "int base = 1",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 11,
+   "op": null,
+   "pane": "seed()",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 11,
+   "op": {
+    "frame": "seed#1",
+    "kind": "alloc"
+   },
+   "pane": "seed()",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "seed#1",
+   "hold": 1,
+   "line": 11,
+   "op": {
+    "frame": "seed#1",
+    "kind": "call",
+    "span": [
+     0,
+     6
+    ]
+   },
+   "pane": "",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 11,
+     "pane": "seed()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "seed#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "frame": "seed#1",
+    "kind": "enter"
+   },
+   "pane": "int secret = 42",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 11,
+     "pane": "seed()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": "?"
+   }
+  },
+  {
+   "frame": "seed#1",
+   "hold": 1.2,
+   "line": 1,
+   "op": {
+    "destination": [
+     4,
+     10
+    ],
+    "kind": "write",
+    "name": "secret@seed#1",
+    "span": [
+     13,
+     15
+    ],
+    "value": "42"
+   },
+   "pane": "int secret = 42",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 11,
+     "pane": "seed()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": 42
+   }
+  },
+  {
+   "frame": "seed#1",
+   "hold": 1,
+   "line": 2,
+   "op": null,
+   "pane": "return",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 11,
+     "pane": "seed()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": 42
+   }
+  },
+  {
+   "hold": 1,
+   "line": 11,
+   "op": {
+    "frame": "seed#1",
+    "kind": "return"
+   },
+   "pane": "seed()",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 12,
+   "op": null,
+   "pane": "peek()",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 12,
+   "op": {
+    "frame": "peek#1",
+    "kind": "alloc"
+   },
+   "pane": "peek()",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1,
+   "line": 12,
+   "op": {
+    "frame": "peek#1",
+    "kind": "call",
+    "span": [
+     0,
+     6
+    ]
+   },
+   "pane": "",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1,
+   "line": 6,
+   "op": {
+    "frame": "peek#1",
+    "kind": "enter"
+   },
+   "pane": "int a = reused + 1",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": "?",
+    "b@peek#1": "?",
+    "base": 1,
+    "fresh@peek#1": "?",
+    "reused@peek#1": "?",
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1,
+   "line": 7,
+   "op": null,
+   "pane": "int b = fresh + 1",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": "?",
+    "b@peek#1": "?",
+    "base": 1,
+    "fresh@peek#1": "?",
+    "reused@peek#1": "?",
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "kind": "read",
+    "name": "fresh@peek#1",
+    "span": [
+     8,
+     13
+    ],
+    "value": "?"
+   },
+   "pane": "int b = ? + 1",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": "?",
+    "b@peek#1": "?",
+    "base": 1,
+    "fresh@peek#1": "?",
+    "reused@peek#1": "?",
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "kind": "eval",
+    "span": [
+     8,
+     13
+    ],
+    "value": "?"
+   },
+   "pane": "int b = ?",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": "?",
+    "b@peek#1": "?",
+    "base": 1,
+    "fresh@peek#1": "?",
+    "reused@peek#1": "?",
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1.2,
+   "line": 7,
+   "op": {
+    "destination": [
+     4,
+     5
+    ],
+    "kind": "write",
+    "name": "b@peek#1",
+    "span": [
+     8,
+     9
+    ],
+    "value": "?"
+   },
+   "pane": "int b = ?",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": "?",
+    "b@peek#1": "?",
+    "base": 1,
+    "fresh@peek#1": "?",
+    "reused@peek#1": "?",
+    "secret@seed#1": null
+   }
+  },
+  {
+   "frame": "peek#1",
+   "hold": 1,
+   "line": 8,
+   "op": null,
+   "pane": "return",
+   "stack": [
+    {
+     "call": [
+      0,
+      6
+     ],
+     "frame": "main",
+     "line": 12,
+     "pane": "peek()"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": "?",
+    "b@peek#1": "?",
+    "base": 1,
+    "fresh@peek#1": "?",
+    "reused@peek#1": "?",
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 12,
+   "op": {
+    "frame": "peek#1",
+    "kind": "return"
+   },
+   "pane": "peek()",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  },
+  {
+   "hold": 3,
+   "line": 13,
+   "op": null,
+   "pane": "return 0",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@peek#1": null,
+    "b@peek#1": null,
+    "base": 1,
+    "fresh@peek#1": null,
+    "reused@peek#1": null,
+    "secret@seed#1": null
+   }
+  }
+ ],
+ "title": "Stack reuse and an uninitialized read",
+ "variables": [
+  {
+   "address": 64,
+   "color": 0,
+   "kind": "int",
+   "name": "base",
+   "size": 4
+  },
+  {
+   "address": 84,
+   "color": 1,
+   "frame": "seed#1",
+   "kind": "int",
+   "name": "secret",
+   "size": 4
+  },
+  {
+   "address": 84,
+   "color": 2,
+   "frame": "peek#1",
+   "kind": "int",
+   "name": "reused",
+   "size": 4
+  },
+  {
+   "address": 88,
+   "color": 3,
+   "frame": "peek#1",
+   "kind": "int",
+   "name": "fresh",
+   "size": 4
+  },
+  {
+   "address": 92,
+   "color": 4,
+   "frame": "peek#1",
+   "kind": "int",
+   "name": "a",
+   "size": 4
+  },
+  {
+   "address": 96,
+   "color": 0,
+   "frame": "peek#1",
+   "kind": "int",
+   "name": "b",
+   "size": 4
+  }
+ ]
+}

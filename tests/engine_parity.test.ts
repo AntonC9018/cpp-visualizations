@@ -35,6 +35,8 @@ const collectTraces = (): NamedTrace[] => {
     .filter(f => f.endsWith('.json'))
     .sort();
   for (const file of playerFixtures) {
+    // The calls view lands with #131 step 8.
+    if (file.startsWith('calls-')) continue;
     traces.push({
       name: `player/fixtures/${file}`,
       json: readPlayer(`fixtures/${file}`),

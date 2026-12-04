@@ -1,0 +1,323 @@
+{
+ "format": 1,
+ "frames": [
+  {
+   "end": 6,
+   "fn": "main",
+   "id": "main",
+   "line": 3
+  },
+  {
+   "base": 68,
+   "end": 2,
+   "fn": "reset",
+   "id": "reset#1",
+   "line": 0
+  }
+ ],
+ "source": [
+  "void reset(int& amount) {",
+  "    amount = 0;",
+  "}",
+  "int main() {",
+  "    int apples = 5;",
+  "    reset(apples);",
+  "}"
+ ],
+ "steps": [
+  {
+   "hold": 1,
+   "line": 4,
+   "op": null,
+   "pane": "int apples = 5",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "amount@reset#1": null,
+    "apples": null
+   }
+  },
+  {
+   "hold": 1.2,
+   "line": 4,
+   "op": {
+    "destination": [
+     4,
+     10
+    ],
+    "kind": "write",
+    "name": "apples",
+    "span": [
+     13,
+     14
+    ],
+    "value": "5"
+   },
+   "pane": "int apples = 5",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "amount@reset#1": null,
+    "apples": 5
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": null,
+   "pane": "reset(apples)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "amount@reset#1": null,
+    "apples": 5
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "frame": "reset#1",
+    "kind": "alloc"
+   },
+   "pane": "reset(apples)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "amount@reset#1": "?",
+    "apples": 5
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "kind": "pass",
+    "name": "amount@reset#1",
+    "span": [
+     6,
+     12
+    ],
+    "target": "apples",
+    "value": "apples"
+   },
+   "pane": "reset(apples)",
+   "stdout": "",
+   "targets": {
+    "amount@reset#1": "apples"
+   },
+   "values": {
+    "amount@reset#1": 64,
+    "apples": 5
+   }
+  },
+  {
+   "frame": "reset#1",
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "frame": "reset#1",
+    "kind": "call",
+    "span": [
+     0,
+     13
+    ]
+   },
+   "pane": "",
+   "stack": [
+    {
+     "call": [
+      0,
+      13
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "reset(apples)"
+    }
+   ],
+   "stdout": "",
+   "targets": {
+    "amount@reset#1": "apples"
+   },
+   "values": {
+    "amount@reset#1": 64,
+    "apples": 5
+   }
+  },
+  {
+   "frame": "reset#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "frame": "reset#1",
+    "kind": "enter"
+   },
+   "pane": "amount = 0",
+   "stack": [
+    {
+     "call": [
+      0,
+      13
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "reset(apples)"
+    }
+   ],
+   "stdout": "",
+   "targets": {
+    "amount@reset#1": "apples"
+   },
+   "values": {
+    "amount@reset#1": 64,
+    "apples": 5
+   }
+  },
+  {
+   "frame": "reset#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "kind": "alias",
+    "name": "amount@reset#1",
+    "span": [
+     0,
+     6
+    ],
+    "target": "apples"
+   },
+   "pane": "apples = 0",
+   "stack": [
+    {
+     "call": [
+      0,
+      13
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "reset(apples)"
+    }
+   ],
+   "stdout": "",
+   "targets": {
+    "amount@reset#1": "apples"
+   },
+   "values": {
+    "amount@reset#1": 64,
+    "apples": 5
+   }
+  },
+  {
+   "frame": "reset#1",
+   "hold": 1.2,
+   "line": 1,
+   "op": {
+    "destination": [
+     0,
+     6
+    ],
+    "kind": "write",
+    "name": "apples",
+    "span": [
+     9,
+     10
+    ],
+    "value": "0"
+   },
+   "pane": "apples = 0",
+   "stack": [
+    {
+     "call": [
+      0,
+      13
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "reset(apples)"
+    }
+   ],
+   "stdout": "",
+   "targets": {
+    "amount@reset#1": "apples"
+   },
+   "values": {
+    "amount@reset#1": 64,
+    "apples": 0
+   }
+  },
+  {
+   "frame": "reset#1",
+   "hold": 1,
+   "line": 2,
+   "op": null,
+   "pane": "return",
+   "stack": [
+    {
+     "call": [
+      0,
+      13
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "reset(apples)"
+    }
+   ],
+   "stdout": "",
+   "targets": {
+    "amount@reset#1": "apples"
+   },
+   "values": {
+    "amount@reset#1": 64,
+    "apples": 0
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "frame": "reset#1",
+    "kind": "return"
+   },
+   "pane": "reset(apples)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "amount@reset#1": null,
+    "apples": 0
+   }
+  },
+  {
+   "hold": 3,
+   "line": 6,
+   "op": null,
+   "pane": "return 0",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "amount@reset#1": null,
+    "apples": 0
+   }
+  }
+ ],
+ "title": "A reference parameter",
+ "variables": [
+  {
+   "address": 64,
+   "color": 0,
+   "kind": "int",
+   "name": "apples",
+   "size": 4
+  },
+  {
+   "address": 84,
+   "color": 2,
+   "frame": "reset#1",
+   "kind": "ptr",
+   "name": "amount",
+   "param": true,
+   "ref": true,
+   "size": 8,
+   "type": "int&"
+  }
+ ]
+}

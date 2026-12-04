@@ -1,0 +1,641 @@
+{
+ "format": 1,
+ "frames": [
+  {
+   "end": 8,
+   "fn": "main",
+   "id": "main",
+   "line": 4
+  },
+  {
+   "base": 76,
+   "end": 3,
+   "fn": "add",
+   "id": "add#1",
+   "line": 0
+  }
+ ],
+ "source": [
+  "int add(int a, int b) {",
+  "    int sum = a + b;",
+  "    return sum;",
+  "}",
+  "int main() {",
+  "    int x = 1;",
+  "    int y = 6;",
+  "    int s = add(x, y);",
+  "}"
+ ],
+ "steps": [
+  {
+   "hold": 1,
+   "line": 5,
+   "op": null,
+   "pane": "int x = 1",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": null,
+    "y": null
+   }
+  },
+  {
+   "hold": 1.2,
+   "line": 5,
+   "op": {
+    "destination": [
+     4,
+     5
+    ],
+    "kind": "write",
+    "name": "x",
+    "span": [
+     8,
+     9
+    ],
+    "value": "1"
+   },
+   "pane": "int x = 1",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 6,
+   "op": null,
+   "pane": "int y = 6",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": null
+   }
+  },
+  {
+   "hold": 1.2,
+   "line": 6,
+   "op": {
+    "destination": [
+     4,
+     5
+    ],
+    "kind": "write",
+    "name": "y",
+    "span": [
+     8,
+     9
+    ],
+    "value": "6"
+   },
+   "pane": "int y = 6",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": null,
+   "pane": "int s = add(x, y)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "kind": "read",
+    "name": "x",
+    "span": [
+     12,
+     13
+    ],
+    "value": "1"
+   },
+   "pane": "int s = add(1, y)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "kind": "read",
+    "name": "y",
+    "span": [
+     15,
+     16
+    ],
+    "value": "6"
+   },
+   "pane": "int s = add(1, 6)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "frame": "add#1",
+    "kind": "alloc"
+   },
+   "pane": "int s = add(1, 6)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": "?",
+    "b@add#1": "?",
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "kind": "pass",
+    "name": "a@add#1",
+    "span": [
+     12,
+     13
+    ],
+    "value": "1"
+   },
+   "pane": "int s = add(1, 6)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": "?",
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "kind": "pass",
+    "name": "b@add#1",
+    "span": [
+     15,
+     16
+    ],
+    "value": "6"
+   },
+   "pane": "int s = add(1, 6)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "frame": "add#1",
+    "kind": "call",
+    "span": [
+     8,
+     17
+    ]
+   },
+   "pane": "",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "frame": "add#1",
+    "kind": "enter"
+   },
+   "pane": "int sum = a + b",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": "?",
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "kind": "read",
+    "name": "a@add#1",
+    "span": [
+     10,
+     11
+    ],
+    "value": "1"
+   },
+   "pane": "int sum = 1 + b",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": "?",
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "kind": "read",
+    "name": "b@add#1",
+    "span": [
+     14,
+     15
+    ],
+    "value": "6"
+   },
+   "pane": "int sum = 1 + 6",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": "?",
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "kind": "eval",
+    "span": [
+     10,
+     15
+    ],
+    "value": "7"
+   },
+   "pane": "int sum = 7",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": "?",
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1.2,
+   "line": 1,
+   "op": {
+    "destination": [
+     4,
+     7
+    ],
+    "kind": "write",
+    "name": "sum@add#1",
+    "span": [
+     10,
+     11
+    ],
+    "value": "7"
+   },
+   "pane": "int sum = 7",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": 7,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 2,
+   "op": null,
+   "pane": "return sum",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": 7,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "frame": "add#1",
+   "hold": 1,
+   "line": 2,
+   "op": {
+    "kind": "read",
+    "name": "sum@add#1",
+    "span": [
+     7,
+     10
+    ],
+    "value": "7"
+   },
+   "pane": "return 7",
+   "stack": [
+    {
+     "call": [
+      8,
+      17
+     ],
+     "frame": "main",
+     "line": 7,
+     "pane": "int s = add(1, 6)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": 1,
+    "b@add#1": 6,
+    "s": null,
+    "sum@add#1": 7,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 7,
+   "op": {
+    "frame": "add#1",
+    "kind": "return",
+    "value": "7"
+   },
+   "pane": "int s = 7",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": null,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 1.2,
+   "line": 7,
+   "op": {
+    "destination": [
+     4,
+     5
+    ],
+    "kind": "write",
+    "name": "s",
+    "span": [
+     8,
+     9
+    ],
+    "value": "7"
+   },
+   "pane": "int s = 7",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": 7,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "hold": 3,
+   "line": 8,
+   "op": null,
+   "pane": "return 0",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a@add#1": null,
+    "b@add#1": null,
+    "s": 7,
+    "sum@add#1": null,
+    "x": 1,
+    "y": 6
+   }
+  }
+ ],
+ "title": "Value parameters and a return value",
+ "variables": [
+  {
+   "address": 64,
+   "color": 0,
+   "kind": "int",
+   "name": "x",
+   "size": 4
+  },
+  {
+   "address": 68,
+   "color": 1,
+   "kind": "int",
+   "name": "y",
+   "size": 4
+  },
+  {
+   "address": 72,
+   "color": 2,
+   "kind": "int",
+   "name": "s",
+   "size": 4
+  },
+  {
+   "address": 92,
+   "color": 3,
+   "frame": "add#1",
+   "kind": "int",
+   "name": "a",
+   "param": true,
+   "size": 4
+  },
+  {
+   "address": 96,
+   "color": 4,
+   "frame": "add#1",
+   "kind": "int",
+   "name": "b",
+   "param": true,
+   "size": 4
+  },
+  {
+   "address": 100,
+   "color": 0,
+   "frame": "add#1",
+   "kind": "int",
+   "name": "sum",
+   "size": 4
+  }
+ ]
+}
