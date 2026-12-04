@@ -4,6 +4,12 @@ import {
 } from './errors.ts';
 import type { Span } from './trace_format.ts';
 
+/** An output statement of a function, which replay leaves out but for its calls' `effects`. */
+export interface Silenced {
+  span: Span;
+  effects: string;
+}
+
 export interface SourceToken {
   kind: string;
   start: number;
@@ -318,15 +324,17 @@ export class SourceFile {
 
   /**
    * The replay preamble with the program's functions callable in a constant expression:
-   * each is `constexpr`, and the statements at `silenced` (output) are left out.
+   * each is `constexpr`, and the statements at `silenced` (output) are left out but for their calls.
    */
-  replayPreambleWith(functions: AstNode[], silenced: Span[]): string {
-    const starts = new Set(functions.map(node => bounds(node)[0]));
-    const kept = this.tokens.slice(0, this.globalTokens)
-      .filter(token => !silenced.some(([start, end]) => start <= token.start && token.end <= end));
-    return this.lexed.includes + kept
-      .map(token => (starts.has(token.start) ? 'constexpr ' : '') + this.program.slice(token.start, token.end))
-      .join(' ') + '\n';
+  replayPreambleWith(functions: AstNode[], silenced: readonly Silenced[]): string {
+    const starts = new Set(functions.filter(node => !node.constexpr).map(node => bounds(node)[0]));
+    const spelled = this.tokens.slice(0, this.globalTokens).map(token => {
+      const muted = silenced.find(({ span: [start, end] }) => start <= token.start && token.end <= end);
+      // An output statement keeps only its calls, in place of its first token.
+      if (muted) return token.start === muted.span[0] ? muted.effects : '';
+      return (starts.has(token.start) ? 'constexpr ' : '') + this.program.slice(token.start, token.end);
+    });
+    return this.lexed.includes + spelled.filter(Boolean).join(' ') + '\n';
   }
 
   /** Blank a statement while keeping source coordinates and line endings intact. */
