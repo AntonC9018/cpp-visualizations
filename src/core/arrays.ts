@@ -16,7 +16,7 @@ export function elementLabel(index: number): string {
 
 /** Storage paths have a dot between every component, even before an array index. */
 export function codeName(path: string): string {
-  return path.replaceAll('.[', '[');
+  return path.replace(/@[A-Za-z_]\w*#\d+/g, '').replaceAll('.[', '[');
 }
 
 export function operatorName(node: AstNode): string | undefined {

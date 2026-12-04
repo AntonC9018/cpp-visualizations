@@ -1,0 +1,359 @@
+{
+ "format": 1,
+ "frames": [
+  {
+   "end": 6,
+   "fn": "main",
+   "id": "main",
+   "line": 3
+  },
+  {
+   "base": 68,
+   "end": 2,
+   "fn": "bump",
+   "id": "bump#1",
+   "line": 0
+  }
+ ],
+ "source": [
+  "void bump(int a) {",
+  "    a = a + 1;",
+  "}",
+  "int main() {",
+  "    int a = 5;",
+  "    bump(a);",
+  "}"
+ ],
+ "steps": [
+  {
+   "hold": 1,
+   "line": 4,
+   "op": null,
+   "pane": "int a = 5",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": null,
+    "a@bump#1": null
+   }
+  },
+  {
+   "hold": 1.2,
+   "line": 4,
+   "op": {
+    "destination": [
+     4,
+     5
+    ],
+    "kind": "write",
+    "name": "a",
+    "span": [
+     8,
+     9
+    ],
+    "value": "5"
+   },
+   "pane": "int a = 5",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": null,
+   "pane": "bump(a)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "kind": "read",
+    "name": "a",
+    "span": [
+     5,
+     6
+    ],
+    "value": "5"
+   },
+   "pane": "bump(5)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": null
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "frame": "bump#1",
+    "kind": "alloc"
+   },
+   "pane": "bump(5)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": "?"
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "kind": "pass",
+    "name": "a@bump#1",
+    "span": [
+     5,
+     6
+    ],
+    "value": "5"
+   },
+   "pane": "bump(5)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 5
+   }
+  },
+  {
+   "frame": "bump#1",
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "frame": "bump#1",
+    "kind": "call",
+    "span": [
+     0,
+     7
+    ]
+   },
+   "pane": "",
+   "stack": [
+    {
+     "call": [
+      0,
+      7
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "bump(5)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 5
+   }
+  },
+  {
+   "frame": "bump#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "frame": "bump#1",
+    "kind": "enter"
+   },
+   "pane": "a = a + 1",
+   "stack": [
+    {
+     "call": [
+      0,
+      7
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "bump(5)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 5
+   }
+  },
+  {
+   "frame": "bump#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "kind": "read",
+    "name": "a@bump#1",
+    "span": [
+     4,
+     5
+    ],
+    "value": "5"
+   },
+   "pane": "a = 5 + 1",
+   "stack": [
+    {
+     "call": [
+      0,
+      7
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "bump(5)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 5
+   }
+  },
+  {
+   "frame": "bump#1",
+   "hold": 1,
+   "line": 1,
+   "op": {
+    "kind": "eval",
+    "span": [
+     4,
+     9
+    ],
+    "value": "6"
+   },
+   "pane": "a = 6",
+   "stack": [
+    {
+     "call": [
+      0,
+      7
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "bump(5)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 5
+   }
+  },
+  {
+   "frame": "bump#1",
+   "hold": 1.2,
+   "line": 1,
+   "op": {
+    "destination": [
+     0,
+     1
+    ],
+    "kind": "write",
+    "name": "a@bump#1",
+    "span": [
+     4,
+     5
+    ],
+    "value": "6"
+   },
+   "pane": "a = 6",
+   "stack": [
+    {
+     "call": [
+      0,
+      7
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "bump(5)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 6
+   }
+  },
+  {
+   "frame": "bump#1",
+   "hold": 1,
+   "line": 2,
+   "op": null,
+   "pane": "return",
+   "stack": [
+    {
+     "call": [
+      0,
+      7
+     ],
+     "frame": "main",
+     "line": 5,
+     "pane": "bump(5)"
+    }
+   ],
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": 6
+   }
+  },
+  {
+   "hold": 1,
+   "line": 5,
+   "op": {
+    "frame": "bump#1",
+    "kind": "return"
+   },
+   "pane": "bump(5)",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": null
+   }
+  },
+  {
+   "hold": 3,
+   "line": 6,
+   "op": null,
+   "pane": "return 0",
+   "stdout": "",
+   "targets": {},
+   "values": {
+    "a": 5,
+    "a@bump#1": null
+   }
+  }
+ ],
+ "title": "A void function and a shadowed name",
+ "variables": [
+  {
+   "address": 64,
+   "color": 0,
+   "kind": "int",
+   "name": "a",
+   "size": 4
+  },
+  {
+   "address": 84,
+   "color": 3,
+   "frame": "bump#1",
+   "kind": "int",
+   "name": "a",
+   "param": true,
+   "size": 4
+  }
+ ]
+}

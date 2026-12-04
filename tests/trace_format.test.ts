@@ -14,6 +14,7 @@ import {
   FORMAT,
   FormatError,
   type LayoutTrace,
+  Builder,
   type TraceStep,
   scalar,
   validate,
@@ -323,6 +324,403 @@ describe('OperationValueTests', () => {
     });
     rejects(trace, 'only pointers', steps => {
       steps[steps.length - 1].targets.a = 'b';
+    });
+  });
+});
+
+describe('FrameValidationTests', () => {
+  function rejects(
+    baseTrace: ExecutionTrace,
+    message: string,
+    change: (t: Record<string, any>) => void
+  ): void {
+    const broken = structuredClone(baseTrace) as Record<string, any>;
+    change(broken);
+    assert.throws(
+      () => validate(broken as ExecutionTrace),
+      (err: unknown) => err instanceof FormatError && new RegExp(message).test(err.message)
+    );
+  }
+
+  function extraAddFrame(t: Record<string, any>): void {
+    t.frames.push({ id: 'add#2', fn: 'add', line: 0, end: 3, base: 108 });
+  }
+
+  test('all_calls_fixtures_validate', () => {
+    for (const build of [
+      fixtures.calls_add,
+      fixtures.calls_bump,
+      fixtures.calls_ref,
+      fixtures.calls_ptr,
+      fixtures.calls_reuse,
+    ]) {
+      validate(build());
+    }
+  });
+
+  test('accepts_an_empty_function_entered_at_its_implicit_return', () => {
+    const t = new Builder(
+      ['void f() {', '}', 'int main() {', '    int x = 1;', '    f();', '}'],
+      [scalar('x', 64)],
+      null,
+      [
+        { id: 'main', fn: 'main', line: 2, end: 5 },
+        { id: 'f#1', fn: 'f', line: 0, end: 1, base: 68 },
+      ]
+    );
+    t.statement(3).write('x');
+    t.statement(4);
+    t.alloc('f#1').call('f#1', 'f()').enter('f#1', 1).ret('f#1');
+    t.implicitReturn('main');
+    validate(t.build());
+  });
+
+  test('rejects_bad_frame_lists', () => {
+    const trace = fixtures.calls_add();
+    rejects(trace, 'expected a nonempty list', t => {
+      t.frames = [];
+    });
+    rejects(trace, 'unknown', t => {
+      t.frames[1].colour = 0;
+    });
+    rejects(trace, 'first frame is main', t => {
+      t.frames[0].id = 'start';
+    });
+    rejects(trace, 'main has no bookkeeping bytes', t => {
+      t.frames[0].base = 60;
+    });
+    rejects(trace, 'name is not an identifier', t => {
+      t.frames[1].fn = '1add';
+    });
+    rejects(trace, 'does not name', t => {
+      t.frames[1].fn = 'other';
+    });
+    rejects(trace, 'activation id', t => {
+      t.frames[1].id = 'add';
+    });
+    rejects(trace, 'expected add#1', t => {
+      t.frames[1].id = 'add#2';
+    });
+    rejects(trace, 'expected text', t => {
+      t.frames[1].id = '';
+    });
+    rejects(trace, 'only the first frame is main', t => {
+      t.frames[1].id = 'main#1';
+      t.frames[1].fn = 'main';
+    });
+    rejects(trace, 'non-negative integer', t => {
+      t.frames[1].line = -1;
+    });
+    rejects(trace, 'non-negative integer', t => {
+      t.frames[1].base = -1;
+    });
+    rejects(trace, 'non-negative integer', t => {
+      delete t.frames[1].base;
+    });
+    rejects(trace, 'header line must come before', t => {
+      t.frames[1].end = 0;
+    });
+    rejects(trace, 'not a source line', t => {
+      t.frames[1].end = t.source.length;
+    });
+    rejects(trace, 'activations of a function share its lines', t => {
+      extraAddFrame(t);
+      t.frames[2].line = 1;
+    });
+  });
+
+  test('rejects_bad_frame_variables', () => {
+    const trace = fixtures.calls_add();
+    rejects(trace, 'must name a call frame', t => {
+      t.variables[3].frame = 'ghost#1';
+    });
+    rejects(trace, 'must name a call frame', t => {
+      t.variables[0].frame = 'main';
+    });
+    rejects(trace, 'a parameter belongs to a call frame', t => {
+      t.variables[0].param = true;
+    });
+    rejects(trace, 'a reference is a pointer parameter', t => {
+      t.variables[3].ref = true;
+    });
+    rejects(trace, 'expected true when present', t => {
+      t.variables[3].param = false;
+    });
+    rejects(trace, 'expected true when present', t => {
+      t.variables[3].ref = false;
+    });
+    rejects(trace, 'duplicate variable', t => {
+      t.variables.push({ ...t.variables[3], address: 200 });
+    });
+    rejects(trace, 'overlap', t => {
+      t.variables[3].address = 80;
+    });
+    rejects(trace, 'overlap', t => {
+      t.frames[1].base = 60;
+    });
+    rejects(trace, 'references are not allowed with frames', t => {
+      t.references = [{ name: 'r', color: 0 }];
+    });
+    rejects(trace, 'bits are not allowed with frames', t => {
+      t.bits = true;
+    });
+    rejects(trace, 'punning is not allowed with frames', t => {
+      t.punning = true;
+    });
+  });
+
+  test('rejects_bad_allocations', () => {
+    let trace = fixtures.calls_add();
+    rejects(trace, 'no frame left to allocate', t => {
+      t.steps.splice(8, 0, structuredClone(t.steps[7]));
+    });
+    rejects(trace, 'is not called yet', t => {
+      extraAddFrame(t);
+      const second = structuredClone(t.steps[7]);
+      second.op.frame = 'add#2';
+      t.steps.splice(8, 0, second);
+    });
+    rejects(trace, "expected 'add#1'", t => {
+      extraAddFrame(t);
+      t.steps[7].op.frame = 'add#2';
+    });
+    rejects(trace, 'an alloc does not change the pane', t => {
+      t.steps[7].pane = 'changed';
+    });
+    rejects(trace, 'parameters go from null to "?"', t => {
+      t.steps[7].values['a@add#1'] = 0;
+    });
+  });
+
+  test('rejects_bad_arguments', () => {
+    let trace = fixtures.calls_add();
+    rejects(trace, 'no frame is allocated', t => {
+      t.steps.splice(7, 1);
+    });
+    rejects(trace, 'is not a parameter of the allocated frame', t => {
+      t.steps[8].op.name = 's';
+    });
+    rejects(trace, 'a pass does not change the pane', t => {
+      t.steps[8].pane = 'changed';
+    });
+    rejects(trace, 'does not cover the value', t => {
+      t.steps[8].op.span = [13, 14];
+    });
+    rejects(trace, 'only a pointer parameter has a target', t => {
+      t.steps[8].op.target = 'y';
+    });
+    rejects(trace, 'only a write, or a declaration', t => {
+      t.steps[8].values.x = 2;
+    });
+    rejects(trace, 'not every parameter is passed', t => {
+      t.steps.splice(9, 1);
+    });
+    rejects(trace, 'passed once', t => {
+      t.steps.splice(8, 0, structuredClone(t.steps[8]));
+    });
+
+    trace = fixtures.calls_ref();
+    rejects(trace, 'a reference parameter passes its target', t => {
+      delete t.steps[4].op.target;
+    });
+    rejects(trace, 'unknown variable', t => {
+      t.steps[4].op.target = 'ghost';
+    });
+    rejects(trace, "is not 'apples'", t => {
+      t.steps[4].op.value = 'app';
+      t.steps[4].op.span = [6, 9];
+    });
+    rejects(trace, 'but apples is at 64', t => {
+      t.steps[4].values['amount@reset#1'] = 0;
+    });
+
+    trace = fixtures.calls_ptr();
+    rejects(trace, 'but a is at 64', t => {
+      t.steps[5].values['p@setOne#1'] = 0;
+    });
+  });
+
+  test('rejects_bad_calls_and_entries', () => {
+    let trace = fixtures.calls_add();
+    rejects(trace, 'call follows the last pass', t => {
+      const pause = structuredClone(t.steps[7]);
+      pause.op = null;
+      t.steps.splice(8, 0, pause);
+    });
+    rejects(trace, 'does not follow its alloc', t => {
+      t.steps.splice(7, 3);
+    });
+    rejects(trace, 'does not cover add', t => {
+      t.steps[10].op.span = [8, 11];
+    });
+    rejects(trace, 'a call empties the pane', t => {
+      t.steps[10].pane = 'changed';
+    });
+    rejects(trace, 'a call keeps the line', t => {
+      t.steps[10].line = 6;
+    });
+    rejects(trace, 'must push the caller', t => {
+      t.steps[10].stack = [{ frame: 'main', line: 5, pane: 'int x = 1', call: [0, 1] }];
+    });
+    rejects(trace, 'expected add#1', t => {
+      delete t.steps[10].frame;
+    });
+    rejects(trace, 'enter follows its call', t => {
+      const enter = structuredClone(t.steps[11]);
+      enter.op = null;
+      enter.values = structuredClone(t.steps[10].values);
+      t.steps.splice(11, 0, enter);
+    });
+    rejects(trace, 'an enter keeps the frame', t => {
+      extraAddFrame(t);
+      t.steps[11].frame = 'add#2';
+    });
+    rejects(trace, 'an enter keeps the stack', t => {
+      t.steps[11].stack.push({
+        frame: 'main',
+        line: 7,
+        pane: 'int s = add(1, 6)',
+        call: [8, 17],
+      });
+    });
+    rejects(trace, 'after its header', t => {
+      t.steps[11].line = 0;
+    });
+    rejects(trace, 'locals go from null to "?"', t => {
+      t.steps[11].values['sum@add#1'] = 0;
+    });
+  });
+
+  test('rejects_bad_returns', () => {
+    let trace = fixtures.calls_add();
+    rejects(trace, 'the statement is not a return', t => {
+      t.steps[18].op.value = '8';
+    });
+    rejects(trace, 'return does not end the active frame', t => {
+      extraAddFrame(t);
+      t.steps[18].op.frame = 'add#2';
+    });
+    rejects(trace, 'expected main', t => {
+      t.steps[18].frame = 'add#1';
+      t.steps[18].line = 1;
+    });
+    rejects(trace, 'expected 7', t => {
+      t.steps[18].line = 5;
+    });
+    rejects(trace, 'must resume the caller', t => {
+      t.steps[18].pane = 'int s = 8';
+    });
+    rejects(trace, 'must pop the caller', t => {
+      t.steps[18].stack = [
+        { frame: 'main', line: 7, pane: 'int s = add(1, 6)', call: [8, 17] },
+      ];
+    });
+    rejects(trace, 'cells become null', t => {
+      t.steps[18].values['sum@add#1'] = 7;
+    });
+    rejects(trace, 'expected text', t => {
+      t.steps[18].op.value = 7;
+    });
+    rejects(trace, 'main does not return', t => {
+      t.steps[20].line = 7;
+      t.steps[20].op = { kind: 'return', frame: 'main' };
+    });
+  });
+
+  test('rejects_bad_step_state', () => {
+    const trace = fixtures.calls_add();
+    rejects(trace, 'must name a call frame', t => {
+      t.steps[1].frame = 'ghost#1';
+    });
+    rejects(trace, 'must name a call frame', t => {
+      t.steps[1].frame = 'main';
+    });
+    rejects(trace, 'expected a nonempty list', t => {
+      t.steps[11].stack = [];
+    });
+    rejects(trace, 'unknown frame', t => {
+      t.steps[11].stack[0].frame = 'ghost#1';
+    });
+    rejects(trace, 'missing', t => {
+      delete t.steps[11].stack[0].pane;
+    });
+    rejects(trace, 'not a source line', t => {
+      t.steps[11].stack[0].line = -1;
+    });
+    rejects(trace, 'expected text', t => {
+      t.steps[11].stack[0].pane = 5;
+    });
+    rejects(trace, 'is outside', t => {
+      t.steps[11].stack[0].call = [0, 99];
+    });
+    rejects(trace, 'not in add#1', t => {
+      t.steps[12].line = 4;
+    });
+    rejects(trace, 'the implicit return is', t => {
+      t.steps[20].pane = 'return';
+    });
+    rejects(trace, 'implicit return', t => {
+      t.steps[20].op = { kind: 'eval', value: '0', span: [0, 0] };
+    });
+    rejects(trace, 'the trace starts in main', t => {
+      t.steps[0].frame = 'add#1';
+      t.steps[0].line = 1;
+    });
+    rejects(trace, 'the trace starts with an empty stack', t => {
+      t.steps[0].stack = [
+        { frame: 'main', line: 7, pane: 'int s = add(1, 6)', call: [8, 17] },
+      ];
+    });
+    rejects(trace, 'does not change the frame', t => {
+      extraAddFrame(t);
+      t.steps[12].frame = 'add#2';
+    });
+    rejects(trace, 'does not change the stack', t => {
+      const item = {
+        frame: 'main',
+        line: 7,
+        pane: 'int s = add(1, 6)',
+        call: [8, 17],
+      };
+      t.steps[12].stack = [item, structuredClone(item)];
+    });
+  });
+
+  test('rejects_incomplete_call_traces', () => {
+    let trace = fixtures.calls_add();
+    rejects(trace, 'not every frame is allocated', t => {
+      extraAddFrame(t);
+    });
+    rejects(trace, 'is not called', t => {
+      t.steps = t.steps.slice(0, 10);
+    });
+    rejects(trace, 'ends with a live call frame', t => {
+      t.steps = t.steps.slice(0, 12);
+    });
+    rejects(trace, 'not entered', t => {
+      t.steps = t.steps.slice(0, 11);
+    });
+  });
+
+  test('rejects_frame_keys_on_a_plain_trace', () => {
+    const trace = fixtures.write_through();
+    rejects(trace, 'unknown', t => {
+      t.steps[1].frame = 'add#1';
+    });
+    rejects(trace, 'unknown', t => {
+      t.steps[1].stack = [];
+    });
+    rejects(trace, 'unknown', t => {
+      t.variables[0].frame = 'add#1';
+    });
+    rejects(trace, 'unknown', t => {
+      t.variables[0].param = true;
+    });
+    rejects(trace, 'unknown', t => {
+      t.variables[0].ref = true;
+    });
+    rejects(trace, 'a frame operation belongs to a frames trace', t => {
+      t.steps[1].op = { kind: 'alloc', frame: 'add#1' };
     });
   });
 });

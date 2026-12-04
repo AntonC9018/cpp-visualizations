@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CLI entrypoint for generating manual pointer and struct trace fixtures.
+// CLI entrypoint for generating manual pointer, struct and call trace fixtures.
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +8,11 @@ import {
   TRACES,
   adjacent_copy,
   arrow_operator,
+  calls_add,
+  calls_bump,
+  calls_ptr,
+  calls_ref,
+  calls_reuse,
   copy_assignment,
   copy_through_pointer,
   double_pointer,
@@ -25,6 +30,11 @@ export {
   TRACES,
   adjacent_copy,
   arrow_operator,
+  calls_add,
+  calls_bump,
+  calls_ptr,
+  calls_ref,
+  calls_reuse,
   copy_assignment,
   copy_through_pointer,
   double_pointer,
