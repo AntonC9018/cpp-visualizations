@@ -21,10 +21,11 @@ export const stores = (op: TraceOperation): boolean =>
 export const fills = (op: TraceOperation | null): op is Extract<TraceOperation, { kind: 'write' | 'pass' }> =>
   op?.kind === 'write' || op?.kind === 'pass';
 
-export type WalkingOperation = Extract<TraceOperation, { kind: 'read' | 'write' | 'addr' }>;
+/** What walks memory to the cell it names; an argument passed fills its parameter as a write does. */
+export type WalkingOperation = Extract<TraceOperation, { kind: 'read' | 'write' | 'pass' | 'addr' }>;
 
-const walks = (op: TraceOperation): op is WalkingOperation =>
-  op.kind === 'read' || op.kind === 'write' || op.kind === 'addr';
+export const walks = (op: TraceOperation | null): op is WalkingOperation =>
+  op?.kind === 'read' || op?.kind === 'write' || op?.kind === 'pass' || op?.kind === 'addr';
 
 /**
  * The walks that do not start at the top of their chain, recorded by `prepare`. They are kept by
@@ -417,9 +418,10 @@ interface Reach {
 function reached(op: TraceOperation | null): Reach | null {
   if (!op) return null;
   switch (op.kind) {
-    // A read, write or address lights its target as the walk lands on the last level.
+    // A read, write, pass or address lights its target as the walk lands on the last level.
     case 'read':
     case 'write':
+    case 'pass':
     case 'addr':
       return { name: op.name, at: landing(op) };
     // A binding highlights its storage from the start.

@@ -17,6 +17,7 @@ import {
   landing,
   statementSteps,
   walkOf,
+  walks,
 } from '../model.ts';
 import { memoryWalk, walkWindows } from '../storage_path.ts';
 import { fade, glide, hide, markBox, pulse, rect, round, show, text } from '../svg.ts';
@@ -163,11 +164,7 @@ export function memory(c: SceneContext): string {
     }
     out += dim(c, cell.name, markup);
   }
-  if (op && (op.kind === 'read' || op.kind === 'write' || op.kind === 'addr')) {
-    out += chainHighlight(c, op.kind === 'write' ? P.write : P.read, walkOf(op), at);
-  }
-  // An argument fills its parameter as a write fills its variable.
-  if (op && op.kind === 'pass') out += chainHighlight(c, P.write, [op.name], at);
+  if (walks(op)) out += chainHighlight(c, fills(op) ? P.write : P.read, walkOf(op), at);
   if (op && op.kind === 'deref') {
     out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target)!, P.fg)}</g>`;
   }
