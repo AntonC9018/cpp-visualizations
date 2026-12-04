@@ -73,6 +73,19 @@ export function stepWalkSeconds(steps: TraceStep[], i: number): number {
   return op && walks(op) ? chainDelay(walkOf(op)) : 0;
 }
 
+/**
+ * A return's three motions: its value drops out of the callee's pane, the caller's pane comes
+ * down over the callee's, and the value rises into the call, arriving at `at`. A void return
+ * only comes down, and is done once the caller's pane has landed.
+ */
+export function returnTiming(op: TraceOperation): { drop: number; begin: number; landed: number; rise: number; at: number } {
+  const valued = op.kind === 'return' && 'value' in op;
+  const drop = departure(op);
+  const begin = valued ? drop + 0.5 : 0.1;
+  const landed = begin + 0.5;
+  return { drop, begin, landed, rise: begin + 0.55, at: valued ? drop + T.leave : landed };
+}
+
 export function arrival(op: TraceOperation): number {
   if (op.kind === 'deref') return T.prepare + T.follow;
   if (op.kind === 'eval' || op.kind === 'alias' || op.kind === 'convert') return lead(op) + T.evaluate;
@@ -81,7 +94,7 @@ export function arrival(op: TraceOperation): number {
   if (op.kind === 'alloc') return T.alloc;
   if (op.kind === 'call') return T.call;
   if (op.kind === 'enter') return T.enter;
-  if (op.kind === 'return') return departure(op) + T.leave;
+  if (op.kind === 'return') return returnTiming(op).at;
   return departure(op) + T.travel;
 }
 

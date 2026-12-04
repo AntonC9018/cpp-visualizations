@@ -4,7 +4,7 @@ import type { Span, Suspended, TraceOperation, TraceStep } from '../../core/trac
 import { animateMotion, animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
-import { type PreparedModel, arrival, copies, departure, scoped, stepSeconds } from '../model.ts';
+import { type PreparedModel, arrival, copies, departure, returnTiming, scoped, stepSeconds } from '../model.ts';
 import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_panel.ts';
 import { transfers, valueToken } from '../parts/flights.ts';
 import { type SceneContext, dim } from '../parts/focus.ts';
@@ -18,15 +18,6 @@ import type { TraceView } from './index.ts';
 
 /** When entering a call draws its jump to the callee's header; its first line follows. */
 const JUMP = { begin: 0.05, end: 0.05 + T.jump } as const;
-/**
- * A return's three motions: its value drops out of the callee's pane, the caller's pane comes
- * down over the callee's, and the value rises into the call. A void return only comes down.
- */
-function returnTiming(op: TraceOperation): { drop: number; begin: number; landed: number; rise: number } {
-  const valued = op.kind === 'return' && 'value' in op;
-  const begin = valued ? departure(op) + 0.5 : 0.1;
-  return { drop: departure(op), begin, landed: begin + 0.5, rise: begin + 0.55 };
-}
 
 // ---------------------------------------------------------------------------------------------
 // Activations: which frames show at each step, and what their cells still hold.
@@ -784,17 +775,19 @@ function callPane(c: SceneContext): string {
     // The callee's pane gives way to the caller's, its call lit until the value lands in it.
     const at = arrival(op);
     const { landed } = returnTiming(op);
-    // The value takes the call's place as an evaluation's result takes its operands'.
     const caller: TraceStep = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
     const calling = frameContext({ ...c, op: null, prev: caller }, waiting.frame);
     const { g } = c;
+    // A value takes the call's place as an evaluation's result takes its operands'; without
+    // one, the caller's pane is already what it shows next.
+    const arrived = 'value' in op
+      ? exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) +
+        replaceSpan(calling, caller, waiting.call, at, at - 0.35)
+      : pane({ ...c, op: null, prev: null }, false);
     return (
       `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g>` +
       `<g>${hide(landed)}${previousPane(c)}</g>` +
-      `<g opacity="0">${show(landed)}` +
-      exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) +
-      replaceSpan(calling, caller, waiting.call, at, at - 0.35) +
-      '</g>'
+      `<g opacity="0">${show(landed)}${arrived}</g>`
     );
   }
   const pill = copying ? implicitReturnGeom(c) : null;
