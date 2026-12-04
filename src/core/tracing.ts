@@ -9,7 +9,7 @@ import { type ByteValue, encodeBytes, formatByteSlice } from './bytes.ts';
 import { type AstNode, type CompilerFrontend, IllFormed, NeedsFlag, Unsupported } from './errors.ts';
 import { ClangNumbers, drawnInteger, numberOperand, numberSpelling, verifyReplay, type ReplayStep } from './constants.ts';
 import { COMPOUND_OPERATORS, openCompound } from './compound.ts';
-import { SourceFile, arrayHeader, bounds } from './source.ts';
+import { type Silenced, SourceFile, arrayHeader, bounds } from './source.ts';
 import { INTEGERS, Integer, bareSpelling, integerName, integerSpelled } from './integers.ts';
 import type { Flags } from './settings.ts';
 import {
@@ -48,6 +48,7 @@ import {
   structField,
   validate,
   whitespaceOutput,
+  separated,
   withoutNestedNames,
 } from './trace_format.ts';
 
@@ -485,6 +486,12 @@ interface Operand {
   casts: AstNode[];
 }
 
+/** The right side of a compound assignment, `pending` its conversions, and the number it read. */
+interface CompoundOperand {
+  pending: Operand;
+  read: number;
+}
+
 function operandOf(node: AstNode): Operand {
   const casts: AstNode[] = [];
   let inner = node;
@@ -613,13 +620,17 @@ class Reductions {
 
   /**
    * `left op= right`, already designated as `target`: the value it holds, read into the pane's
-   * hidden copy of `left` at `copy`; the right side, then its parentheses at `group`, if any;
-   * then the operation over `result` in the type Clang computes it in, and back in the type of
-   * `left`.
+   * hidden copy of `left` at `copy`; the right side, unless `evaluated` already, then its
+   * parentheses at `group`, if any; then the operation over `result` in the type Clang computes
+   * it in, and back in the type of `left`.
    */
-  compound(node: AstNode, target: string, copy: Span, result: Span, group: Span | null): number {
+  compound(
+    node: AstNode, target: string, copy: Span, result: Span, group: Span | null,
+    evaluated: CompoundOperand | null = null
+  ): number {
     const [left, right] = node.inner!;
     const operator = node.opcode!.slice(0, -1);
+    // A call on the right ran first and may have changed what `target` holds.
     const held = this.load(target);
     if (held instanceof PoisonedValue) {
       throw new Unsupported('arithmetic on an indeterminate byte value is undefined');
@@ -635,7 +646,18 @@ class Reductions {
     const resultType: AstNode = { type: node.computeResultType };
     // The opened pane reads `a = 5 + b`: the operator stands one space after the copy of `a`.
     const spelled: Span = [copy[1] + 1, copy[1] + 1 + operator.length];
-    const pending = operandOf(right);
+    const { pending, read } = evaluated ?? this.compoundOperand(node);
+    const operand = this.convertedAt(copy, held, computation, left, spelled);
+    const other = this.promoted(pending, read, spelled);
+    if (group) this.reduceAt(group, right, { kind: 'eval', value: other, record: null });
+    const value = this.operate(resultType, operator, operand, other);
+    this.reduceAt(result, resultType, { kind: 'eval', value, record: null });
+    return this.convertedAt(result, value, left, resultType);
+  }
+
+  /** The right side of `left op= right`, as read before its conversions. */
+  compoundOperand(node: AstNode): CompoundOperand {
+    const pending = operandOf(node.inner![1]);
     const prevTainted = this.exprTainted;
     this.exprTainted = false;
     const read = this.numericOperand(pending.inner);
@@ -643,12 +665,7 @@ class Reductions {
       throw new Unsupported('arithmetic on an endian-dependent punned value is not supported');
     }
     this.exprTainted = prevTainted;
-    const operand = this.convertedAt(copy, held, computation, left, spelled);
-    const other = this.promoted(pending, read, spelled);
-    if (group) this.reduceAt(group, right, { kind: 'eval', value: other, record: null });
-    const value = this.operate(resultType, operator, operand, other);
-    this.reduceAt(result, resultType, { kind: 'eval', value, record: null });
-    return this.convertedAt(result, value, left, resultType);
+    return { pending, read };
   }
 
   /** `node`, which designates `target`, spelled as `target` is: `(s.x)` becomes `s.x`. */
@@ -786,6 +803,8 @@ class Reductions {
       }
       const [value] = this.rvalue(arg);
       if (value === null) throw new Unsupported(`passing an uninitialized value to ${fn.name}`);
+      // Passed as stored: `0x10` becomes 16; an argument spelled so already takes no step.
+      if (typeof value === 'number') this.reduce(arg, { kind: 'eval', value, record: null });
       return { param, span, value, target: value instanceof Pointer ? value.target : null };
     });
     const { activation, after } = program.invoke(fn, passed, this.state, this.scope!.frame);
@@ -1352,6 +1371,8 @@ export class Statement {
   returns = false;
   /** Memory once the functions the statement calls have returned, before it stores anything. */
   settled: State | null = null;
+  /** The calls of output or a `return`, which replay runs for their effects alone. */
+  effects = '';
 
   constructor({
     source,
@@ -1615,6 +1636,15 @@ function listed(file: SourceFile, node: AstNode): {
   const finish = file.statementEnd(end);
   const [display, mapping] = file.display(start, end);
   return { cur, start, end, finish, source: finish > end ? display + ';' : display, mapping };
+}
+
+/**
+ * The program's function calls in `node`, each as a statement that runs it for its effects:
+ * replay leaves output and main's `return` out, but not what their calls change.
+ */
+function callEffects(file: SourceFile, node: AstNode): string {
+  if (node.kind === 'CallExpr') return `(void)(${file.program.slice(...bounds(node))});`;
+  return (node.inner ?? []).map(child => callEffects(file, child)).filter(Boolean).join(' ');
 }
 
 function analyzeStatement(
@@ -1895,23 +1925,30 @@ function analyzeStatement(
   let destination: Span | null = null;
   let designation: Reduction[] = [];
   let writePun: PunningAccess | null = null;
-  if (left !== null) {
+  // The left side's reductions after `from`: the references it renames move to the front, and
+  // the walk to the storage it names is returned to follow the right side.
+  const designate = (left: AstNode, from: number): Reduction[] => {
     target = evaluator.lvalue(left);
     writePun = evaluator.consumePun();
     destination = locate(left);
     evaluator.respell(left, target, pane.slice(...destination));
-    let renamed = 0;
+    let renamed = from;
     while (
       renamed < evaluator.reductions.length &&
       evaluator.reductions[renamed].kind === 'alias'
     ) {
       renamed++;
     }
-    designation = evaluator.reductions.slice(renamed);
-    evaluator.reductions = evaluator.reductions.slice(0, renamed);
-  }
+    const walk = evaluator.reductions.slice(renamed);
+    evaluator.reductions = [...evaluator.reductions.slice(from, renamed), ...evaluator.reductions.slice(0, from)];
+    return walk;
+  };
+  // C++17 evaluates the right side first, and a call there can redirect what the left side
+  // names. Without calls the order shows nowhere but in the steps, left side first.
+  if (left !== null && !scope) designation = designate(left, 0);
   const [value] = evaluator.rvalue(root);
   const rhsTainted = evaluator.exprTainted;
+  if (left !== null && scope) designation = designate(left, evaluator.reductions.length);
   evaluator.reductions.push(...designation);
   const typed = typedFor(
     evaluator.reductions.filter(r => r.kind === 'convert').map(r => r.span)
@@ -1957,6 +1994,7 @@ function analyzeStatement(
     tainted: rhsTainted,
   });
   statement.returns = returns;
+  if (returns || outSuffix !== null) statement.effects = callEffects(file, cur);
   if (scope) statement.settled = evaluator.state;
   return statement;
 }
@@ -2035,14 +2073,16 @@ function analyzeCompound(
     ...typedParts(left, locate, names, records),
     ...typedParts(right, locate, names, records),
   ].sort(compareTyped);
-  // The written order: the target, its old value, then the right side.
+  // C++17 evaluates the right side first, and a call there can change what the left side names
+  // and holds. Without calls the written order shows: the target, its old value, the right side.
+  const evaluated = scope ? evaluator.compoundOperand(node) : null;
   const target = evaluator.lvalue(left);
   if (evaluator.consumePun()) {
     throw new Unsupported('compound assignment through a punned pointer is not supported');
   }
   evaluator.respell(left, target, copied);
   const group: Span | null = grouped ? [opened.right - 1, pane.length] : null;
-  const value = evaluator.compound(node, target, copy, result, group);
+  const value = evaluator.compound(node, target, copy, result, group, evaluated);
   const [first, last] = bounds(node).map(toSource);
   const statement = new Statement({
     source,
@@ -2512,8 +2552,8 @@ class Program {
   readonly frames: FrameInfo[] = [];
   /** Each variable's address, by its key. */
   readonly addresses: Record<string, number> = {};
-  /** The output statements of the functions, left out of the replay. */
-  readonly silenced: Span[] = [];
+  /** The output statements of the functions, left out of the replay but for their calls. */
+  readonly silenced: Silenced[] = [];
   private readonly storageTypes: Record<string, string> = {};
   /** Where each frame's variables end. */
   private readonly tops = new Map<string, number>();
@@ -2541,7 +2581,9 @@ class Program {
     const line = this.list(`${header} {`);
     const lines = statements.map(statement => {
       const { cur, start, finish, source } = listed(this.file, statement);
-      if (cur.kind === 'CXXOperatorCallExpr' && operatorName(cur) === 'operator<<') this.silenced.push([start, finish]);
+      if (cur.kind === 'CXXOperatorCallExpr' && operatorName(cur) === 'operator<<') {
+        this.silenced.push({ span: [start, finish], effects: callEffects(this.file, cur) });
+      }
       return this.list(INDENT + source);
     });
     const info: FunctionInfo = {
@@ -2606,6 +2648,10 @@ class Program {
   } {
     const statements: Executed[] = [];
     let returned: Statement | null = null;
+    const limit = (live: State): void => {
+      if (Object.keys(live).length > MAX_LIVE_VARIABLES) throw new Unsupported('too many variables');
+    };
+    limit(state);
     fn.body.forEach((node, i) => {
       const statement = analyzeStatement(node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope);
       statement.opensStd = opensStd.has(node);
@@ -2621,7 +2667,7 @@ class Program {
       statements.push({ statement, line, before: state, after });
       this.spans[line] = statement.span && [statement.span[0] + INDENT.length, statement.span[1] + INDENT.length];
       if (++this.executed > MAX_CALL_STATEMENTS) throw new Unsupported('too many statements');
-      if (Object.keys(after).length > MAX_LIVE_VARIABLES) throw new Unsupported('too many variables');
+      limit(after);
       if (statement.returns) returned = statement;
       state = after;
     });
@@ -2784,12 +2830,12 @@ function replaySteps(statements: Statement[], states: State[]): ReplayStep[] {
     if (statement.bound && statement.declared) {
       checks.push(`__course_points_to(&${statement.declared}, &${codeName(statement.bound)})`);
     }
+    // Output does not run in a constant expression, and main's `return 0` would end it.
+    const omitted = statement.outputSuffix !== null || statement.returns;
     return {
-      source: statement.source,
+      source: omitted ? statement.effects : statement.source,
       global: statement.global,
       opensStd: statement.opensStd,
-      // Output does not run in a constant expression, and main's `return 0` would end it.
-      output: statement.outputSuffix !== null || statement.returns,
       checks,
     };
   });
@@ -3168,7 +3214,9 @@ class Renderer {
     if (activation.implicit) this.add(activation.fn.end, new Pane('return'), null, activation.finished, entering);
     const returned = this.steps[this.steps.length - 1].pane.replace(/^return\b ?/, '');
     this.frame = this.stack.pop()!.frame;
-    if (activation.value !== undefined) pane.replace(...reduction.span, returned, reduction.type);
+    if (activation.value !== undefined) {
+      pane.replace(...reduction.span, separated(pane.text.slice(0, call[0]), returned), reduction.type);
+    }
     const op = { kind: 'return' as const, frame, ...(activation.value !== undefined ? { value: returned } : {}) };
     this.add(line, pane, expr, reduction.after, op, 1.2);
     return reduction.after;

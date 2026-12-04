@@ -177,6 +177,124 @@ int main() {
     assert.equal(trace.steps.at(-1)!.values.n, 4);
   });
 
+  test('the_right_side_and_its_calls_run_before_the_left_side', () => {
+    const redirected = tracing.trace(`int redirect(int*& p, int* q) {
+    p = q;
+    return 3;
+}
+int main() {
+    int a = 1;
+    int b = 2;
+    int* p = &a;
+    *p = redirect(p, &b);
+}`);
+    validate(redirected);
+    assert.deepEqual(walk(redirected).slice(-5, -1), [
+      '8 main "*p = 3" return',
+      '8 main "*68 = 3" read',
+      '8 main "b = 3" deref',
+      '8 main "b = 3" write',
+    ]);
+    assert.equal(redirected.steps.at(-1)!.values.a, 1);
+
+    const compound = tracing.trace(`int change(int& x) {
+    x = 10;
+    return 2;
+}
+int main() {
+    int x = 1;
+    x += change(x);
+}`);
+    validate(compound);
+    assert.deepEqual(walk(compound).slice(-5, -1), [
+      '6 main "x += 2" return',
+      '6 main "x = 10 + 2" read',
+      '6 main "x = 12" eval',
+      '6 main "x = 12" write',
+    ]);
+  });
+
+  test('output_and_the_final_return_keep_their_calls_in_replay', () => {
+    const programs = [
+      `#include <iostream>
+int bump(int& x) {
+    x = x + 1;
+    return x;
+}
+int main() {
+    int x = 1;
+    std::cout << bump(x) << '\\n';
+    int y = x;
+}`,
+      `#include <iostream>
+int bump(int& x) {
+    x = x + 1;
+    return x;
+}
+void show(int& x) {
+    std::cout << bump(x) << '\\n';
+}
+int main() {
+    int x = 1;
+    show(x);
+    int y = x;
+}`,
+    ];
+    for (const source of programs) {
+      const trace = tracing.trace(source);
+      validate(trace);
+      assert.equal(trace.steps.at(-1)!.values.y, 2);
+      assert.equal(trace.steps.at(-1)!.stdout, '2\n');
+    }
+    const cleared = tracing.trace(`int clear(int& x) {
+    x = 0;
+    return 0;
+}
+int main() {
+    int x = 1;
+    return clear(x);
+}`);
+    validate(cleared);
+    assert.equal(cleared.steps.at(-1)!.values.x, 0);
+  });
+
+  test('arguments_and_results_are_spelled_as_values', () => {
+    const hex = tracing.trace(`int id(int v) {
+    return v;
+}
+int main() {
+    int x = id(0x10);
+}`);
+    validate(hex);
+    assert.deepEqual(walk(hex).slice(1, 4), [
+      '4 main "int x = id(16)" eval',
+      '4 main "int x = id(16)" alloc',
+      '4 main "int x = id(16)" pass',
+    ]);
+    const pass = hex.steps.find(step => step.op?.kind === 'pass')!.op!;
+    assert.ok(pass.kind === 'pass' && pass.value === '16');
+
+    const negated = tracing.trace(`int neg() {
+    return -2;
+}
+int main() {
+    int x = -neg();
+}`);
+    validate(negated);
+    const returned = negated.steps.find(step => step.op?.kind === 'return')!;
+    assert.equal(returned.pane, 'int x = -(-2)');
+    assert.deepEqual(returned.op, { kind: 'return', frame: 'neg#1', value: '-2' });
+
+    for (const source of [
+      'int id(int x) {\n    return x;\n}\nint main() {\n    int y = id (1);\n}',
+      'constexpr int id(int x) {\n    return x;\n}\nint main() {\n    int y = id(1);\n}',
+    ]) {
+      const trace = tracing.trace(source);
+      validate(trace);
+      assert.equal(trace.steps.at(-1)!.values.y, 1);
+    }
+  });
+
   test('unsupported_programs_with_functions_are_rejected', () => {
     const cases: [string, RegExp][] = [
       ['int f(int n) { return f(n); }\nint main() { int x = f(1); }', /recursion/],
@@ -187,6 +305,11 @@ int main() {
       ['int* f() { int a = 1; return &a; }\nint main() { int* p = f(); }', /outlives its function/],
       ['int f() { return 1; int a = 2; }\nint main() { int x = f(); }', /return before the end/],
       ['void f() { int a = 1; int& r = a; }\nint main() { f(); }', /reference variable/],
+      [
+        'void f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m) {}\n' +
+          'int main() { int x = 1; f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12); }',
+        /too many variables/,
+      ],
     ];
     for (const [source, reason] of cases) {
       assert.throws(
