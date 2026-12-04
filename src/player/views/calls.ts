@@ -11,7 +11,7 @@ import { type SceneContext, dim } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
-import { colored, pane } from '../parts/pane.ts';
+import { type CopyOrigin, colored, pane } from '../parts/pane.ts';
 import { fade, format, hide, rect, round, show, text } from '../svg.ts';
 import { describe as describeStep } from './default.ts';
 import type { TraceView } from './index.ts';
@@ -233,8 +233,8 @@ function frames(c: SceneContext): string {
     const state = shown.frames.get(f.id)!;
     const drawn = stackFrame(c, f, state, f.id === active);
     if (!before.frames.has(f.id) || (op?.kind === 'alloc' && op.frame === f.id)) {
-      // A frame allocated in place of an old one fades in over it.
-      out += `<g opacity="0">${fade(0, 1, 0.45, 0.15)}${drawn}</g>`;
+      // A frame allocated in place of an old one fades in after the function name highlights.
+      out += `<g opacity="0">${fade(0, 1, 0.4, 0.28)}${drawn}</g>`;
     } else if (before.frames.get(f.id) !== state && op?.kind === 'return') {
       const was = stackFrame(c, f, before.frames.get(f.id)!, true);
       const at = arrival(op);
@@ -333,9 +333,31 @@ function cells(raw: SceneContext): string {
   return (
     gaps(c, CELL) +
     drawn(old) +
-    `<g opacity="0">${fade(0, 1, 0.45, begin)}${drawn(appearing)}</g>` +
+    `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` +
+    paramHighlights(c) +
     undefinedRead(c)
   );
+}
+
+/** Highlight newly created parameter cells and struct parameters for their frame during `alloc`. */
+function paramHighlights(c: SceneContext): string {
+  const { g, op } = c;
+  if (op?.kind !== 'alloc') return '';
+  let out = '';
+  for (const leaf of g.leaves) {
+    if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+    out +=
+      `<rect x="${round(leaf.x + 2)}" y="${round(leaf.y + 2)}" width="${round(leaf.w - 4)}" height="${round(leaf.h - 4)}" fill="${leaf.color}" opacity="0.22"/>` +
+      `<rect x="${round(leaf.x + 1.5)}" y="${round(leaf.y + 1.5)}" width="${round(leaf.w - 3)}" height="${round(leaf.h - 3)}" fill="none" stroke="${leaf.color}" stroke-width="3"/>`;
+  }
+  for (const group of g.groups) {
+    if (frameOfKey(group.name) !== op.frame || group.parent) continue;
+    out +=
+      `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="${group.color}" opacity="0.16"/>` +
+      `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="none" stroke="${group.color}" stroke-width="3"/>`;
+  }
+  if (!out) return '';
+  return c.animate ? `<g opacity="0">${fade(0, 1, 0.25, 0.32)}${out}</g>` : out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -352,6 +374,84 @@ const codeX = (g: Geometry, line: number, col: number): number => {
   const row = g.codeRows[line].find(r => r.start <= col && col <= r.end) ?? g.codeRows[line][0];
   return g.code.x + CODE_GUTTER + (row.indent + col - row.start) * CODE_CHAR;
 };
+
+/** The span of a function name before `(` in a source or pane line. */
+function fnNameSpan(source: string, fn: string): Span | null {
+  const escaped = fn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`\\b(${escaped})(?=\\s*\\()`).exec(source);
+  return match && match.index !== undefined ? [match.index, match.index + fn.length] : null;
+}
+
+/** Function-name highlights on definition headers: on call resolution (`alloc`) and while entered. */
+function fnHighlights(c: SceneContext): string {
+  const { m, g, P, step, op } = c;
+  let out = '';
+  const highlighted = new Set<string>();
+  const boxFor = (line: number, fn: string, strokeWidth: number): string => {
+    const span = fnNameSpan(m.source[line] ?? '', fn);
+    if (!span) return '';
+    return spanBoxes(g, line, span)
+      .map(
+        ([x, y, w, h]) =>
+          `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="5" ` +
+          `fill="${P.read}" fill-opacity="0.18" stroke="${P.read}" stroke-width="${strokeWidth}"/>`
+      )
+      .join('');
+  };
+
+  // Before parameters are created (`alloc`), highlight the callee's definition name immediately.
+  if (op?.kind === 'alloc') {
+    const target = m.frames.find(f => f.id === op.frame);
+    if (target) {
+      const box = boxFor(target.line, target.fn, 2);
+      if (box) {
+        highlighted.add(target.id);
+        out += c.animate ? `<g opacity="0">${fade(0, 1, 0.18, 0)}${box}</g>` : box;
+      }
+    }
+  }
+
+  // Highlight each entered callee's function name on its header (bright on enter, subtle while active).
+  const stack = step.stack ?? [];
+  const running = [...stack.slice(1).map(s => s.frame), step.frame].filter(Boolean) as string[];
+  for (const id of running) {
+    if (id === 'main' || highlighted.has(id)) continue;
+    const callee = m.frames.find(f => f.id === id);
+    if (!callee) continue;
+    const fresh = c.animate && op?.kind === 'enter' && op.frame === callee.id;
+    const box = boxFor(callee.line, callee.fn, fresh ? 2 : 1.5);
+    if (!box) continue;
+    highlighted.add(id);
+    if (fresh) {
+      out += `<g opacity="0">${fade(0, 1, 0.2, 0.15)}${fade(1, 0.38, 0.35, 0.75)}${box}</g>`;
+    } else {
+      out += `<g opacity="0.38">${box}</g>`;
+    }
+  }
+  return out;
+}
+
+/** Before parameters are created (`alloc`), highlight the function name in the expression pane. */
+function callNameHighlight(c: SceneContext): string {
+  const { m, g, P, step, op } = c;
+  if (op?.kind !== 'alloc') return '';
+  const target = m.frames.find(f => f.id === op.frame);
+  if (!target) return '';
+  let span: Span | null = null;
+  const callStep = m.steps.find(s => s.op?.kind === 'call' && s.op.frame === op.frame);
+  if (callStep?.op?.kind === 'call') {
+    const start = callStep.op.span[0];
+    if (step.pane.slice(start, start + target.fn.length) === target.fn) {
+      span = [start, start + target.fn.length];
+    }
+  }
+  if (!span) span = fnNameSpan(step.pane, target.fn);
+  if (!span) return '';
+  const bx = g.tx + span[0] * g.paneChar - 3;
+  const bw = (span[1] - span[0]) * g.paneChar + 6;
+  const box = `<rect x="${round(bx)}" y="${round(g.ty - 32)}" width="${round(bw)}" height="42" rx="6" fill="${P.read}" fill-opacity="0.18" stroke="${P.read}" stroke-width="2"/>`;
+  return c.animate ? `<g opacity="0">${fade(0, 1, 0.18, 0)}${box}</g>` : box;
+}
 
 /** At allocation, the header's parameters light, and beams join them to their new cells. */
 function beams(c: SceneContext): string {
@@ -371,7 +471,11 @@ function beams(c: SceneContext): string {
     if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
     out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
   }
-  return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
+  for (const group of g.groups) {
+    if (frameOfKey(group.name) !== op.frame || group.parent) continue;
+    out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+  }
+  return `<g opacity="0">${fade(0, 1, 0.25, 0.28)}${fade(1, 0, 0.35, T.alloc - 0.1)}${out}</g>`;
 }
 
 /** Dashed arcs left of the code, from each waiting call's line to the header it jumped to. */
@@ -387,31 +491,68 @@ function jumps(c: SceneContext): string {
     const to = lineEdge(g, callee.line);
     const x = g.code.x + 8;
     const bend = x - 14 - 6 * k;
-    const d = `M ${x} ${from} C ${bend} ${from}, ${bend} ${to}, ${x + 4} ${to}`;
+    const tipX = x + 4;
+    const tipY = to;
+    // Align the arrowhead with the incoming tail of the Bezier curve rather than a flat horizontal.
+    const t = 0.88;
+    const u = 1 - t;
+    const px = u * u * u * x + 3 * u * u * t * bend + 3 * u * t * t * bend + t * t * t * tipX;
+    const py = u * u * u * from + 3 * u * u * t * from + 3 * u * t * t * to + t * t * t * tipY;
+    const dx = tipX - px;
+    const dy = tipY - py;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+    const endX = tipX - ux * 4;
+    const endY = tipY - uy * 4;
+    const d = `M ${round(x)} ${round(from)} C ${round(bend)} ${round(from)}, ${round(bend)} ${round(to)}, ${round(endX)} ${round(endY)}`;
     const fresh = c.animate && c.op?.kind === 'enter' && c.op.frame === callee.id;
-    const arc =
-      `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>` +
-      `<path d="M -7 -4.5 L 0 0 L -7 4.5 Z" fill="${P.read}" transform="translate(${x + 4} ${to})"/>`;
-    out += fresh ? `<g opacity="0">${fade(0, 1, 0.4, 0.1)}${arc}</g>` : arc;
+    const head = `<path d="M -8 -4.5 L 0 0 L -8 4.5 Z" fill="${P.read}" transform="translate(${round(tipX)} ${round(tipY)}) rotate(${round(angle)})"/>`;
+    if (fresh) {
+      out +=
+        `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="2" opacity="0.85" data-grow="0.05"/>` +
+        `<g opacity="0">${fade(0, 1, 0.15, 0.55)}${head}</g>`;
+    } else {
+      out +=
+        `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>` +
+        head;
+    }
   });
   return out;
 }
 
-/** The `return;` or `return 0;` the code leaves implicit, as a pill above the closing brace. */
-function implicitReturn(c: SceneContext): string {
-  const { m, g, P, step } = c;
+interface ImplicitReturnPill {
+  x: number;
+  y: number;
+  w: number;
+  size: number;
+  label: string;
+}
+
+function implicitReturnGeom(c: SceneContext): ImplicitReturnPill | null {
+  const { m, g, step } = c;
   const frame = m.frames.find(f => f.id === (step.frame ?? 'main'));
-  if (!frame || step.line !== frame.end || step.op || !/^return\b/.test(step.pane)) return '';
+  if (!frame || step.line !== frame.end || step.op || !/^return\b/.test(step.pane)) return null;
   const label = step.pane + ';';
   const size = CODE_SIZE * 0.7;
   const w = label.length * size * 0.6 + 16;
   const x = codeX(g, frame.end, 0) + 4 * CODE_CHAR;
   const y = g.lineY(frame.end) - CODE_SIZE - 14;
+  return { x, y, w, size, label };
+}
+
+/** The `return;` or `return 0;` the code leaves implicit, as a pill above the closing brace. */
+function implicitReturn(c: SceneContext): string {
+  const pillGeom = implicitReturnGeom(c);
+  if (!pillGeom) return '';
+  const { m, P } = c;
+  const { x, y, w, size, label } = pillGeom;
   const pill =
     `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" ` +
     `fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/>` +
     `<text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
-  return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${pill}</g>` : pill;
+  return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill}</g>` : pill;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -509,10 +650,19 @@ function callFlights(c: SceneContext): string {
   }
   if (op.kind === 'return' && 'value' in op) {
     const s = prev.stack?.at(-1);
-    const frame = c.g.frames.find(f => f.id === op.frame);
-    if (!s || !frame) return '';
-    // Out of the callee's frame, into where its call stood in the caller's pane.
+    if (!s) return '';
+    // From the evaluated return expression in the callee's pane, arcing into where the call stood.
     const ex = centre([s.call[0], s.call[0] + op.value.length]);
+    const retPrefix = /^return\s+/.exec(prev.pane);
+    if (retPrefix) {
+      const valStart = retPrefix[0].length;
+      const sx = centre([valStart, valStart + op.value.length]);
+      const midX = (sx + ex) / 2;
+      const peakY = ty - 64;
+      return valueBox(c, op.value, P.read, `M ${p(sx, ty)} Q ${p(midX, peakY)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
+    }
+    const frame = c.g.frames.find(f => f.id === op.frame);
+    if (!frame) return '';
     const sx = frame.x + frame.w / 2;
     const sy = frame.y + frame.h - 20;
     return valueBox(c, op.value, P.read, `M ${p(sx, sy)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
@@ -538,7 +688,11 @@ function callPane(c: SceneContext): string {
       `<g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`
     );
   }
-  return pane(c, copying);
+  const pill = copying ? implicitReturnGeom(c) : null;
+  const copyOrigin: CopyOrigin | undefined = pill
+    ? { x: pill.x + 8, y: pill.y + pill.size + 1, scale: pill.size / c.g.paneSize }
+    : undefined;
+  return pane(c, copying, copyOrigin) + callNameHighlight(c);
 }
 
 function previousPane(c: SceneContext): string {
@@ -555,10 +709,9 @@ export function scene(c: SceneContext): string {
   const oldLine = lineChanged && prev ? prev.line : null;
   return (
     hatch(c) +
-    code(c, oldLine) +
+    code(c, oldLine, fnHighlights(c), implicitReturn(c)) +
     jumps(c) +
     beams(c) +
-    implicitReturn(c) +
     stackTethers(c) +
     tether(c, oldLine) +
     frames(c) +

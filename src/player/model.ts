@@ -374,6 +374,12 @@ export function activeVariables(m: PreparedModel, i: number): Set<string> {
   for (const name of [op?.name, op?.target, op?.via]) {
     if (name) active.add(name.split('.')[0]);
   }
+  if (step.op?.kind === 'alloc') {
+    const frame = step.op.frame;
+    for (const v of m.trace.variables) {
+      if (v.param && (v.frame ?? 'main') === frame) active.add(scoped(v.name, v.frame));
+    }
+  }
   return active;
 }
 

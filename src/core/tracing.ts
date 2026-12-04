@@ -1060,6 +1060,16 @@ class Reductions {
         return [value, null];
       }
       if (kind === 'InitListExpr') {
+        // Direct-list-initialization from a single expression of the same record type
+        // (e.g. `Vector v2 { multiply(v, 2) };` with C++17 copy elision).
+        if (
+          !array &&
+          children.length === 1 &&
+          !pointerDepth(children[0], this.records) &&
+          recordName(children[0]) === record.name
+        ) {
+          return this.rvalue(children[0]);
+        }
         const value: State = {};
         // The semantic list for std::array contains one backing C array. Clang's
         // JSON puts a filler followed by the explicit items in array_filler when short.
@@ -1729,7 +1739,15 @@ function analyzeStatement(
     }
     const varChildren = variable.inner ?? [];
     root = varChildren.length > 0 ? varChildren[0] : null;
-    if (!record && root && root.kind === 'InitListExpr' && (root.inner ?? []).length === 1) {
+    if (
+      root &&
+      root.kind === 'InitListExpr' &&
+      (root.inner ?? []).length === 1 &&
+      (!record ||
+        (!arrayType(record) &&
+          !pointerDepth(root.inner![0], records) &&
+          recordName(root.inner![0]) === record))
+    ) {
       root = root.inner![0];
     }
     while (

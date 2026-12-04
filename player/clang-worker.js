@@ -3965,6 +3965,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           return [value2, null];
         }
         if (kind === "InitListExpr") {
+          if (!array && children.length === 1 && !pointerDepth(children[0], this.records) && recordName(children[0]) === record.name) {
+            return this.rvalue(children[0]);
+          }
           const value2 = {};
           const storage = array ? children[0] : null;
           const elements = array ? ((_g = storage == null ? void 0 : storage.array_filler) == null ? void 0 : _g.slice(1)) ?? (storage == null ? void 0 : storage.inner) ?? [] : children;
@@ -4466,7 +4469,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       }
       const varChildren = variable.inner ?? [];
       root = varChildren.length > 0 ? varChildren[0] : null;
-      if (!record && root && root.kind === "InitListExpr" && (root.inner ?? []).length === 1) {
+      if (root && root.kind === "InitListExpr" && (root.inner ?? []).length === 1 && (!record || !arrayType(record) && !pointerDepth(root.inner[0], records) && recordName(root.inner[0]) === record)) {
         root = root.inner[0];
       }
       while (reference2 && root && root.castKind === "NoOp" && (root.inner ?? []).length === 1) {

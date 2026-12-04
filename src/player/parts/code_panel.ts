@@ -25,7 +25,7 @@ export function spanBoxes(g: Geometry, line: number, span: Span): [number, numbe
   });
 }
 
-export function code(c: SceneContext, oldLine: number | null): string {
+export function code(c: SceneContext, oldLine: number | null, underlay = '', overlay = ''): string {
   const { m, g, P, step, op } = c;
   const x = g.code.x;
   const panel = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
@@ -55,7 +55,7 @@ export function code(c: SceneContext, oldLine: number | null): string {
       );
     }
   }
-  out += stripe + highlight;
+  out += stripe + highlight + underlay;
   m.source.forEach((source, i) => {
     out += text(x + 22, g.lineY(i), i + 1, 18, P.muted);
     const definition = /^\s*struct\b/.test(source);
@@ -80,7 +80,7 @@ export function code(c: SceneContext, oldLine: number | null): string {
         `stroke="${P.muted}" stroke-width="1.6" stroke-dasharray="1.5 3.5" stroke-linecap="round" opacity="0.6"/>`;
     }
   }
-  return panel + (c.scroll ? scrolling(c, out, c.scroll) : out);
+  return panel + (c.scroll ? scrolling(c, out + overlay, c.scroll) : out + overlay);
 }
 
 /**

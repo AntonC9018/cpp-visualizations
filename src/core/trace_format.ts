@@ -480,7 +480,7 @@ export function contiguous(cells: Array<{ address: number; size: number }>): boo
     const higher = sorted[i + 1];
     if (!higher) return true;
     const gap = higher.address - lower.address - lower.size;
-    return 0 <= gap && gap < lower.size;
+    return 0 <= gap && gap < Math.max(lower.size, higher.size);
   });
 }
 
