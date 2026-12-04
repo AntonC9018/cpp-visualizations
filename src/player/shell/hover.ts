@@ -4,12 +4,16 @@ import type { Geometry, TypeTarget } from '../geometry.ts';
 import type { PreparedModel } from '../model.ts';
 import { esc } from '../svg.ts';
 
+type Pointer = Pick<PointerEvent, 'clientX' | 'clientY'>;
+
 export class Hover {
   svg: SVGSVGElement;
   typeBox: HTMLDivElement;
   shownType: TypeTarget | null = null;
   private m: PreparedModel;
   private getGeometry: () => Geometry | undefined;
+  /** Where the pointer last was over the stage, while it is. */
+  private pointer: Pointer | null = null;
 
   constructor(
     svg: SVGSVGElement,
@@ -21,9 +25,18 @@ export class Hover {
     this.typeBox = typeBox;
     this.m = m;
     this.getGeometry = getGeometry;
-    svg.addEventListener('pointermove', event => this.handle(event));
-    svg.addEventListener('pointerdown', event => this.handle(event));
-    svg.addEventListener('pointerleave', () => this.handle(null));
+    const track = (event: PointerEvent | null): void => {
+      this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
+      this.handle(this.pointer);
+    };
+    svg.addEventListener('pointermove', track);
+    svg.addEventListener('pointerdown', track);
+    svg.addEventListener('pointerleave', () => track(null));
+  }
+
+  /** Reads what is under a still pointer again, after a redraw changed what the stage shows. */
+  refresh(): void {
+    this.handle(this.pointer);
   }
 
   clear(): void {
@@ -31,7 +44,7 @@ export class Hover {
     this.typeBox.hidden = true;
   }
 
-  handle(event: PointerEvent | null): void {
+  handle(event: Pointer | null): void {
     const g = this.getGeometry();
     const targets = g ? g.typeTargets : [];
     let hit: TypeTarget | null = null;

@@ -252,6 +252,7 @@ export class Player {
       controls: this.transport.controls,
       onLayoutChange: () => this.hover.clear(),
     });
+    this.hover.refresh();
     this.update(description);
   }
 
