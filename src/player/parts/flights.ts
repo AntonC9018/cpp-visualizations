@@ -7,6 +7,12 @@ import { arrival, departure } from '../model.ts';
 import { rect, round, text } from '../svg.ts';
 import type { SceneContext } from './focus.ts';
 
+/** A value in flight: boxed in its colour, centred on the origin. */
+export function valueToken(c: SceneContext, value: string, color: string): string {
+  const half = Math.max(28, (String(value).length * c.g.paneChar) / 2 + 12);
+  return rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) + text(0, 11, value, c.g.paneSize, c.P.fg, 'middle');
+}
+
 export function valueBox(
   c: SceneContext,
   value: string,
@@ -16,7 +22,6 @@ export function valueBox(
   travel: number,
   end: number
 ): string {
-  const half = Math.max(28, (String(value).length * c.g.paneChar) / 2 + 12);
   return flight({
     path,
     begin,
@@ -24,9 +29,7 @@ export function valueBox(
     end,
     fadeIn: 0.12,
     hideAt: end,
-    token:
-      rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) +
-      text(0, 11, value, c.g.paneSize, c.P.fg, 'middle'),
+    token: valueToken(c, value, color),
     trail: {
       color,
       width: 3,
@@ -76,7 +79,8 @@ export function transfers(c: SceneContext): string {
       at
     );
   }
-  if (op.kind === 'write') {
+  // An argument passed flies into its parameter as a written value into its variable.
+  if (op.kind === 'write' || op.kind === 'pass') {
     const sx = spanCentre(op.span);
     const [ex, ey] = valueCentre(g.box(op.name)!);
     return valueBox(

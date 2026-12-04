@@ -11,7 +11,6 @@ import {
   labelWidth,
 } from '../geometry.ts';
 import {
-  type WalkingOperation,
   arrival,
   continuesOperator,
   fills,
@@ -165,8 +164,10 @@ export function memory(c: SceneContext): string {
     out += dim(c, cell.name, markup);
   }
   if (op && (op.kind === 'read' || op.kind === 'write' || op.kind === 'addr')) {
-    out += chainHighlight(c, op, at);
+    out += chainHighlight(c, op.kind === 'write' ? P.write : P.read, walkOf(op), at);
   }
+  // An argument fills its parameter as a write fills its variable.
+  if (op && op.kind === 'pass') out += chainHighlight(c, P.write, [op.name], at);
   if (op && op.kind === 'deref') {
     out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target)!, P.fg)}</g>`;
   }
@@ -185,10 +186,8 @@ export function memory(c: SceneContext): string {
 }
 
 /** Reading, writing or taking the address of `a.f[0]` outlines `a`, then `a.f`, then `a.f[0]`. */
-export function chainHighlight(c: SceneContext, op: WalkingOperation, at: number): string {
-  const { g, P } = c;
-  const color = op.kind === 'write' ? P.write : P.read;
-  const levels = walkOf(op);
+export function chainHighlight(c: SceneContext, color: string, levels: string[], at: number): string {
+  const { g } = c;
   const windows = memoryWalk(levels, at);
   return levels
     .map((level, k) => {
