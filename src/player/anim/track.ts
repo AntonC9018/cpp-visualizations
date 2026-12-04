@@ -91,18 +91,62 @@ function formatSplines(eases: readonly CubicBezier[], segmentCount: number): str
   if (eases.length !== segmentCount) {
     throw new RangeError(`SMIL ease count (${eases.length}) must match segment count (${segmentCount})`);
   }
-  return eases
-    .map((e, i) => {
-      assertBezier(e, `ease[${i}]`);
-      return e.join(' ');
-    })
-    .join(';');
+  const parts: string[] = [];
+  for (let i = 0; i < segmentCount; i++) {
+    const ease = eases[i];
+    assertBezier(ease, `ease[${i}]`);
+    parts.push(ease.join(' '));
+  }
+  return parts.join(';');
 }
 
-function formatExtraAttrs(attrs?: Record<string, string | undefined>): string {
+const VALUE_RESERVED = [
+  'attributeName',
+  'from',
+  'to',
+  'dur',
+  'begin',
+  'calcMode',
+  'keyTimes',
+  'keySplines',
+  'fill',
+] as const;
+
+const TRANSFORM_RESERVED = [
+  'attributeName',
+  'type',
+  'values',
+  'from',
+  'to',
+  'keyTimes',
+  'calcMode',
+  'keySplines',
+  'begin',
+  'dur',
+  'fill',
+] as const;
+
+const MOTION_RESERVED = [
+  'begin',
+  'dur',
+  'path',
+  'keyPoints',
+  'keyTimes',
+  'calcMode',
+  'keySplines',
+  'fill',
+] as const;
+
+function formatExtraAttrs(
+  attrs: Record<string, string | undefined> | undefined,
+  reserved: readonly string[]
+): string {
   if (!attrs) return '';
   let out = '';
   for (const [k, v] of Object.entries(attrs)) {
+    if (reserved.includes(k)) {
+      throw new RangeError(`SMIL extra attribute "${k}" is emitted by the animation itself`);
+    }
     if (v === undefined) continue;
     assertCleanString(k, 'attr key');
     assertCleanString(v, `attr ${k}`);
@@ -142,7 +186,7 @@ export function animateValue(opts: AnimateValueOptions): string {
   return (
     `<animate attributeName="${opts.attributeName}" from="${fromStr}" to="${toStr}" ` +
     `dur="${opts.dur}s" begin="${round(begin)}s" ` +
-    `calcMode="spline" keyTimes="0;1" keySplines="${ease.join(' ')}"${formatExtraAttrs(opts.attrs)} fill="freeze"/>`
+    `calcMode="spline" keyTimes="0;1" keySplines="${ease.join(' ')}"${formatExtraAttrs(opts.attrs, VALUE_RESERVED)} fill="freeze"/>`
   );
 }
 
@@ -177,12 +221,16 @@ export function animateTransform(opts: AnimateTransformOptions): string {
 
   if ('values' in opts) {
     assertKeyTimes(opts.times, opts.values.length);
-    const valuesStr = opts.values.map((v, i) => formatRawVal(v, `values[${i}]`)).join(';');
+    const values: string[] = [];
+    for (let i = 0; i < opts.values.length; i++) {
+      values.push(formatRawVal(opts.values[i], `values[${i}]`));
+    }
+    const valuesStr = values.join(';');
     const splinesStr = formatSplines(opts.ease, opts.values.length - 1);
     return (
       `<animateTransform attributeName="transform" type="${opts.type}" values="${valuesStr}" ` +
       `keyTimes="${opts.times.join(';')}" calcMode="spline" keySplines="${splinesStr}" ` +
-      `begin="${round(begin)}s" dur="${opts.dur}s"${formatExtraAttrs(opts.attrs)} fill="freeze"/>`
+      `begin="${round(begin)}s" dur="${opts.dur}s"${formatExtraAttrs(opts.attrs, TRANSFORM_RESERVED)} fill="freeze"/>`
     );
   }
 
@@ -196,7 +244,7 @@ export function animateTransform(opts: AnimateTransformOptions): string {
   }
   return (
     `<animateTransform attributeName="transform" type="${opts.type}" from="${fromStr}" to="${toStr}" ` +
-    `begin="${round(begin)}s" dur="${opts.dur}s"${timing}${formatExtraAttrs(opts.attrs)} fill="freeze"/>`
+    `begin="${round(begin)}s" dur="${opts.dur}s"${timing}${formatExtraAttrs(opts.attrs, TRANSFORM_RESERVED)} fill="freeze"/>`
   );
 }
 
@@ -235,7 +283,7 @@ export function animateMotion(opts: AnimateMotionOptions): string {
   } else {
     const easeList: readonly CubicBezier[] =
       opts.ease === undefined || opts.ease === null
-        ? [STANDARD]
+        ? Array.from({ length: keyPoints.length - 1 }, () => STANDARD)
         : typeof opts.ease[0] === 'number'
           ? [opts.ease as CubicBezier]
           : (opts.ease as readonly CubicBezier[]);
@@ -245,7 +293,7 @@ export function animateMotion(opts: AnimateMotionOptions): string {
 
   const beginAttr = hasBegin ? ` begin="${round(opts.begin!)}s"` : '';
   return (
-    `<animateMotion${formatExtraAttrs(opts.attrs)}${beginAttr} dur="${round(opts.dur)}s" ` +
+    `<animateMotion${formatExtraAttrs(opts.attrs, MOTION_RESERVED)}${beginAttr} dur="${opts.dur}s" ` +
     `path="${opts.path}" keyPoints="${keyPoints.join(';')}"${modeAttrs} fill="freeze"/>`
   );
 }

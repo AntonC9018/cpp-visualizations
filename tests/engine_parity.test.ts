@@ -250,10 +250,10 @@ let chromiumPage: Page;
 let webkitPage: Page;
 
 before(async () => {
-  [chromiumBrowser, webkitBrowser] = await Promise.all([
-    chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined }),
-    webkit.launch(),
-  ]);
+  chromiumBrowser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+  });
+  webkitBrowser = await webkit.launch();
   [chromiumPage, webkitPage] = await Promise.all([
     chromiumBrowser.newPage({ viewport: { width: 1100, height: 900 } }),
     webkitBrowser.newPage({ viewport: { width: 1100, height: 900 } }),
