@@ -399,10 +399,12 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
   const x = at.x + 12;
   const y = at.y + at.h / 2 + size * 0.36;
   return (
+    `<g class="cv-suspended">` +
     `<rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" ` +
     `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` +
     rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, 'none', 4) +
-    colored(callerContext(c, s), x, y, s.pane, size)
+    colored(callerContext(c, s), x, y, s.pane, size) +
+    `</g>`
   );
 }
 
@@ -548,13 +550,15 @@ export function scene(c: SceneContext): string {
 const fnOf = (c: SceneContext, frame: string): string => c.m.frames.find(f => f.id === frame)?.fn ?? frame;
 
 export function describe(c: SceneContext): string {
-  const { S, op } = c;
+  const { S } = c;
+  // `c.op` is null on a settled step; the description is of the step all the same.
+  const op = c.step.op;
   if (op?.kind === 'alloc' || op?.kind === 'call' || op?.kind === 'enter' || op?.kind === 'return') {
     return format(S[op.kind], { ...op, frame: fnOf(c, op.frame) });
   }
   if (op?.kind === 'pass') return format(S.pass, { ...op, name: codeName(op.name.split('@')[0]) });
   if (op && 'name' in op && typeof op.name === 'string') {
-    return describeStep({ ...c, op: { ...op, name: op.name.replace(/@[^.]+/, '') } as TraceStep['op'] });
+    return describeStep({ ...c, step: { ...c.step, op: { ...op, name: op.name.replace(/@[^.]+/, '') } as TraceStep['op'] } });
   }
   return describeStep(c);
 }

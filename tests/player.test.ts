@@ -1670,3 +1670,121 @@ test('every animated step finishes all SMIL animations within its animation budg
   }
   assert.deepEqual(overruns, []);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Function calls
+
+const callsPage = (...fixtures: string[]): string =>
+  PAGE.replace(
+    `<div class="course-visualization"><script type="application/json">${trace}</script></div>`,
+    fixtures
+      .map(
+        name =>
+          `<div class="course-visualization"><script type="application/json">${read(
+            `fixtures/${name}.json`
+          ).replace(/</g, '\\u003c')}</script></div>`
+      )
+      .join('')
+  );
+
+const showCalls = async (...fixtures: string[]): Promise<void> => {
+  await page.setContent(callsPage(...fixtures));
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player svg');
+};
+
+/** The first step of `fixture` whose op is of `kind`. */
+const firstOp = (fixture: string, kind: string): number =>
+  (JSON.parse(read(`fixtures/${fixture}.json`)) as ExecutionTrace).steps.findIndex(
+    s => s.op?.kind === kind
+  );
+
+test('calls describe their ops by function and bare parameter name', async () => {
+  await showCalls('calls-ref');
+  const said: Record<string, string> = {};
+  for (const kind of ['alloc', 'pass', 'call', 'enter', 'return']) {
+    const step = firstOp('calls-ref', kind);
+    if (step < 0) continue;
+    await page.evaluate(
+      s => (document.querySelector('.course-visualization') as PlayerElement).cvPlayer.settle(s),
+      step
+    );
+    said[kind] = (await page.locator('.cv-status').textContent()) ?? '';
+  }
+  assert.equal(said.alloc, 'Allocate a frame for reset');
+  assert.equal(said.pass, 'Pass apples into amount');
+  assert.equal(said.call, 'Call reset; the caller waits');
+  assert.equal(said.enter, 'Enter reset');
+  for (const text of Object.values(said)) assert.doesNotMatch(text, /@|#\d/);
+});
+
+test('each caller waiting on the stack shows one suspended pane', async () => {
+  await showCalls('calls-ref');
+  const counts = await page.evaluate(() => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+      m: { steps: Array<{ stack?: unknown[] }> };
+      svg: SVGSVGElement;
+      settle(step: number): void;
+    };
+    return p.m.steps.map((step, i) => {
+      p.settle(i);
+      return [step.stack?.length ?? 0, p.svg.querySelectorAll('.cv-suspended').length];
+    });
+  });
+  assert.ok(counts.some(([waiting]) => waiting > 0));
+  for (const [waiting, shown] of counts) assert.equal(shown, waiting);
+});
+
+test('a reference parameter draws a dashed cell', async () => {
+  await showCalls('calls-ref');
+  const step = firstOp('calls-ref', 'enter');
+  const dashed = await page.evaluate(s => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    p.settle(s);
+    return p.svg.querySelectorAll('[stroke-dasharray="7 5"]').length;
+  }, step);
+  assert.ok(dashed >= 1, 'the reference cell is dashed');
+});
+
+test('two call players on one page keep their own hatch patterns', async () => {
+  await showCalls('calls-reuse', 'calls-add');
+  const ids = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.cv-player')).map(root =>
+      Array.from(root.querySelectorAll('pattern')).map(p => p.id)
+    )
+  );
+  assert.equal(ids.length, 2);
+  const all = ids.flat();
+  assert.equal(new Set(all).size, all.length, 'pattern ids are unique on the page');
+  const refs = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.cv-player')).every(root =>
+      Array.from(root.querySelectorAll('[fill^="url(#"]')).every(el =>
+        root.querySelector(el.getAttribute('fill')!.slice(4, -1))
+      )
+    )
+  );
+  assert.ok(refs, 'every pattern fill resolves inside its own player');
+});
+
+test('hovering a callee frame bookkeeping sliver explains the saved bp and return address', async () => {
+  await showCalls('calls-ref');
+  const step = firstOp('calls-ref', 'enter');
+  const at = await page.evaluate(s => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+      svg: SVGSVGElement;
+      settle(step: number): void;
+      stage: { shown?: Geometry; g: Geometry };
+    };
+    p.settle(s);
+    const g = p.stage.shown ?? p.stage.g;
+    const t = g.typeTargets.find(target => (target as { note?: string }).note);
+    if (!t) return null;
+    const point = new DOMPoint(t.x + t.w / 2, t.y + t.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+    return { x: point.x, y: point.y };
+  }, step);
+  assert.ok(at, 'the sliver has a hover target');
+  await page.mouse.move(at.x, at.y);
+  const tip = (await page.locator('.cv-type').textContent()) ?? '';
+  assert.match(tip, /saved bp/);
+  assert.match(tip, /return address \(main:6\)/);
+});
