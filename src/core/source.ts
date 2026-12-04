@@ -248,6 +248,8 @@ export class SourceFile {
   readonly program: string;
   readonly replayPreamble: string;
   readonly tokens: SourceToken[];
+  /** How many of `tokens` precede main: the declarations the replay preamble repeats. */
+  private readonly globalTokens: number;
   readonly fragment: boolean;
   /** The index of the first token of `main`'s body. */
   readonly bodyStart: number;
@@ -303,12 +305,28 @@ export class SourceFile {
       let globals = 0;
       for (let i = 0; i < main.name; i++) {
         depth += tokens[i].kind === 'l_brace' ? 1 : tokens[i].kind === 'r_brace' ? -1 : 0;
-        if (depth === 0 && tokens[i].kind === 'semi') globals = i + 1;
+        // A function body ends a declaration at its brace, a struct at its semicolon.
+        if (depth === 0 && (tokens[i].kind === 'semi' || tokens[i].kind === 'r_brace')) globals = i + 1;
       }
+      this.globalTokens = globals;
       this.replayPreamble = this.lexed.includes + tokens.slice(0, globals).map(spell).join(' ') + '\n';
     } else {
+      this.globalTokens = 0;
       this.replayPreamble = this.lexed.includes + USING_STD;
     }
+  }
+
+  /**
+   * The replay preamble with the program's functions callable in a constant expression:
+   * each is `constexpr`, and the statements at `silenced` (output) are left out.
+   */
+  replayPreambleWith(functions: AstNode[], silenced: Span[]): string {
+    const starts = new Set(functions.map(node => bounds(node)[0]));
+    const kept = this.tokens.slice(0, this.globalTokens)
+      .filter(token => !silenced.some(([start, end]) => start <= token.start && token.end <= end));
+    return this.lexed.includes + kept
+      .map(token => (starts.has(token.start) ? 'constexpr ' : '') + this.program.slice(token.start, token.end))
+      .join(' ') + '\n';
   }
 
   /** Blank a statement while keeping source coordinates and line endings intact. */
@@ -383,7 +401,11 @@ export class SourceFile {
     return signs;
   }
 
-  ast(frontend: CompilerFrontend): [AstNode, number] {
+  /**
+   * Main's body, after the struct definitions before main as declaration statements; how many
+   * of those there are; the functions defined before main, in order; and main itself.
+   */
+  ast(frontend: CompilerFrontend): [AstNode, number, AstNode[], AstNode] {
     const { offsets } = sourceCoordinates(this.program);
     const main = mainAst(frontend, this.program);
     useCharacterOffsets(main, offsets);
@@ -396,7 +418,7 @@ export class SourceFile {
       if (bounds(body)[1] !== this.program.length - 1) {
         throw new Unsupported('declarations outside main are unsupported');
       }
-      return [body, 0];
+      return [body, 0, [], main];
     }
 
     const [start, end] = bounds(main);
@@ -405,9 +427,10 @@ export class SourceFile {
     }
 
     const globals: AstNode[] = [];
+    const functions: AstNode[] = [];
     const leading = this.tokens.filter(token => token.end <= start);
     const spell = (token: SourceToken): string => this.program.slice(token.start, token.end);
-    let records: AstNode[] | null = null;
+    let declarations: AstNode[] | null = null;
     for (let i = 0; i < leading.length;) {
       const token = leading[i];
       const next = leading[i + 1];
@@ -417,20 +440,35 @@ export class SourceFile {
         continue;
       }
       if (token.kind === 'macro') throw new Unsupported('macro-expanded declarations outside main are unsupported');
-      if (token.kind !== 'struct' || next?.kind !== 'identifier') {
-        throw new Unsupported('only struct definitions may precede main');
+      declarations ??= this.globalDeclarations(frontend, token.start, start);
+      const definition = declarations.find(node =>
+        node.kind === 'FunctionDecl' && node.range?.begin?.offset === token.start &&
+        node.inner?.some(child => child.kind === 'CompoundStmt'));
+      if (definition) {
+        if (functions.some(other => other.name === definition.name)) {
+          throw new Unsupported('overloaded functions are not supported');
+        }
+        functions.push(definition);
+        const [, finish] = bounds(definition);
+        i = leading.findIndex(item => item.start >= finish);
+        if (i < 0) i = leading.length;
+        continue;
       }
-      records ??= this.globalRecords(frontend, token.start, start);
-      const record = records.find(node =>
+      if (token.kind !== 'struct' || next?.kind !== 'identifier') {
+        throw new Unsupported('only struct and function definitions may precede main');
+      }
+      const record = declarations.find(node =>
         node.kind === 'CXXRecordDecl' && node.completeDefinition && node.range?.begin?.offset === token.start);
-      if (!record) throw new Unsupported('only struct definitions may precede main');
+      if (!record) throw new Unsupported('only struct and function definitions may precede main');
       const [, finish] = bounds(record);
       const semi = leading.findIndex(item => item.start >= finish);
-      if (semi < 0 || leading[semi].kind !== 'semi') throw new Unsupported('only struct definitions may precede main');
+      if (semi < 0 || leading[semi].kind !== 'semi') {
+        throw new Unsupported('only struct and function definitions may precede main');
+      }
       globals.push({ kind: 'DeclStmt', inner: [record], range: record.range });
       i = semi + 1;
     }
-    return [{ ...body, inner: [...globals, ...(body.inner ?? [])] }, globals.length];
+    return [{ ...body, inner: [...globals, ...(body.inner ?? [])] }, globals.length, functions, main];
   }
 
   /**
@@ -441,7 +479,7 @@ export class SourceFile {
    * is repeated for main. The namespace opens and closes within lines, so `__LINE__` and
    * conditionals spanning the program read as in the program.
    */
-  private globalRecords(frontend: CompilerFrontend, from: number, to: number): AstNode[] {
+  private globalDeclarations(frontend: CompilerFrontend, from: number, to: number): AstNode[] {
     const spell = (token: SourceToken): string => this.program.slice(token.start, token.end);
     const names = new Set<string>();
     let opensStd = false;
@@ -455,6 +493,8 @@ export class SourceFile {
       depth += token.kind === 'l_brace' ? 1 : token.kind === 'r_brace' ? -1 : 0;
       if (depth !== 0) return;
       if (token.kind === 'struct' && leading[i + 1]?.kind === 'identifier') names.add(spell(leading[i + 1]));
+      // A function's name stands before its parameter list, outside any braces.
+      if (token.kind === 'identifier' && leading[i + 1]?.kind === 'l_paren') names.add(spell(token));
       opensStd ||= usesNamespaceStd(leading, i, spell) > 0;
     });
     // Inside the namespace, `::Name` would look past the record it names in the program.
@@ -471,7 +511,7 @@ export class SourceFile {
       nodes = frontend.astDump(probe, GLOBALS_NAMESPACE);
     } catch (error) {
       // The program itself compiled, so the namespace is what broke it, as around an #include.
-      if (error instanceof IllFormed) throw new Unsupported('only struct definitions may precede main');
+      if (error instanceof IllFormed) throw new Unsupported('only struct and function definitions may precede main');
       throw error;
     }
     const namespace = nodes.find(node => node.kind === 'NamespaceDecl' && node.name === GLOBALS_NAMESPACE);
