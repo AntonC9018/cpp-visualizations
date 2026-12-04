@@ -1788,3 +1788,58 @@ test('hovering a callee frame bookkeeping sliver explains the saved bp and retur
   assert.match(tip, /saved bp/);
   assert.match(tip, /return address \(main:6\)/);
 });
+
+/** The ghost values shown at `step` (animated to `seconds`, if given), and any shape drawn over one. */
+const ghostCover = (step: number, seconds: number | null = null): Promise<{ ghosts: string[]; covered: string[] }> =>
+  page.evaluate(
+    ([s, t]) => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        svg: SVGSVGElement;
+        settle(step: number): void;
+        inspect(step: number, seconds: number | null): void;
+      };
+      if (t === null) p.settle(s);
+      else p.inspect(s, t);
+      const ghosts = [...p.svg.querySelectorAll<SVGTextElement>('.cv-ghost')];
+      const covered = ghosts.flatMap(ghost => {
+        const x = Number(ghost.getAttribute('x'));
+        const y = Number(ghost.getAttribute('y')) - Number(ghost.getAttribute('font-size')) / 3;
+        return [...p.svg.querySelectorAll('rect')]
+          .filter(rect => {
+            const fill = rect.getAttribute('fill') ?? 'none';
+            const [rx, ry, rw, rh] = ['x', 'y', 'width', 'height'].map(a => Number(rect.getAttribute(a)));
+            return fill !== 'none' && !fill.startsWith('url(') && rx <= x && x <= rx + rw && ry <= y && y <= ry + rh;
+          })
+          .filter(rect => ghost.compareDocumentPosition(rect) & Node.DOCUMENT_POSITION_FOLLOWING)
+          .map(rect => `${ghost.textContent} under ${rect.outerHTML}`);
+      });
+      return { ghosts: ghosts.map(g => g.textContent ?? ''), covered };
+    },
+    [step, seconds] as const
+  );
+
+test('a returned frame and a stale cell paint their ghost values over the cell', async () => {
+  await showCalls('calls-bump');
+  const ret = firstOp('calls-bump', 'return');
+  for (const [step, seconds] of [[ret + 1, null], [ret, 3]] as const) {
+    const { ghosts, covered } = await ghostCover(step, seconds);
+    assert.deepEqual(ghosts, ['6'], 'the parameter keeps its last value as a ghost');
+    assert.deepEqual(covered, []);
+  }
+  await showCalls('calls-reuse');
+  const { ghosts, covered } = await ghostCover(firstOp('calls-reuse', 'read'));
+  assert.ok(ghosts.includes('42'), 'the reused cell shows the stale value under its ?');
+  assert.deepEqual(covered, []);
+});
+
+test("a waiting caller's pane colours its names as its own frame's", async () => {
+  await showCalls('calls-add');
+  const colours = await page.evaluate(s => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    p.settle(s);
+    const named = [...p.svg.querySelectorAll('.cv-suspended text')].find(t => t.textContent === 's');
+    return { pane: named?.getAttribute('fill'), cell: p.g.leaves.find(leaf => leaf.name === 's')?.color };
+  }, firstOp('calls-add', 'enter'));
+  assert.ok(colours.cell);
+  assert.equal(colours.pane, colours.cell);
+});

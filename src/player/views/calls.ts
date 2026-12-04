@@ -2,14 +2,14 @@
 import { codeName } from '../../core/arrays.ts';
 import type { Span, Suspended, TraceStep } from '../../core/trace_format.ts';
 import { animateTransform } from '../anim/track.ts';
-import { CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
+import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
 import { type PreparedModel, arrival, copies, departure, scoped, stepSeconds } from '../model.ts';
-import { code, tether } from '../parts/code_panel.ts';
+import { code, lineEdge, spanBoxes, tether } from '../parts/code_panel.ts';
 import { transfers, valueBox } from '../parts/flights.ts';
-import type { SceneContext } from '../parts/focus.ts';
+import { type SceneContext, dim } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
-import { memory } from '../parts/memory_cells.ts';
+import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
 import { colored, pane } from '../parts/pane.ts';
 import { fade, format, hide, rect, round, show, text } from '../svg.ts';
@@ -98,10 +98,23 @@ function visible(m: PreparedModel, shown: Shown, name: string): boolean {
   return shown.entered.has(frame) || params(m).has(name.split('.')[0]);
 }
 
+/** The whole geometry each scoped one was cut from, which reads names unqualified. */
+const unscoped = new WeakMap<Geometry, Geometry>();
+const baseOf = (g: Geometry): Geometry => unscoped.get(g) ?? g;
+
+/** `g` with its names read in the frame `frame`, as `a` in `add#1` reads `a@add#1`. */
+function readIn(g: Geometry, frame: string | undefined): Geometry {
+  const base = baseOf(g);
+  const read: Geometry = { ...g, owner: token => base.owner(scoped(token, frame)) };
+  unscoped.set(read, base);
+  return read;
+}
+
 /** The geometry with only what shows at `shown`, its names read in the frame `frame`. */
-function scopedGeometry(m: PreparedModel, g: Geometry, shown: Shown, frame: string | undefined): Geometry {
+function scopedGeometry(m: PreparedModel, whole: Geometry, shown: Shown, frame: string | undefined): Geometry {
+  const g = baseOf(whole);
   const show = (name: string): boolean => visible(m, shown, name);
-  return {
+  const cut: Geometry = {
     ...g,
     leaves: g.leaves.filter(leaf => show(leaf.name)),
     groups: g.groups.filter(group => show(group.name)),
@@ -109,16 +122,25 @@ function scopedGeometry(m: PreparedModel, g: Geometry, shown: Shown, frame: stri
     typeLabels: g.typeLabels.filter(label => show(label.name)),
     tags: g.tags.filter(tag => show(tag.target)),
     frames: g.frames.filter(placed => shown.frames.has(placed.id)),
-    owner: token => g.owner(scoped(token, frame)),
     typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)],
   };
+  unscoped.set(cut, g);
+  return readIn(cut, frame);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Context
 
-function frameOfLine(m: PreparedModel, line: number): string {
-  const frame = m.frames.find(f => f.fn !== 'main' && f.line <= line && line <= f.end);
+/**
+ * The frame a source line names its variables in: the running activation of its function,
+ * else the innermost waiting one, else the function's first, as recursion shares a range.
+ */
+function frameOfLine(m: PreparedModel, step: TraceStep, line: number): string {
+  const covers = (f: PreparedModel['frames'][number] | undefined): boolean =>
+    f !== undefined && f.fn !== 'main' && f.line <= line && line <= f.end;
+  const active = [step.frame, ...(step.stack ?? []).map(s => s.frame).reverse()];
+  const frame =
+    active.map(id => m.frames.find(f => f.id === id)).find(covers) ?? m.frames.find(f => covers(f));
   return frame?.id ?? 'main';
 }
 
@@ -127,19 +149,16 @@ export function resolveContext(c: SceneContext): SceneContext {
   const g = scopedGeometry(c.m, c.g, shown, c.step.frame);
   const lines = new Map<string, Geometry>();
   const lineContext = (line: number): SceneContext => {
-    const frame = frameOfLine(c.m, line);
+    const frame = frameOfLine(c.m, c.step, line);
     let lg = lines.get(frame);
-    if (!lg) lines.set(frame, (lg = { ...g, owner: token => c.g.owner(scoped(token, frame)) }));
+    if (!lg) lines.set(frame, (lg = readIn(g, frame)));
     return { ...c, g: lg };
   };
   return { ...c, g, lineContext };
 }
 
-/** The context a suspended caller's pane is read in. */
-const callerContext = (c: SceneContext, s: Suspended): SceneContext => ({
-  ...c,
-  g: { ...c.g, owner: token => c.g.owner(scoped(token, s.frame)) },
-});
+/** The context a pane of the frame `frame` is read in, as a waiting caller's. */
+const frameContext = (c: SceneContext, frame: string): SceneContext => ({ ...c, g: readIn(c.g, frame) });
 
 /** The context of the step before, for what fades out as this one starts. */
 function previousContext(c: SceneContext): SceneContext | null {
@@ -227,7 +246,10 @@ function frames(c: SceneContext): string {
   return out;
 }
 
-/** What cells still hold, faint, where nothing live does: torn-down and stale values. */
+/**
+ * What cells still hold, faint, where nothing live does: torn-down and stale values. Drawn over
+ * the cells, whose fill would hide them; a cell holding a ghost shows no live value.
+ */
 function ghosts(c: SceneContext): string {
   const { g, P } = c;
   const shown = activations(c.m)[c.index];
@@ -236,14 +258,16 @@ function ghosts(c: SceneContext): string {
     const ghost = shown.ghosts.get(leaf.name);
     if (ghost === undefined) continue;
     const fresh = c.step.values[leaf.name] === ' ';
+    let markup = '';
     // Under a fresh '?', the value it does not hold yet sits hatched behind it.
     if (fresh) {
-      out += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
+      markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
     }
     const size = Math.min(26, (leaf.w - 14) / (ghost.length * 0.6));
-    out +=
-      `<text x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
+    markup +=
+      `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
       `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
+    out += dim(c, leaf.name, markup);
   }
   return out;
 }
@@ -290,9 +314,12 @@ function undefinedRead(c: SceneContext): string {
 function cells(raw: SceneContext): string {
   const c = unghosted(raw);
   const prev = previousContext(c);
-  if (!c.animate || !prev) return ghosts(c) + memory(c) + undefinedRead(c);
-  const before = new Set(prev.g.leaves.map(leaf => leaf.name));
-  const fresh = (name: string): boolean => !before.has(name.split('.')[0]) && !before.has(name);
+  const drawn = (part: SceneContext): string => memory(part) + ghosts(part);
+  if (!c.animate || !prev) return drawn(c) + undefinedRead(c);
+  // A cell or struct shown the step before stays; the rest fade in. Names are full keys, so a
+  // struct's outline is its group's own, never a field's.
+  const before = new Set([...prev.g.leaves, ...prev.g.groups].map(box => box.name));
+  const fresh = (name: string): boolean => !before.has(name);
   const only = (keep: (name: string) => boolean): Geometry => ({
     ...c.g,
     leaves: c.g.leaves.filter(leaf => keep(leaf.name)),
@@ -304,9 +331,9 @@ function cells(raw: SceneContext): string {
   const appearing = { ...c, g: only(fresh), op: null };
   const begin = c.op?.kind === 'enter' ? 0.4 : 0.3;
   return (
-    ghosts(c) +
-    memory(old) +
-    `<g opacity="0">${fade(0, 1, 0.45, begin)}${ghosts(appearing)}${memory(appearing)}</g>` +
+    gaps(c, CELL) +
+    drawn(old) +
+    `<g opacity="0">${fade(0, 1, 0.45, begin)}${drawn(appearing)}</g>` +
     undefinedRead(c)
   );
 }
@@ -333,20 +360,19 @@ function beams(c: SceneContext): string {
   const frame = m.frames.find(f => f.id === op.frame)!;
   const span = paramSpan(m.source[frame.line]);
   if (!span) return '';
-  const x0 = codeX(g, frame.line, span[0]);
-  const x1 = codeX(g, frame.line, span[1]);
-  const y = g.lineY(frame.line);
-  let out = `<rect x="${round(x0 - 3)}" y="${y - 30}" width="${round(x1 - x0 + 6)}" height="40" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`;
+  // A box on each row the parameters wrap onto; the beams leave the last one's end.
+  const boxes = spanBoxes(g, frame.line, span);
+  if (!boxes.length) return '';
+  let out = boxes
+    .map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`)
+    .join('');
+  const [bx, by, bw, bh] = boxes.at(-1)!;
   for (const leaf of g.leaves) {
     if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
-    out += `<path d="M ${round(x1 + 4)} ${y - 10} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+    out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
   }
   return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
 }
-
-/** Where a line's arcs and tethers leave the code: at the line, or the window's edge past it. */
-const lineEdge = (g: Geometry, line: number): number =>
-  Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, g.lineY(line) - 10));
 
 /** Dashed arcs left of the code, from each waiting call's line to the header it jumped to. */
 function jumps(c: SceneContext): string {
@@ -403,7 +429,7 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
     `<rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" ` +
     `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` +
     rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, 'none', 4) +
-    colored(callerContext(c, s), x, y, s.pane, size) +
+    colored(frameContext(c, s.frame), x, y, s.pane, size) +
     `</g>`
   );
 }
@@ -434,7 +460,7 @@ function paneStack(c: SceneContext): string {
       `<g>${fade(1, 0, 0.25, T.call - 0.25)}<g>` +
       animateTransform({ type: 'translate', from: '0 0', to: `${round(dx)} ${round(dy)}`, dur: T.call - 0.1 }) +
       `<g>${animateTransform({ type: 'scale', from: 1, to: k, dur: T.call - 0.1 })}` +
-      colored(callerContext(c, prev.stack?.at(-1) ?? { frame: prev.frame ?? 'main', line: prev.line, pane: prev.pane, call: op.span }), g.tx, g.ty, prev.pane) +
+      colored(frameContext(c, prev.frame ?? 'main'), g.tx, g.ty, prev.pane) +
       '</g></g></g>';
   }
   if (c.animate && op?.kind === 'return' && prev) {
@@ -504,7 +530,7 @@ function callPane(c: SceneContext): string {
     // The callee's pane gives way to the caller's, its call lit until the value lands in it.
     const at = arrival(op);
     const caller: TraceStep = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
-    const calling = callerContext({ ...c, step: caller, op: null, prev: null }, waiting);
+    const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
     return (
       `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g>` +
       `<g>${fade(1, 0, 0.3, 0.15)}${previousPane(c)}</g>` +
