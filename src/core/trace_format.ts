@@ -1459,6 +1459,12 @@ function checkFrameOperation(
         `${where}.value`,
         `is not the address of ${op.target}`
       );
+    } else {
+      check(
+        !Object.hasOwn(step.targets, op.name),
+        `${where}.target`,
+        `${op.name} points to ${step.targets[op.name]}, which the pass does not name`
+      );
     }
     checkMemory({ ...op, kind: 'write' }, step, previous, storage, where);
     return;
@@ -1473,7 +1479,7 @@ function checkFrameOperation(
     const span = checkSpan(op.span, previous.pane, `${where}.span`);
     const covered = previous.pane.slice(span[0], span[1]);
     check(
-      covered.startsWith(`${frame!.fn}(`) && covered.endsWith(')'),
+      new RegExp(`^${escapeRegExp(frame!.fn)}\\s*\\(`).test(covered) && covered.endsWith(')'),
       `${where}.span`,
       `does not cover ${frame!.fn}(…)`
     );
@@ -1524,8 +1530,9 @@ function checkFrameOperation(
   );
   check((step.frame ?? 'main') === top.frame, `${where}.frame`, `expected ${top.frame}`);
   check(step.line === top.line, `${where}.line`, `expected ${top.line}`);
+  const before = top.pane.slice(0, top.call[0]);
   const expectedPane = hasValue
-    ? top.pane.slice(0, top.call[0]) + op.value + top.pane.slice(top.call[1])
+    ? before + separated(before, op.value) + top.pane.slice(top.call[1])
     : top.pane;
   check(step.pane === expectedPane, `${where}.pane`, 'must resume the caller with the call replaced');
   check(deepEqual(step.stack ?? [], stack.slice(0, -1)), `${where}.stack`, 'must pop the caller');
@@ -1716,10 +1723,18 @@ function checkChanges(
       );
     }
   }
+  // A plain step declares only the running frame's variables: a returned frame stays null
+  // until an alloc or enter brings it back.
+  let declarable: Set<string> | null = null;
+  const declares = (name: string): boolean => {
+    declarable ??= new Set(storage.frameCells(step.frame ?? 'main'));
+    return declarable.has(name);
+  };
   for (const [name, value] of Object.entries(step.values)) {
     const old = previous.values[name];
     check(
-      Object.is(value, old) || written.has(name) || (!step.op && old === null && value === UNKNOWN),
+      Object.is(value, old) || written.has(name) ||
+        (!step.op && old === null && value === UNKNOWN && declares(name)),
       `${where}.values.${name}`,
       'only a write, or a declaration ("?"), changes a value'
     );
@@ -2189,7 +2204,7 @@ function isWordChar(ch: string): boolean {
  * `text` as it stands after `before`: in parentheses where its sign would join the operator
  * before it into another token, as `8-(-2)` rather than `8--2`.
  */
-function separated(before: string, text: string): string {
+export function separated(before: string, text: string): string {
   const sign = before.at(-1);
   return (sign === '-' || sign === '+') && text.startsWith(sign) ? `(${text})` : text;
 }
@@ -2266,6 +2281,9 @@ export class Builder {
   }
 
   _find(token: string): number {
+    if (token === '') {
+      throw new Error(`an empty token is not in ${pyRepr(this.pane)}`);
+    }
     let pattern = escapeRegExp(token);
     if (isWordChar(token[0])) {
       pattern = '(?<![\\w.>])' + pattern;
@@ -2347,7 +2365,7 @@ export class Builder {
   }
 
   deref(token: string, target: string, via: string): this {
-    const span = this._replace(token, target);
+    const span = this._replace(token, codeName(target));
     this._carry(span, null);
     this._add({ kind: 'deref', target, via, span });
     return this;
@@ -2385,19 +2403,19 @@ export class Builder {
     if (this.pending === null) {
       throw new Error('no allocated frame to pass an argument to');
     }
-    const cell = this.cells[name];
-    if (!cell) {
+    const parameter = this.variables.find(variable => variableKey(variable) === name);
+    if (!parameter) {
       throw new Error(`unknown variable ${pyRepr(name)}`);
     }
     const span = this._replace(token ?? value, value);
-    if ('ref' in cell && cell.ref) {
+    if ('ref' in parameter && parameter.ref) {
       if (target === null) {
         throw new Error(`the reference ${name} needs its target`);
       }
       this.values[name] = this._address(target);
       this.targets[name] = target;
     } else if (target !== null) {
-      if (cell.kind !== 'ptr') {
+      if (parameter.kind !== 'ptr') {
         throw new Error(`${name} is not a pointer`);
       }
       this.values[name] = this._address(target);
@@ -2440,7 +2458,8 @@ export class Builder {
     return this;
   }
 
-  ret(frameId: string, value: string | null = null): this {
+  /** `frameId` returns `value`; a returned pointer names its pointee as `target`. */
+  ret(frameId: string, value: string | null = null, target: string | null = null): this {
     if (this.stack.length === 0) {
       throw new Error('no caller to return to');
     }
@@ -2451,11 +2470,12 @@ export class Builder {
     }
     this.frame = top.frame === 'main' ? null : top.frame;
     this.line = top.line;
+    const before = top.pane.slice(0, top.call[0]);
     this.pane =
       value === null
         ? top.pane
-        : top.pane.slice(0, top.call[0]) + value + top.pane.slice(top.call[1]);
-    this.carry = null;
+        : before + separated(before, value) + top.pane.slice(top.call[1]);
+    this.carry = target === null ? null : ['address', target];
     this._add({ kind: 'return', frame: frameId, ...(value !== null ? { value } : {}) });
     return this;
   }

@@ -16,7 +16,10 @@ import {
   type LayoutTrace,
   Builder,
   type TraceStep,
+  type TraceVariable,
+  field,
   scalar,
+  struct,
   validate,
 } from '../src/core/trace_format.ts';
 import * as fixtures from '../src/node/fixtures.ts';
@@ -375,6 +378,58 @@ describe('FrameValidationTests', () => {
     validate(t.build());
   });
 
+  test('the_builder_passes_records_derefs_into_frames_and_returns_pointers', () => {
+    const inFrame = (variable: TraceVariable, frame: string, param = false): TraceVariable =>
+      ({ ...variable, frame, ...(param ? { param: true } : {}) });
+    const record = new Builder(
+      ['struct S { int x; };', 'void f(S s) {', '}', 'int main() {', '    S a{1};', '    f(a);', '}'],
+      [struct('a', 'S', 64, 4, [field('x', 0)]), inFrame(struct('s', 'S', 84, 4, [field('x', 0)], 1), 'f#1', true)],
+      null,
+      [
+        { id: 'main', fn: 'main', line: 3, end: 6 },
+        { id: 'f#1', fn: 'f', line: 1, end: 2, base: 68 },
+      ]
+    );
+    record.statement(4, 'S a = {1}').write('a');
+    record.statement(5).read('a');
+    record.alloc('f#1').pass('s@f#1', '{1}').call('f#1', 'f({1})').enter('f#1', 2).ret('f#1');
+    record.implicitReturn('main');
+    assert.equal(record.build().steps.find(step => step.op?.kind === 'pass')!.values['s@f#1.x'], 1);
+
+    const local = new Builder(
+      ['void f() {', '    int x = 1;', '    int* q = &x;', '    *q = 2;', '}', 'int main() {', '    f();', '}'],
+      [inFrame(scalar('x', 84, 4, 'int', 0), 'f#1'), inFrame(scalar('q', 88, 8, 'ptr', 1, 'int*'), 'f#1')],
+      null,
+      [
+        { id: 'main', fn: 'main', line: 5, end: 7 },
+        { id: 'f#1', fn: 'f', line: 0, end: 4, base: 64 },
+      ]
+    );
+    local.statement(6).alloc('f#1').call('f#1', 'f()').enter('f#1', 1).write('x@f#1');
+    local.statement(2).address('x@f#1').write('q@f#1');
+    local.statement(3).deref('*q', 'x@f#1', 'q@f#1').write('x@f#1');
+    local.implicitReturn('f#1').ret('f#1').implicitReturn('main');
+    assert.ok(local.build().steps.some(step => step.pane === 'x = 2'));
+
+    const pointer = new Builder(
+      ['int* get(int* p) {', '    return p;', '}', 'int main() {', '    int a = 1;', '    int* out = get(&a);', '}'],
+      [scalar('a', 64), scalar('out', 72, 8, 'ptr', 1, 'int*'), inFrame(scalar('p', 96, 8, 'ptr', 2, 'int*'), 'get#1', true)],
+      null,
+      [
+        { id: 'main', fn: 'main', line: 3, end: 6 },
+        { id: 'get#1', fn: 'get', line: 0, end: 2, base: 80 },
+      ]
+    );
+    pointer.statement(4).write('a');
+    pointer.statement(5).address('a');
+    pointer.alloc('get#1').pass('p@get#1', '64', null, 'a').call('get#1', 'get(64)');
+    pointer.enter('get#1', 1).read('p@get#1');
+    pointer.ret('get#1', '64', 'a').write('out').implicitReturn('main');
+    assert.equal(pointer.build().steps.at(-1)!.targets.out, 'a');
+
+    assert.throws(() => local.evaluate('', 7), /empty token/);
+  });
+
   test('rejects_bad_frame_lists', () => {
     const trace = fixtures.calls_add();
     rejects(trace, 'expected a nonempty list', t => {
@@ -538,6 +593,9 @@ describe('FrameValidationTests', () => {
     rejects(trace, 'but a is at 64', t => {
       t.steps[5].values['p@setOne#1'] = 0;
     });
+    rejects(trace, 'which the pass does not name', t => {
+      delete t.steps[5].op.target;
+    });
   });
 
   test('rejects_bad_calls_and_entries', () => {
@@ -620,6 +678,9 @@ describe('FrameValidationTests', () => {
     });
     rejects(trace, 'expected text', t => {
       t.steps[18].op.value = 7;
+    });
+    rejects(trace, 'only a write, or a declaration', t => {
+      t.steps[20].values['sum@add#1'] = '?';
     });
     rejects(trace, 'main does not return', t => {
       t.steps[20].line = 7;
