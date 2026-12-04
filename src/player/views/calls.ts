@@ -41,6 +41,8 @@ interface Shown {
   /** What a cell no longer holds, by name: a torn-down frame's last values, and the stale
    * value under a fresh frame's uninitialized cell. */
   ghosts: Map<string, string>;
+  /** The live cells over memory an earlier frame left a value in: they show from allocation. */
+  stale: Set<string>;
 }
 
 const frameOfKey = (name: string): string => frameOfName({ name });
@@ -71,13 +73,17 @@ function activations(m: PreparedModel): Shown[] {
       live.delete(op.frame);
     }
     const ghosts = new Map<string, string>();
+    const stale = new Set<string>();
     for (const [name, value] of Object.entries(step.values)) {
       const leaf = cells.get(name);
       if (!leaf) continue;
       const frame = frameOfKey(name);
       if (value === null && !live.has(frame) && last.has(name)) ghosts.set(name, last.get(name)!);
-      const stale = held.get(`${leaf.address}:${leaf.size}`);
-      if (value === '?' && stale && stale.name !== name) ghosts.set(name, stale.value);
+      const left = held.get(`${leaf.address}:${leaf.size}`);
+      if ((value === null || value === '?') && live.has(frame) && left && left.name !== name) {
+        ghosts.set(name, left.value);
+        stale.add(name);
+      }
       if (value !== null && value !== '?') {
         last.set(name, String(value));
         held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });
@@ -85,7 +91,7 @@ function activations(m: PreparedModel): Shown[] {
     }
     const frames = new Map<string, FrameState>();
     for (const id of occupant) if (id) frames.set(id, live.has(id) ? 'live' : 'dead');
-    out.push({ frames, entered: new Set(entered), ghosts });
+    out.push({ frames, entered: new Set(entered), ghosts, stale });
   }
   shownCache.set(m, out);
   return out;
@@ -107,7 +113,7 @@ function params(m: PreparedModel): Set<string> {
 function visible(m: PreparedModel, shown: Shown, name: string): boolean {
   const frame = frameOfKey(name);
   if (!shown.frames.has(frame)) return false;
-  return shown.entered.has(frame) || params(m).has(name.split('.')[0]);
+  return shown.entered.has(frame) || params(m).has(name.split('.')[0]) || shown.stale.has(name);
 }
 
 /** The whole geometry each scoped one was cut from, which reads names unqualified. */
@@ -176,7 +182,9 @@ const frameContext = (c: SceneContext, frame: string): SceneContext => ({ ...c, 
 function previousContext(c: SceneContext): SceneContext | null {
   if (!c.prev) return null;
   const shown = activations(c.m)[c.index - 1];
-  return { ...c, step: c.prev, g: scopedGeometry(c.m, c.g, shown, c.prev.frame), op: null, animate: false };
+  return {
+    ...c, index: c.index - 1, step: c.prev, g: scopedGeometry(c.m, c.g, shown, c.prev.frame), op: null, animate: false,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -298,11 +306,11 @@ const hatch = (c: SceneContext): string =>
   `<defs><pattern id="${hatchId(c)}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
   `<line x1="4.5" y1="0" x2="4.5" y2="9" stroke="${c.P.deadStroke}" stroke-width="2"/></pattern></defs>`;
 
-/** A step whose fresh cells over stale values show those instead of `?`. */
+/** A step whose cells over stale memory show what it holds as a ghost, not `?` or nothing. */
 function unghosted(c: SceneContext): SceneContext {
   const shown = activations(c.m)[c.index];
   const values = { ...c.step.values };
-  for (const name of shown.ghosts.keys()) if (values[name] === '?') values[name] = ' ';
+  for (const name of shown.stale) values[name] = ' ';
   return { ...c, step: { ...c.step, values } };
 }
 
@@ -310,7 +318,7 @@ function unghosted(c: SceneContext): SceneContext {
 function undefinedRead(c: SceneContext): string {
   const { P } = c;
   const op = c.step.op;
-  if (op?.kind !== 'read' || op.value !== '?') return '';
+  if (op?.kind !== 'read' || !op.indeterminate) return '';
   const cell = c.g.box(op.name);
   if (!cell) return '';
   const w = 46;
@@ -320,6 +328,36 @@ function undefinedRead(c: SceneContext): string {
     `<g opacity="${c.animate ? 0 : 1}">${c.animate ? fade(0, 1, 0.3, arrival(op) - 0.3) : ''}` +
     `<rect x="${round(x)}" y="${round(y)}" width="${w}" height="18" rx="4" fill="${P.bg}" stroke="${P.error}" stroke-width="1.5"/>` +
     text(x + w / 2, y + 13.5, '⚠ UB', 12, P.error, 'middle') +
+    '</g>'
+  );
+}
+
+/** `g` with only the cells, structs and type labels whose names `keep` keeps. */
+const only = (g: Geometry, keep: (name: string) => boolean): Geometry => ({
+  ...g,
+  leaves: g.leaves.filter(leaf => keep(leaf.name)),
+  groups: g.groups.filter(group => keep(group.name)),
+  typeLabels: g.typeLabels.filter(label => keep(label.name)),
+  gaps: [],
+});
+
+/**
+ * A frame allocated in place of a torn-down one: the old frame, cells and all, fades out as the
+ * new one fades in over it, so memory that stays is never left blank.
+ */
+function replaced(c: SceneContext): string {
+  const prev = previousContext(c);
+  if (!c.animate || c.op?.kind !== 'alloc' || !prev) return '';
+  const shown = activations(c.m)[c.index];
+  const before = activations(c.m)[prev.index];
+  const gone = prev.g.frames.filter(f => !shown.frames.has(f.id));
+  if (!gone.length) return '';
+  const ids = new Set(gone.map(f => f.id));
+  const held = unghosted({ ...prev, g: only(prev.g, name => ids.has(frameOfKey(name))) });
+  return (
+    `<g>${fade(1, 0, 0.4, 0.28)}` +
+    gone.map(f => stackFrame(prev, f, before.frames.get(f.id)!, false)).join('') +
+    memory(held) + ghosts(held) +
     '</g>'
   );
 }
@@ -334,15 +372,8 @@ function cells(raw: SceneContext): string {
   // struct's outline is its group's own, never a field's.
   const before = new Set([...prev.g.leaves, ...prev.g.groups].map(box => box.name));
   const fresh = (name: string): boolean => !before.has(name);
-  const only = (keep: (name: string) => boolean): Geometry => ({
-    ...c.g,
-    leaves: c.g.leaves.filter(leaf => keep(leaf.name)),
-    groups: c.g.groups.filter(group => keep(group.name)),
-    typeLabels: c.g.typeLabels.filter(label => keep(label.name)),
-    gaps: [],
-  });
-  const old = { ...c, g: only(name => !fresh(name)) };
-  const appearing = { ...c, g: only(fresh), op: null };
+  const old = { ...c, g: only(c.g, name => !fresh(name)) };
+  const appearing = { ...c, g: only(c.g, fresh), op: null };
   const begin = c.op?.kind === 'enter' ? JUMP.end - 0.2 : 0.3;
   return (
     gaps(c, CELL) +
@@ -802,6 +833,7 @@ export function scene(c: SceneContext): string {
     beams(c) +
     stackTethers(c) +
     tether(c, oldLine) +
+    replaced(c) +
     frames(c) +
     arrows(c) +
     cells(c) +

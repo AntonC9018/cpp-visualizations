@@ -2077,6 +2077,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const expected = cells.map((cell) => values[cell]);
     const shown = cells.length === 1 && cells[0] === name ? String(expected[0]) : `{${expected.map(String).join(", ")}}`;
     const when = kind === "write" ? "after the write" : "before the read";
+    if (op.indeterminate) {
+      check(expected.every((value) => value === UNKNOWN), `${where}.indeterminate`, `${name} holds ${shown} ${when}`);
+      return;
+    }
     const items = storedItems(op.value, where, storage.punning);
     check(
       items.length === cells.length && items.every((item, i) => {
@@ -2426,7 +2430,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     const fields = fieldMap[kind];
     const optional = {
-      read: ["compound", "grouped", "pun"],
+      read: ["compound", "grouped", "pun", "indeterminate"],
       deref: ["pun"],
       write: ["pun"],
       convert: ["operator"],
@@ -2443,6 +2447,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       checkPunningAccess(op.pun, storage, `${where}.pun`);
     }
     if (Object.hasOwn(op, "operator")) checkSpan(op.operator, previous.pane, `${where}.operator`);
+    if (Object.hasOwn(op, "indeterminate")) check(op.indeterminate === true, `${where}.indeterminate`, "expected true");
     if (Object.hasOwn(op, "grouped")) {
       check(
         Object.hasOwn(op, "compound") && typeof op.grouped === "boolean",
@@ -3880,9 +3885,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
             }
           }
           if (this.scope && load(this.state, name) === null && !pointerDepth(children[0], this.records)) {
-            const value3 = new PoisonedValue([], "?");
-            this.scope.program.indeterminate = true;
-            this.reduce(node, { kind: "read", name, record: null, readValue: value3 });
+            const program = this.scope.program;
+            const value3 = program.leftover(name) ?? new PoisonedValue([], "?");
+            program.indeterminate = true;
+            this.reduce(node, { kind: "read", name, record: null, readValue: value3, indeterminate: true });
             return [value3, name];
           }
           const value2 = this.load(name);
@@ -5055,6 +5061,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "silenced", []);
       /** Whether a run read a local no one wrote, which compile-time replay cannot evaluate. */
       __publicField(this, "indeterminate", false);
+      /** Each scalar variable's size, by its key. */
+      __publicField(this, "sizes", {});
+      /** What gone frames left in memory: a number at an address, of a size. */
+      __publicField(this, "left", /* @__PURE__ */ new Map());
       __publicField(this, "storageTypes", {});
       /** Where each frame's variables end. */
       __publicField(this, "tops", /* @__PURE__ */ new Map());
@@ -5137,8 +5147,32 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (dangles(value) || Object.values(after).some(dangles)) {
         throw new Unsupported("a pointer to a local variable outlives its function");
       }
+      this.leave([...fn.params, ...fn.locals].map((slot) => scope.key(slot.name)), finished);
       const activation = { frame, fn, scope, allocated, statements, implicit: !returned, finished, value };
       return { activation, after };
+    }
+    /**
+     * The number a gone frame left where variable `key` now is, of its size, if one did: what
+     * reading it before writing it gets on a typical unoptimised build.
+     */
+    leftover(key) {
+      const held = this.left.get(this.addresses[key]);
+      return held && held.size === this.sizes[key] ? held.value : null;
+    }
+    /** Memory as a frame with variables `keys` leaves it: each scalar's number stays behind. */
+    leave(keys, finished) {
+      var _a;
+      for (const key of keys) {
+        const address = this.addresses[key];
+        const size = this.sizes[key];
+        const value = finished[key];
+        if (size === void 0) continue;
+        if (value === null && ((_a = this.left.get(address)) == null ? void 0 : _a.size) === size) continue;
+        for (const [at, held] of this.left) {
+          if (at < address + size && address < at + held.size) this.left.delete(at);
+        }
+        if (typeof value === "number") this.left.set(address, { size, value });
+      }
     }
     /** Runs the statements of `fn` from `state`: each with memory around it, and the `return`. */
     execute(fn, scope, state, opensStd = /* @__PURE__ */ new Set()) {
@@ -5185,6 +5219,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       for (const slot of slots) {
         cursor = alignUp(cursor, slot.alignment);
         this.addresses[scope.key(slot.name)] = cursor;
+        if (!slot.record) this.sizes[scope.key(slot.name)] = slot.size;
         cursor += slot.size;
       }
       return cursor;
@@ -5549,7 +5584,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           } else {
             const shown = reduction.readValue !== void 0 ? reduction.readValue : load(before, reduction.name);
             text = this.show(shown, reduction.shape, reduction.record !== null);
-            op = { kind: "read", name: reduction.name, value: text };
+            op = { kind: "read", name: reduction.name, value: text, ...reduction.indeterminate ? { indeterminate: true } : {} };
           }
         } else if (reduction.kind === "addr") {
           text = String(this.addresses[reduction.name]);
