@@ -72,5 +72,9 @@ export function trace(
   source: string,
   { accept, frontend, ...flags }: NativeContext & Flags = {}
 ): ExecutionTrace {
-  return traceNatively(source, { template: 'expression-timeline', flags }, { accept, frontend });
+  const result = traceNatively(source, { template: 'expression-timeline', flags }, { accept, frontend });
+  if (result.kind === 'decoy') {
+    throw new Unsupported('use traceNatively for decoy traces');
+  }
+  return result;
 }

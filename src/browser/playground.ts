@@ -4,7 +4,7 @@
 // the worker's request as they are, so a new one appears here without touching this file.
 import { NeedsFlag, Unsupported } from '../core/errors.ts';
 import {
-  FLAG_NAMES,
+  PLAYGROUND_FLAG_NAMES,
   type Flag,
   TEMPLATE_NAMES,
   TEMPLATES,
@@ -17,6 +17,7 @@ import {
 } from '../core/settings.ts';
 import type { AnyTrace } from '../core/trace_format.ts';
 import type { VisualizationHost } from '../player/index.ts';
+import { Decoy } from '../player/decoy_view.ts';
 import { Layout } from '../player/layout_view.ts';
 import { Player } from '../player/player.ts';
 import { DEFAULT_CACHE_NAME, DEFAULT_WASM_URL, type WasmLoadProgress } from './cache.ts';
@@ -219,7 +220,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
           ${TEMPLATE_NAMES.map(t => `<button type="button" class="pg-mode-btn" data-template="${t}"></button>`).join('')}
         </div>
         <div class="pg-flags" role="group" aria-label="Trace flags">
-          ${FLAG_NAMES.map(f => `<button type="button" class="pg-btn pg-flag-btn" data-flag="${f}"></button>`).join('')}
+          ${PLAYGROUND_FLAG_NAMES.map(f => `<button type="button" class="pg-btn pg-flag-btn" data-flag="${f}"></button>`).join('')}
         </div>
         <label class="pg-preset-wrap">
           <span class="pg-preset-label"></span>
@@ -264,7 +265,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
     TEMPLATE_NAMES.map(t => [t, root.querySelector(`[data-template="${t}"]`) as HTMLButtonElement])
   );
   const flagBtns = new Map(
-    FLAG_NAMES.map(f => [f, root.querySelector(`[data-flag="${f}"]`) as HTMLButtonElement])
+    PLAYGROUND_FLAG_NAMES.map(f => [f, root.querySelector(`[data-flag="${f}"]`) as HTMLButtonElement])
   );
   const presetLabelEl = root.querySelector('.pg-preset-label') as HTMLSpanElement;
   const presetSelect = root.querySelector('.pg-preset-select') as HTMLSelectElement;
@@ -284,7 +285,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
 
   editor.value = state.source;
 
-  let currentView: Player | Layout | null = null;
+  let currentView: Player | Layout | Decoy | null = null;
   let lastTrace: AnyTrace | null = null;
   let lastError: unknown = null;
   // The source the last error is about: its action applies only while the editor still holds it.
@@ -450,10 +451,12 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
     errorBox.hidden = true;
     if (trace.kind === 'layout') {
       currentView = new Layout(visHost, trace);
+    } else if (trace.kind === 'decoy') {
+      currentView = new Decoy(visHost, trace);
     } else {
       currentView = new Player(visHost, trace);
     }
-    (visHost as VisualizationHost).cvPlayer = currentView;
+    (visHost as VisualizationHost).cvPlayer = currentView ?? undefined;
     lastTrace = trace;
   }
 

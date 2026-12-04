@@ -359,7 +359,13 @@ export interface LayoutTrace {
   records: LayoutRecord[];
 }
 
-export type AnyTrace = ExecutionTrace | LayoutTrace;
+export interface DecoyTrace {
+  format: number;
+  kind: 'decoy';
+  diagnostic: string;
+}
+
+export type AnyTrace = ExecutionTrace | LayoutTrace | DecoyTrace;
 
 const IDENTIFIER = /^[A-Za-z_]\w*$/;
 
@@ -1842,9 +1848,23 @@ function checkLayout(trace: unknown): asserts trace is LayoutTrace {
   }
 }
 
+function checkDecoy(trace: unknown): asserts trace is DecoyTrace {
+  checkKeys(trace, 'decoy', ['format', 'kind', 'diagnostic']);
+  check(trace.format === FORMAT, 'decoy.format', `expected ${FORMAT}`);
+  check(
+    typeof trace.diagnostic === 'string' && trace.diagnostic.trim().length > 0,
+    'decoy.diagnostic',
+    'expected nonempty string'
+  );
+}
+
 export function validate(trace: unknown): asserts trace is AnyTrace {
   if (isPlainObject(trace) && trace.kind === 'layout') {
     checkLayout(trace);
+    return;
+  }
+  if (isPlainObject(trace) && trace.kind === 'decoy') {
+    checkDecoy(trace);
     return;
   }
   checkKeys(

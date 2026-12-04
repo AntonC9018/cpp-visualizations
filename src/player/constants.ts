@@ -167,6 +167,7 @@ export interface PlayerStrings {
   convert: string;
   clash: string;
   padding: string;
+  decoy: string;
   error: string;
 }
 
@@ -208,6 +209,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     convert: 'Convert {from} to {to}: {value}',
     clash: 'Does not compile: {value} is {from}, {slot} needs {to}',
     padding: 'padding',
+    decoy: 'This example does not compile, so there is no execution trace.',
     error: 'This visualization could not be loaded.',
   },
   ru: {
@@ -247,6 +249,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     convert: 'Преобразование {from} в {to}: {value}',
     clash: 'Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}',
     padding: 'выравнивание',
+    decoy: 'Этот пример не компилируется, поэтому трассировки выполнения нет.',
     error: 'Не удалось загрузить визуализацию.',
   },
 };

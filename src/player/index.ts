@@ -8,10 +8,11 @@
 import type { AnyTrace } from '../core/trace_format.ts';
 import { strings } from './constants.ts';
 import type { LayoutConfig } from './geometry.ts';
+import { Decoy } from './decoy_view.ts';
 import { Layout } from './layout_view.ts';
 import { Player } from './player.ts';
 
-export type VisualizationInstance = Player | Layout;
+export type VisualizationInstance = Player | Layout | Decoy;
 
 export interface VisualizationHost extends HTMLDivElement {
   cvPlayer?: VisualizationInstance;
@@ -45,7 +46,11 @@ function setupCourseVisualization(): void {
       const data = host.querySelector('script[type="application/json"]');
       const trace = JSON.parse(data?.textContent ?? '') as AnyTrace;
       const player: VisualizationInstance =
-        trace.kind === 'layout' ? new Layout(host, trace) : new Player(host, trace);
+        trace.kind === 'layout'
+          ? new Layout(host, trace)
+          : trace.kind === 'decoy'
+            ? new Decoy(host, trace)
+            : new Player(host, trace);
       host.dataset.cvState = 'ready';
       host.cvPlayer = player;
       players.push(player);

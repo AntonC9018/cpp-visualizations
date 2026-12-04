@@ -115,6 +115,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       convert: "Convert {from} to {to}: {value}",
       clash: "Does not compile: {value} is {from}, {slot} needs {to}",
       padding: "padding",
+      decoy: "This example does not compile, so there is no execution trace.",
       error: "This visualization could not be loaded."
     },
     ru: {
@@ -154,6 +155,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       convert: "Преобразование {from} в {to}: {value}",
       clash: "Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}",
       padding: "выравнивание",
+      decoy: "Этот пример не компилируется, поэтому трассировки выполнения нет.",
       error: "Не удалось загрузить визуализацию."
     }
   };
@@ -176,6 +178,34 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function icon(name) {
     return `<svg class="cv-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false" fill="currentColor">${ICONS[name]}</svg>`;
+  }
+  class Decoy {
+    constructor(host, trace) {
+      __publicField(this, "host");
+      __publicField(this, "trace");
+      __publicField(this, "stale", false);
+      __publicField(this, "root");
+      this.host = host;
+      this.trace = trace;
+      this.root = document.createElement("div");
+      this.root.className = "cv-decoy";
+      this.host.append(this.root);
+      this.refresh();
+    }
+    pause() {
+    }
+    disconnect() {
+      this.root.remove();
+    }
+    refresh() {
+      const message = document.createElement("p");
+      message.className = "cv-decoy-message";
+      message.textContent = strings().decoy;
+      const diagnostic = document.createElement("pre");
+      diagnostic.className = "cv-decoy-diagnostic";
+      diagnostic.textContent = this.trace.diagnostic;
+      this.root.replaceChildren(message, diagnostic);
+    }
   }
   class Host {
     constructor(host, opts) {
@@ -6679,7 +6709,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       try {
         const data = host.querySelector('script[type="application/json"]');
         const trace = JSON.parse((data == null ? void 0 : data.textContent) ?? "");
-        const player = trace.kind === "layout" ? new Layout(host, trace) : new Player(host, trace);
+        const player = trace.kind === "layout" ? new Layout(host, trace) : trace.kind === "decoy" ? new Decoy(host, trace) : new Player(host, trace);
         host.dataset.cvState = "ready";
         host.cvPlayer = player;
         players.push(player);

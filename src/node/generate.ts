@@ -159,7 +159,7 @@ export function main(
       frontend,
       accept: traced => applicable(traced, snippet, frontend),
     });
-    if (result.kind !== 'layout') {
+    if (result.kind !== 'layout' && result.kind !== 'decoy') {
       applicable(result, snippet, frontend);
     }
   } catch (exc) {
