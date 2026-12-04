@@ -162,6 +162,14 @@ export interface GeometryOptions {
   codeScroll?: boolean;
   /** Keep memory on one row. */
   skipWrap?: boolean;
+  /** Extra room under the evaluation pane, before any output. */
+  paneFoot?: number;
+  /**
+   * The least CSS px the code may shrink to so that its lines need not wrap. With it, the
+   * arrangement weighs smaller unwrapped code, and a frames trace weighs its frames on rows of
+   * their own, against wrapping.
+   */
+  codeFloorPx?: number;
   /** Effective CSS px per SVG unit cap, so stacked memory can fill the container width. */
   maxScale?: number;
   /** Maximum CSS height for the SVG stage, used to prefer wider/shorter layouts before shrinking. */
@@ -184,6 +192,8 @@ export interface GeometryOptions {
 interface ArrangeOptions extends GeometryOptions {
   /** Units the code may take, instead of what the container leaves it. */
   codeBudget?: number;
+  /** A frames trace's frames each on a row of their own, one depth per row. */
+  frameRows?: boolean;
 }
 
 export interface Geometry {
@@ -783,6 +793,9 @@ function wrapped(
   viewport: number,
   options: GeometryOptions
 ): Arranged {
+  if (options.codeFloorPx !== undefined && options.maxStageHeight && viewport > 0) {
+    return leastWrapped(m, P, stacked, viewport, options, options.codeFloorPx);
+  }
   let best = arrange(m, P, stacked, viewport, options);
   if (!options.maxStageHeight || viewport <= 0) return best;
   let bestScale = drawnScale(best, viewport, options);
@@ -799,6 +812,39 @@ function wrapped(
     }
   }
   return best;
+}
+
+/**
+ * The arrangement whose code wraps least while drawn no smaller than `floorPx`: of those, the one
+ * drawn largest. Code shrinks before it wraps, and frames move onto rows of their own, using the
+ * height beside tall code, when that gives the code the width to stay unwrapped.
+ */
+function leastWrapped(
+  m: PreparedModel,
+  P: Palette,
+  stacked: boolean,
+  viewport: number,
+  options: GeometryOptions,
+  floorPx: number
+): Arranged {
+  const lengths = [...new Set(m.source.map(line => line.length))].sort((a, b) => b - a);
+  const frameRows = m.frames.length > 0 && !stacked ? [false, true] : [false];
+  const candidates: Arranged[] = [];
+  for (const rows of frameRows) {
+    candidates.push(arrange(m, P, stacked, viewport, { ...options, frameRows: rows }));
+    for (const length of lengths) {
+      candidates.push(arrange(m, P, stacked, viewport, { ...options, frameRows: rows, codeBudget: budgetForColumns(length) }));
+    }
+  }
+  const scored = candidates.map(g => ({
+    g,
+    scale: drawnScale(g, viewport, options),
+    wraps: g.codeRows.flat().length - g.codeRows.length,
+  }));
+  const readable = scored.filter(c => c.scale * CODE_SIZE >= floorPx);
+  const pool = readable.length ? readable : scored;
+  pool.sort((a, b) => a.wraps - b.wraps || b.scale - a.scale);
+  return pool[0].g;
 }
 
 function arrange(
@@ -1005,6 +1051,7 @@ function arrange(
   // horizontal placement squeezes bytes too small or overflows the viewport width budget.
   const horizontalFits =
     framed &&
+    !options.frameRows &&
     single.byte >= widest * 0.8 &&
     (!Number.isFinite(canvasBudget) || single.width + 2 * MARGIN <= canvasBudget + 1);
   for (let count = 2; canWrap && !horizontalFits && count <= Math.min(3, units.length); count++) {
@@ -1014,6 +1061,7 @@ function arrange(
       if (candidate.width <= single.width + 1 && candidate.cell > chosen.cell * 1.1) chosen = candidate;
     }
   }
+  if (framed && options.frameRows && units.length > 1) chosen = plan(units.map((_, u) => [u]));
   // Stacked flush byte views wrap wide byte strips onto balanced rows when a single row would
   // squeeze bytes below the readability threshold (or exceed the narrow-screen byte limit).
   if (flush && stacked && !options.skipWrap && m.tops.length > 1) {
@@ -1186,10 +1234,11 @@ function arrange(
   const paneGap = stacked ? (lastExtraBottom > 0 ? 16 : flush ? 22 : 40) : 56;
   const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap + stackH;
   const paneH = 76 + labelRise + extraPaneHeight;
-  const outputTop = paneTop + paneH + (stacked && flush ? 46 : 60);
+  const paneFoot = options.paneFoot ?? 0;
+  const outputTop = paneTop + paneH + paneFoot + (stacked && flush ? 46 : 60);
   const columnH = outputLines.length
     ? outputTop + (outputLines.length - 1) * 36 + 14
-    : paneTop + paneH;
+    : paneTop + paneH + paneFoot;
   const codeH = shownCodeHeight(stacked, viewport, options, fullCodeH, rows.length, columnH, codeW, columnW);
 
   const codeX = MARGIN;
