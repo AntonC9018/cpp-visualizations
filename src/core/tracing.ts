@@ -1662,6 +1662,7 @@ function listed(file: SourceFile, node: AstNode): {
  * replay leaves output and main's `return` out, but not what their calls change.
  */
 function callEffects(file: SourceFile, node: AstNode): string {
+  if (node.kind === 'UnaryExprOrTypeTraitExpr' || node.kind === 'CXXNoexceptExpr') return '';
   if (node.kind === 'CallExpr') return `(void)(${file.program.slice(...bounds(node))});`;
   return (node.inner ?? []).map(child => callEffects(file, child)).filter(Boolean).join(' ');
 }
@@ -2688,17 +2689,26 @@ class Program {
   /** Memory as a frame with variables `keys` leaves it: each scalar's number stays behind. */
   private leave(keys: readonly string[], finished: State): void {
     for (const key of keys) {
-      const address = this.addresses[key];
-      const size = this.sizes[key];
-      const value = finished[key];
-      if (size === undefined) continue;
-      // A variable no one wrote leaves what was there before; anything else replaces it.
-      if (value === null && this.left.get(address)?.size === size) continue;
-      for (const [at, held] of this.left) {
-        if (at < address + size && address < at + held.size) this.left.delete(at);
-      }
-      if (typeof value === 'number') this.left.set(address, { size, value });
+      this.leaveValue(key, finished[key]);
     }
+  }
+
+  private leaveValue(key: string, value: Value | undefined): void {
+    if (isPlainObject(value)) {
+      for (const [member, item] of Object.entries(value)) {
+        this.leaveValue(`${key}.${member}`, item);
+      }
+      return;
+    }
+    const address = this.addresses[key];
+    const size = this.sizes[key];
+    if (size === undefined) return;
+    // A variable no one wrote leaves what was there before; anything else replaces it.
+    if (value === null && this.left.get(address)?.size === size) return;
+    for (const [at, held] of this.left) {
+      if (at < address + size && address < at + held.size) this.left.delete(at);
+    }
+    if (typeof value === 'number') this.left.set(address, { size, value });
   }
 
   /** Runs the statements of `fn` from `state`: each with memory around it, and the `return`. */
@@ -2749,11 +2759,29 @@ class Program {
     let cursor = start;
     for (const slot of slots) {
       cursor = alignUp(cursor, slot.alignment);
-      this.addresses[scope.key(slot.name)] = cursor;
-      if (!slot.record) this.sizes[scope.key(slot.name)] = slot.size;
+      const key = scope.key(slot.name);
+      this.addresses[key] = cursor;
+      if (slot.record) {
+        this.placeFields(key, cursor, this.records[slot.record]);
+      } else {
+        this.sizes[key] = slot.size;
+      }
       cursor += slot.size;
     }
     return cursor;
+  }
+
+  private placeFields(prefix: string, base: number, record: RecordInfo): void {
+    for (const field of record.fields) {
+      const path = `${prefix}.${field.name}`;
+      const address = base + field.offset;
+      this.addresses[path] = address;
+      if (field.kind === 'struct' && field.type && Object.hasOwn(this.records, field.type)) {
+        this.placeFields(path, address, this.records[field.type]);
+      } else {
+        this.sizes[path] = field.size;
+      }
+    }
   }
 
   private list(text: string): number {

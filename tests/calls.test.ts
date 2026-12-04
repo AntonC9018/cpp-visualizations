@@ -365,6 +365,93 @@ int main() {
     assert.throws(() => tracing.trace(ADD, { types: true }), /without types, bits or punning/);
   });
 
+  test('a_struct_overwrites_leftover_memory_for_later_uninitialized_reads', () => {
+    const trace = tracing.trace(`struct S {
+    int a;
+};
+void seed() {
+    int x = 1;
+}
+void overwrite() {
+    S s{2};
+}
+int peek() {
+    int y;
+    return y;
+}
+int main() {
+    seed();
+    overwrite();
+    int z = peek();
+}`);
+    validate(trace);
+    assert.equal(trace.steps.at(-1)!.values.z, 2);
+
+    const nested = tracing.trace(`struct Inner {
+    int a;
+};
+struct Outer {
+    Inner in;
+};
+void seed() {
+    int x = 1;
+}
+void overwrite() {
+    Outer o{{7}};
+}
+int peek() {
+    Outer t;
+    return t.in.a;
+}
+int main() {
+    seed();
+    overwrite();
+    int z = peek();
+}`);
+    validate(nested);
+    assert.equal(nested.steps.at(-1)!.values.z, 7);
+  });
+
+  test('unevaluated_sizeof_calls_in_output_and_final_return_do_not_run_in_replay', () => {
+    const programs = [
+      `#include <iostream>
+int bump(int& x) {
+    x = x + 1;
+    return x;
+}
+int main() {
+    int x = 1;
+    std::cout << sizeof(bump(x));
+}`,
+      `#include <iostream>
+int bump(int& x) {
+    x = x + 1;
+    return x;
+}
+void show(int& x) {
+    std::cout << sizeof(bump(x));
+}
+int main() {
+    int x = 1;
+    show(x);
+    int y = x;
+}`,
+      `int bump(int& x) {
+    x = x + 1;
+    return x;
+}
+int main() {
+    int x = 1;
+    return sizeof(bump(x)) - sizeof(int);
+}`,
+    ];
+    for (const source of programs) {
+      const trace = tracing.trace(source);
+      validate(trace);
+      assert.equal(trace.steps.at(-1)!.values.x, 1);
+    }
+  });
+
   test('struct_direct_list_init_from_function_call_traces_cleanly', () => {
     const code = `
       struct Vector { int x; int y; };

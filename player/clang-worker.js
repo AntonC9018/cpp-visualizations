@@ -4413,6 +4413,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     return { cur, start, end, finish, source: finish > end ? display + ";" : display, mapping };
   }
   function callEffects(file, node) {
+    if (node.kind === "UnaryExprOrTypeTraitExpr" || node.kind === "CXXNoexceptExpr") return "";
     if (node.kind === "CallExpr") return `(void)(${file.program.slice(...bounds(node))});`;
     return (node.inner ?? []).map((child) => callEffects(file, child)).filter(Boolean).join(" ");
   }
@@ -5161,18 +5162,26 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     /** Memory as a frame with variables `keys` leaves it: each scalar's number stays behind. */
     leave(keys, finished) {
-      var _a;
       for (const key of keys) {
-        const address = this.addresses[key];
-        const size = this.sizes[key];
-        const value = finished[key];
-        if (size === void 0) continue;
-        if (value === null && ((_a = this.left.get(address)) == null ? void 0 : _a.size) === size) continue;
-        for (const [at, held] of this.left) {
-          if (at < address + size && address < at + held.size) this.left.delete(at);
-        }
-        if (typeof value === "number") this.left.set(address, { size, value });
+        this.leaveValue(key, finished[key]);
       }
+    }
+    leaveValue(key, value) {
+      var _a;
+      if (isPlainObject(value)) {
+        for (const [member, item] of Object.entries(value)) {
+          this.leaveValue(`${key}.${member}`, item);
+        }
+        return;
+      }
+      const address = this.addresses[key];
+      const size = this.sizes[key];
+      if (size === void 0) return;
+      if (value === null && ((_a = this.left.get(address)) == null ? void 0 : _a.size) === size) return;
+      for (const [at, held] of this.left) {
+        if (at < address + size && address < at + held.size) this.left.delete(at);
+      }
+      if (typeof value === "number") this.left.set(address, { size, value });
     }
     /** Runs the statements of `fn` from `state`: each with memory around it, and the `return`. */
     execute(fn, scope, state, opensStd = /* @__PURE__ */ new Set()) {
@@ -5218,11 +5227,28 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       let cursor = start;
       for (const slot of slots) {
         cursor = alignUp(cursor, slot.alignment);
-        this.addresses[scope.key(slot.name)] = cursor;
-        if (!slot.record) this.sizes[scope.key(slot.name)] = slot.size;
+        const key = scope.key(slot.name);
+        this.addresses[key] = cursor;
+        if (slot.record) {
+          this.placeFields(key, cursor, this.records[slot.record]);
+        } else {
+          this.sizes[key] = slot.size;
+        }
         cursor += slot.size;
       }
       return cursor;
+    }
+    placeFields(prefix, base, record) {
+      for (const field2 of record.fields) {
+        const path = `${prefix}.${field2.name}`;
+        const address = base + field2.offset;
+        this.addresses[path] = address;
+        if (field2.kind === "struct" && field2.type && Object.hasOwn(this.records, field2.type)) {
+          this.placeFields(path, address, this.records[field2.type]);
+        } else {
+          this.sizes[path] = field2.size;
+        }
+      }
     }
     list(text) {
       this.source.push(text);
