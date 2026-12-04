@@ -125,11 +125,9 @@ describe('CallTraceTests', () => {
   test('a_local_read_before_any_write_is_indeterminate', () => {
     const trace = tracing.trace(STALE);
     validate(trace);
-    const reads = trace.steps.filter(step => step.op?.kind === 'read');
-    assert.deepEqual(reads.map(step => [step.op, step.values[(step.op as { name: string }).name]]), [
-      [{ kind: 'read', name: 'a@f#1', value: '?', span: reads[0].op!.span }, '?'],
-      [{ kind: 'read', name: 'a@f#2', value: '?', span: reads[1].op!.span }, '?'],
-    ]);
+    const reads = trace.steps.flatMap(step =>
+      step.op?.kind === 'read' ? [[step.op.name, step.op.value, step.values[step.op.name]]] : []);
+    assert.deepEqual(reads, [['a@f#1', '?', '?'], ['a@f#2', '?', '?']]);
     assert.equal(trace.steps.at(-1)!.stdout, '?\n?\n');
   });
 
