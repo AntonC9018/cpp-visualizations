@@ -295,6 +295,7 @@
   border: 1px solid var(--cv-border);
   border-radius: 0.5rem;
   background: var(--cv-chrome);
+  color: var(--cv-text);
 }
 .course-visualization .cv-decoy-message {
   margin: 0 0 0.5rem;

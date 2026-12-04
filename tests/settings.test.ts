@@ -1,7 +1,7 @@
 // Tests that every template and flag of the settings registry reaches each way of asking for a
 // trace: the command line, lesson tags, and the playground's presets and URL.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -19,7 +19,7 @@ import {
   parseSettings,
 } from '../src/core/settings.ts';
 import { main, settingsUsage } from '../src/node/generate.ts';
-import { scanDocument } from '../src/node/discover.ts';
+import { discover, scanDocument } from '../src/node/discover.ts';
 
 describe('SettingsTests', () => {
   test('parsing_checks_templates_flags_and_which_template_takes_a_flag', () => {
@@ -103,6 +103,39 @@ describe('SettingsReachEveryEntryPoint', () => {
     const params = new URLSearchParams({ mode: 'trace', code: 'int a{ 1 };' });
     assert.equal(readState(params).template, 'expression-timeline');
     assert.equal(readState(new URLSearchParams({ mode: 'layout' })).template, 'layout');
+  });
+
+  test('discover_tags_non_compiling_examples_with_decoy_and_skips_compiling_ones', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'discover-decoy-'));
+    try {
+      writeFileSync(
+        join(repo, 'course-publishing.json'),
+        JSON.stringify({ visualizations: { roots: ['labs'] } })
+      );
+      mkdirSync(join(repo, 'labs'));
+      const lesson = join(repo, 'labs', 'a.md');
+      writeFileSync(
+        lesson,
+        '### 1. Bad\n\n```cpp\nconst int a = 1;\na = 2;\n```\n\n' +
+          '### 2. Good\n\n```cpp\nint a = 1;\nint b = a;\n```\n'
+      );
+      assert.throws(
+        () => discover(repo, { tag: ['labs/a.md:10'], flags: { decoy: true } }),
+        /do not compile/
+      );
+      const report = discover(repo, { tag: ['labs/a.md:3'], flags: { decoy: true } });
+      assert.deepEqual(
+        report.selected.map(c => `${c.path}:${c.line}`),
+        ['labs/a.md:3']
+      );
+      assert.deepEqual(
+        report.skipped.map(c => `${c.path}:${c.line}`),
+        ['labs/a.md:10']
+      );
+      assert.match(readFileSync(lesson, 'utf8'), /<!-- <visualization decoy> -->/);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   test('a_preset_link_brings_its_flags_unless_the_link_says_otherwise', () => {
