@@ -10,6 +10,7 @@ import type {
   TraceStep,
   TraceVariable,
 } from '../core/trace_format.ts';
+import { variableKey } from '../core/trace_format.ts';
 import { chainDelay, chainOf, memoryWalk } from './storage_path.ts';
 import { T, TYPE_COLOURS } from './constants.ts';
 
@@ -123,6 +124,10 @@ export interface ModelLeaf {
   fieldColor?: number;
   type?: string;
   floating?: true;
+  /** The activation the cell belongs to; absent in `main`. */
+  frame?: string;
+  /** A reference parameter's pointer cell. */
+  ref?: true;
   children?: undefined;
   fields?: undefined;
 }
@@ -144,6 +149,19 @@ export interface ModelGroup {
 
 export type ModelItem = ModelLeaf | ModelGroup;
 
+/** An activation of a frames trace, with what the player needs to draw it. */
+export interface ModelFrame {
+  id: string;
+  fn: string;
+  line: number;
+  end: number;
+  base?: number;
+  /** How many callers wait below it: 0 for `main`. */
+  depth: number;
+  /** Its top-level variables' keys, by address. */
+  names: string[];
+}
+
 export interface PreparedModel {
   trace: ExecutionTrace;
   // Each type's colour index, and whether any pane is typed (else nothing is labelled).
@@ -161,7 +179,13 @@ export interface PreparedModel {
   rise: number;
   /** What each step reaches, by name, and when it lights it up; null for nothing. */
   reach: Array<Reach | null>;
+  /** The activations of a frames trace, in allocation order; empty otherwise. */
+  frames: ModelFrame[];
 }
+
+/** The key of what `name` spells in the frame `frame` runs in, as `a` in `add#1` is `a@add#1`. */
+export const scoped = (name: string, frame: string | undefined): string =>
+  frame && frame !== 'main' ? `${name}@${frame}` : name;
 
 export function prepare(trace: ExecutionTrace): PreparedModel {
   if (!trace || trace.format !== 1) {
@@ -179,6 +203,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
     variable: TraceVariable,
     parent: string | null
   ): ModelGroup => {
+    const key = variableKey(variable);
     const group: ModelGroup = {
       name,
       label: item.name,
@@ -187,7 +212,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
       size: item.size,
       color: variable.color,
       fieldColor: parent ? (item.color ?? null) : null,
-      top: variable.name,
+      top: key,
       parent,
       children: [],
       fields: [],
@@ -206,7 +231,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
         const leaf: ModelLeaf = {
           name: path,
           label: field.name,
-          group: variable.name,
+          group: key,
           address: at,
           size: field.size,
           kind: field.kind,
@@ -224,10 +249,11 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
 
   for (const variable of variables) {
     if (variable.kind === 'struct') {
-      tops.push(struct(variable, variable.name, variable.address, variable, null));
+      tops.push(struct(variable, variableKey(variable), variable.address, variable, null));
     } else {
       const leaf: ModelLeaf = {
         ...variable,
+        name: variableKey(variable),
         label: variable.name,
         group: null,
         children: undefined,
@@ -237,7 +263,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
       tops.push(leaf);
     }
   }
-  const top = variables.map(variable => variable.name);
+  const top = variables.map(variableKey);
   const model: PreparedModel = {
     trace,
     typeColours: typeColours(trace),
@@ -254,6 +280,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
     top,
     rise: Math.max(0, ...groups.map(group => group.rise)),
     reach: [],
+    frames: prepareFrames(trace, tops),
   };
   const continuations = model.steps.map((_, j) => continuation(model, j));
   recordShortWalks(model, continuations);
@@ -262,6 +289,20 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
   });
   model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
   return model;
+}
+
+/** Each activation's depth and variables; a callee's depth is its callers' count at its call. */
+function prepareFrames(trace: ExecutionTrace, tops: ModelItem[]): ModelFrame[] {
+  const depths = new Map<string, number>([['main', 0]]);
+  for (const step of trace.steps) {
+    if (step.op?.kind === 'call') depths.set(step.op.frame, step.stack?.length ?? 1);
+  }
+  const frameOf = (name: string) => name.includes('@') ? name.slice(name.indexOf('@') + 1) : 'main';
+  return (trace.frames ?? []).map(frame => ({
+    ...frame,
+    depth: depths.get(frame.id) ?? 0,
+    names: tops.map(item => item.name).filter(name => frameOf(name) === frame.id),
+  }));
 }
 
 /** The walks that start below the top of their chain, where an earlier step arrived. */
@@ -341,7 +382,8 @@ export function paneVariables(m: PreparedModel, step: TraceStep): Set<string> {
   for (const [token, brace] of step.pane.matchAll(PANE_NAME)) {
     const name = brace ? token.slice(0, -brace.length) : token;
     if (/^["']/.test(name) || (brace && records.has(name))) continue;
-    if (m.top.includes(name)) named.add(name);
+    const key = scoped(name, step.frame);
+    if (m.top.includes(key)) named.add(key);
     if (Object.hasOwn(refs, name) && refs[name]) {
       named.add(name);
       named.add(refs[name].split('.')[0]);

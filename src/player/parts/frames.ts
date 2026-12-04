@@ -27,6 +27,6 @@ export function structFrame(
             color || P.grey,
             'middle'
           )
-        : text(s.x + s.w / 2, f.y + f.h + 32, s.name, g.nameSize, color || P.grey, 'middle'))
+        : text(s.x + s.w / 2, f.y + f.h + 32, s.label, g.nameSize, color || P.grey, 'middle'))
   );
 }
