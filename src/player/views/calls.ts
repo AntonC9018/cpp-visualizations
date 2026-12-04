@@ -5,16 +5,21 @@ import { animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
 import { type PreparedModel, arrival, copies, departure, scoped, stepSeconds } from '../model.ts';
-import { code, lineEdge, spanBoxes, tether } from '../parts/code_panel.ts';
+import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_panel.ts';
 import { transfers, valueBox } from '../parts/flights.ts';
 import { type SceneContext, dim } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
-import { type CopyOrigin, colored, pane } from '../parts/pane.ts';
+import { type CopyFlight, colored, exprBackground, pane } from '../parts/pane.ts';
 import { fade, format, hide, rect, round, show, text } from '../svg.ts';
 import { describe as describeStep } from './default.ts';
 import type { TraceView } from './index.ts';
+
+/** When entering a call draws its jump to the callee's header; its first line follows. */
+const JUMP = { begin: 0.05, end: 0.05 + T.jump } as const;
+/** When a return's caller pane has come down to replace the callee's. */
+const RETURN = { begin: 0.1, landed: 0.6 } as const;
 
 // ---------------------------------------------------------------------------------------------
 // Activations: which frames show at each step, and what their cells still hold.
@@ -272,13 +277,15 @@ function ghosts(c: SceneContext): string {
   return out;
 }
 
-let hatchSeq = 0;
-const hatchIds = new WeakMap<SceneContext['m'], string>();
-const hatchId = (c: SceneContext): string => {
-  let id = hatchIds.get(c.m);
-  if (!id) hatchIds.set(c.m, (id = `cv-stale-${++hatchSeq}`));
-  return id;
+let idSeq = 0;
+const ids = new WeakMap<SceneContext['m'], string>();
+/** A document-unique id for this player's `kind` of definition. */
+const sceneId = (c: SceneContext, kind: string): string => {
+  let id = ids.get(c.m);
+  if (!id) ids.set(c.m, (id = `cv-calls-${++idSeq}`));
+  return `${id}-${kind}`;
 };
+const hatchId = (c: SceneContext): string => sceneId(c, 'stale');
 
 const hatch = (c: SceneContext): string =>
   `<defs><pattern id="${hatchId(c)}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
@@ -329,7 +336,7 @@ function cells(raw: SceneContext): string {
   });
   const old = { ...c, g: only(name => !fresh(name)) };
   const appearing = { ...c, g: only(fresh), op: null };
-  const begin = c.op?.kind === 'enter' ? 0.4 : 0.3;
+  const begin = c.op?.kind === 'enter' ? JUMP.end - 0.2 : 0.3;
   return (
     gaps(c, CELL) +
     drawn(old) +
@@ -423,7 +430,7 @@ function fnHighlights(c: SceneContext): string {
     if (!box) continue;
     highlighted.add(id);
     if (fresh) {
-      out += `<g opacity="0">${fade(0, 1, 0.2, 0.15)}${fade(1, 0.38, 0.35, 0.75)}${box}</g>`;
+      out += `<g opacity="0">${fade(0, 1, 0.2, JUMP.end - 0.15)}${fade(1, 0.38, 0.35, JUMP.end + 0.5)}${box}</g>`;
     } else {
       out += `<g opacity="0.38">${box}</g>`;
     }
@@ -478,46 +485,44 @@ function beams(c: SceneContext): string {
   return `<g opacity="0">${fade(0, 1, 0.25, 0.28)}${fade(1, 0, 0.35, T.alloc - 0.1)}${out}</g>`;
 }
 
-/** Dashed arcs left of the code, from each waiting call's line to the header it jumped to. */
+/**
+ * Dashed arcs left of the code, from each waiting call's line to the header it jumped to. The arc
+ * of the call being entered draws itself in, already dashed, and its head lands with it.
+ */
 function jumps(c: SceneContext): string {
-  const { m, g, P, step } = c;
+  const { m, g, P, step, op } = c;
   const stack = step.stack ?? [];
   const running = [...stack.slice(1).map(s => s.frame), step.frame].filter(Boolean) as string[];
   let out = '';
   stack.forEach((s, k) => {
     const callee = m.frames.find(f => f.id === running[k]);
-    if (!callee) return;
+    // The call has not jumped yet while its caller's pane steps aside.
+    if (!callee || (op?.kind === 'call' && k === stack.length - 1)) return;
     const from = lineEdge(g, s.line);
     const to = lineEdge(g, callee.line);
     const x = g.code.x + 8;
     const bend = x - 14 - 6 * k;
-    const tipX = x + 4;
-    const tipY = to;
-    // Align the arrowhead with the incoming tail of the Bezier curve rather than a flat horizontal.
-    const t = 0.88;
-    const u = 1 - t;
-    const px = u * u * u * x + 3 * u * u * t * bend + 3 * u * t * t * bend + t * t * t * tipX;
-    const py = u * u * u * from + 3 * u * u * t * from + 3 * u * t * t * to + t * t * t * tipY;
-    const dx = tipX - px;
-    const dy = tipY - py;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
-    const angle = Math.atan2(dy, dx) * (180 / Math.PI);
-    const endX = tipX - ux * 4;
-    const endY = tipY - uy * 4;
-    const d = `M ${round(x)} ${round(from)} C ${round(bend)} ${round(from)}, ${round(bend)} ${round(to)}, ${round(endX)} ${round(endY)}`;
-    const fresh = c.animate && c.op?.kind === 'enter' && c.op.frame === callee.id;
-    const head = `<path d="M -8 -4.5 L 0 0 L -8 4.5 Z" fill="${P.read}" transform="translate(${round(tipX)} ${round(tipY)}) rotate(${round(angle)})"/>`;
-    if (fresh) {
-      out +=
-        `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="2" opacity="0.85" data-grow="0.05"/>` +
-        `<g opacity="0">${fade(0, 1, 0.15, 0.55)}${head}</g>`;
-    } else {
-      out +=
-        `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>` +
-        head;
+    const tip = x + 4;
+    const HEAD = 8;
+    // The curve levels out before the header, so its last stretch runs straight into the head.
+    const level = bend + 6;
+    const d =
+      `M ${round(x)} ${round(from)} C ${round(bend)} ${round(from)}, ${round(bend)} ${round(to)}, ` +
+      `${round(level)} ${round(to)} H ${round(tip - HEAD + 1)}`;
+    const arc = `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>`;
+    const head = `<path d="M ${-HEAD} -4.5 L 0 0 L ${-HEAD} 4.5 Z" fill="${P.read}" transform="translate(${round(tip)} ${round(to)})"/>`;
+    const fresh = c.animate && op?.kind === 'enter' && op.frame === callee.id;
+    if (!fresh) {
+      out += arc + head;
+      return;
     }
+    const mask = sceneId(c, `jump-${k}`);
+    out +=
+      `<defs><mask id="${mask}" maskUnits="userSpaceOnUse">` +
+      `<path d="${d}" fill="none" stroke="#fff" stroke-width="6" data-grow="${JUMP.begin}" data-grow-dur="${T.jump}"/>` +
+      `</mask></defs>` +
+      `<g mask="url(#${mask})">${arc}</g>` +
+      `<g opacity="0">${fade(0, 1, 0.15, JUMP.end - 0.1)}${head}</g>`;
   });
   return out;
 }
@@ -575,6 +580,30 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
   );
 }
 
+/** A suspended pane growing back into the pane: its frame fades, its text lands where the pane's goes. */
+function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect): string {
+  const { g, P } = c;
+  const k = SUSPENDED.scale;
+  const size = round(g.paneSize * k);
+  const x = from.x + 12;
+  const y = from.y + from.h / 2 + size * 0.36;
+  const dur = RETURN.landed - RETURN.begin;
+  const frame =
+    `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" ` +
+    `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`;
+  // Drawn at the origin, then placed: scaled from the suspended size up to the pane's.
+  const caller = frameContext(c, s.frame);
+  const content = exprBackground(caller, 0, 0, s.call) + colored(caller, 0, 0, s.pane, g.paneSize);
+  return (
+    `<g>${fade(1, 0, 0.25, RETURN.begin)}${frame}</g>` +
+    `<g>${hide(RETURN.landed)}<g transform="translate(${round(x)} ${round(y)})">` +
+    animateTransform({ type: 'translate', from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin: RETURN.begin, dur }) +
+    `<g transform="scale(${k})">${animateTransform({ type: 'scale', from: k, to: 1, begin: RETURN.begin, dur })}` +
+    content +
+    '</g></g></g>'
+  );
+}
+
 /** Where a suspended pane goes, for `stack` callers waiting: the bottom slots of the stack. */
 const slot = (g: Geometry, depth: number, k: number): PlacedRect => g.suspended[g.suspended.length - depth + k];
 
@@ -605,13 +634,10 @@ function paneStack(c: SceneContext): string {
       '</g></g></g>';
   }
   if (c.animate && op?.kind === 'return' && prev) {
-    // The caller's pane comes back down as the value returns into it.
+    // The caller's pane comes back down and grows into the pane, replacing the callee's.
     const callers = prev.stack ?? [];
     const s = callers.at(-1);
-    if (s) {
-      const from = slot(g, callers.length, callers.length - 1);
-      out += `<g>${fade(1, 0, 0.3, 0.3)}${suspendedPane(c, s, from)}</g>`;
-    }
+    if (s) out += descendingPane(c, s, slot(g, callers.length, callers.length - 1));
   }
   return out;
 }
@@ -683,16 +709,18 @@ function callPane(c: SceneContext): string {
     const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
     return (
       `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g>` +
-      `<g>${fade(1, 0, 0.3, 0.15)}${previousPane(c)}</g>` +
-      `<g opacity="0">${fade(0, 1, 0.3, 0.35)}${hide(at)}${pane(calling, false)}</g>` +
+      `<g>${fade(1, 0, 0.2, RETURN.begin)}${previousPane(c)}</g>` +
+      `<g opacity="0">${show(RETURN.landed)}${hide(at)}${pane(calling, false)}</g>` +
       `<g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`
     );
   }
   const pill = copying ? implicitReturnGeom(c) : null;
-  const copyOrigin: CopyOrigin | undefined = pill
+  const flight: CopyFlight = pill
     ? { x: pill.x + 8, y: pill.y + pill.size + 1, scale: pill.size / c.g.paneSize }
-    : undefined;
-  return pane(c, copying, copyOrigin) + callNameHighlight(c);
+    : op?.kind === 'enter'
+      ? { begin: JUMP.end - 0.1 }
+      : {};
+  return pane(c, copying, flight) + callNameHighlight(c);
 }
 
 function previousPane(c: SceneContext): string {
@@ -703,13 +731,21 @@ function previousPane(c: SceneContext): string {
 // ---------------------------------------------------------------------------------------------
 // The view
 
+/** Entering a call lights the callee's whole first line, the line its pane copies. */
+function highlightSpans(c: SceneContext): { span?: Span; oldSpan?: Span } {
+  const { m, step, prev } = c;
+  const whole = (s: TraceStep): Span | undefined =>
+    s.op?.kind === 'enter' ? statementSpan(m.source[s.line]) : undefined;
+  return { span: whole(step), oldSpan: c.animate && prev ? whole(prev) : undefined };
+}
+
 export function scene(c: SceneContext): string {
   const { step, prev, animate } = c;
   const lineChanged = animate && prev !== null && prev.line !== step.line;
   const oldLine = lineChanged && prev ? prev.line : null;
   return (
     hatch(c) +
-    code(c, oldLine, fnHighlights(c), implicitReturn(c)) +
+    code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) +
     jumps(c) +
     beams(c) +
     stackTethers(c) +
@@ -717,8 +753,8 @@ export function scene(c: SceneContext): string {
     frames(c) +
     arrows(c) +
     cells(c) +
-    paneStack(c) +
     callPane(c) +
+    paneStack(c) +
     output(c) +
     transfers(c) +
     callFlights(c)
