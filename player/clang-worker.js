@@ -2678,10 +2678,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       );
     }
   }
+  function checkDecoy(trace) {
+    checkKeys(trace, "decoy", ["format", "kind", "diagnostic"]);
+    check(trace.format === FORMAT, "decoy.format", `expected ${FORMAT}`);
+    check(
+      typeof trace.diagnostic === "string" && trace.diagnostic.trim().length > 0,
+      "decoy.diagnostic",
+      "expected nonempty string"
+    );
+  }
   function validate(trace) {
     var _a, _b, _c;
     if (isPlainObject$1(trace) && trace.kind === "layout") {
       checkLayout(trace);
+      return;
+    }
+    if (isPlainObject$1(trace) && trace.kind === "decoy") {
+      checkDecoy(trace);
       return;
     }
     checkKeys(
@@ -3068,9 +3081,21 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         en: "Trace reading or writing through a pointer to another integer type on a byte-accurate memory strip",
         ru: "Показывать чтение и запись через указатель на другой целочисленный тип на побайтовой карте памяти"
       }
+    },
+    decoy: {
+      templates: ["expression-timeline"],
+      label: { en: "Decoy", ru: "Обманка" },
+      description: {
+        en: "Place a trace panel and playground button on a non-compiling example so missing UI does not give the answer away",
+        ru: "Показать панель трассировки и кнопку песочницы для некомпилируемого примера, чтобы их отсутствие не подсказывало ответ"
+      },
+      playground: false
     }
   };
   const FLAG_NAMES = Object.keys(FLAGS);
+  FLAG_NAMES.filter(
+    (flag) => FLAGS[flag].playground !== false
+  );
   function isTemplate(name) {
     return Object.hasOwn(TEMPLATES, name);
   }
@@ -3097,6 +3122,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         throw new Unsupported(`the ${chosen} template does not take '${flag}'`);
       }
       parsed[flag] = true;
+    }
+    if (parsed.decoy && Object.keys(parsed).length > 1) {
+      throw new Unsupported("decoy cannot be combined with other flags");
     }
     return { template: chosen, flags: parsed };
   }
@@ -6012,11 +6040,35 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw exc;
     }
   }
+  function traceDecoy(source, frontend) {
+    let file;
+    try {
+      file = new SourceFile(source, frontend);
+    } catch (error) {
+      if (error instanceof IllFormed) {
+        const result = { format: FORMAT, kind: "decoy", diagnostic: error.message };
+        validate(result);
+        return result;
+      }
+      throw error;
+    }
+    try {
+      mainAst(frontend, file.program);
+    } catch (error) {
+      if (error instanceof IllFormed) {
+        const result = { format: FORMAT, kind: "decoy", diagnostic: error.message };
+        validate(result);
+        return result;
+      }
+      throw error;
+    }
+    throw new Unsupported("decoy is only for examples that do not compile");
+  }
   function traceSnippet(source, settings, context) {
     const { template, flags } = checkSettings(settings);
     const traces = {
       layout: () => traceLayout(source, context.frontend),
-      "expression-timeline": () => traceWithFrontend(source, { ...context, ...flags })
+      "expression-timeline": () => flags.decoy ? traceDecoy(source, context.frontend) : traceWithFrontend(source, { ...context, ...flags })
     };
     return traces[template]();
   }

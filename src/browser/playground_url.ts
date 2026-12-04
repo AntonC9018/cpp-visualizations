@@ -2,7 +2,7 @@
 // the template, and each flag of `settings.ts` as `?flag=1`.
 import {
   DEFAULT_TEMPLATE,
-  FLAG_NAMES,
+  PLAYGROUND_FLAG_NAMES,
   type Flags,
   type Template,
   isTemplate,
@@ -47,7 +47,7 @@ export function readState(params: URLSearchParams): PlaygroundState {
     DEFAULT_TEMPLATE;
   const fallback = preset ?? firstPreset(template);
   const flags: Flags = {};
-  for (const flag of FLAG_NAMES) {
+  for (const flag of PLAYGROUND_FLAG_NAMES) {
     if (params.has(flag) ? params.get(flag) === '1' : fallback.settings.flags[flag]) {
       flags[flag] = true;
     }
@@ -74,7 +74,7 @@ export function writeState(params: URLSearchParams, state: PlaygroundState): voi
   }
   params.delete('mode');
   params.set('template', state.template);
-  for (const flag of FLAG_NAMES) {
+  for (const flag of PLAYGROUND_FLAG_NAMES) {
     if (state.flags[flag]) params.set(flag, '1');
     else params.delete(flag);
   }

@@ -22,6 +22,8 @@ export interface FlagInfo {
   label: Localized;
   /** What it changes, for the button's tooltip and the command-line help. */
   description: Localized;
+  /** Whether the playground shows a toggle button for this flag (default true). */
+  playground?: boolean;
 }
 
 export const TEMPLATES = {
@@ -63,6 +65,15 @@ export const FLAGS = {
       ru: 'Показывать чтение и запись через указатель на другой целочисленный тип на побайтовой карте памяти',
     },
   },
+  decoy: {
+    templates: ['expression-timeline'],
+    label: { en: 'Decoy', ru: 'Обманка' },
+    description: {
+      en: 'Place a trace panel and playground button on a non-compiling example so missing UI does not give the answer away',
+      ru: 'Показать панель трассировки и кнопку песочницы для некомпилируемого примера, чтобы их отсутствие не подсказывало ответ',
+    },
+    playground: false,
+  },
 } as const satisfies Record<string, FlagInfo>;
 
 export type Flag = keyof typeof FLAGS;
@@ -77,6 +88,9 @@ export interface TraceSettings {
 
 export const TEMPLATE_NAMES = Object.keys(TEMPLATES) as Template[];
 export const FLAG_NAMES = Object.keys(FLAGS) as Flag[];
+export const PLAYGROUND_FLAG_NAMES = FLAG_NAMES.filter(
+  flag => (FLAGS[flag] as FlagInfo).playground !== false
+);
 
 export function isTemplate(name: string): name is Template {
   return Object.hasOwn(TEMPLATES, name);
@@ -123,6 +137,9 @@ export function parseSettings(template: string | null, flags: readonly string[])
       throw new Unsupported(`the ${chosen} template does not take '${flag}'`);
     }
     parsed[flag] = true;
+  }
+  if (parsed.decoy && Object.keys(parsed).length > 1) {
+    throw new Unsupported('decoy cannot be combined with other flags');
   }
   return { template: chosen, flags: parsed };
 }

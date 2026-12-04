@@ -67,10 +67,22 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         en: "Trace reading or writing through a pointer to another integer type on a byte-accurate memory strip",
         ru: "Показывать чтение и запись через указатель на другой целочисленный тип на побайтовой карте памяти"
       }
+    },
+    decoy: {
+      templates: ["expression-timeline"],
+      label: { en: "Decoy", ru: "Обманка" },
+      description: {
+        en: "Place a trace panel and playground button on a non-compiling example so missing UI does not give the answer away",
+        ru: "Показать панель трассировки и кнопку песочницы для некомпилируемого примера, чтобы их отсутствие не подсказывало ответ"
+      },
+      playground: false
     }
   };
   const TEMPLATE_NAMES = Object.keys(TEMPLATES);
   const FLAG_NAMES = Object.keys(FLAGS);
+  const PLAYGROUND_FLAG_NAMES = FLAG_NAMES.filter(
+    (flag) => FLAGS[flag].playground !== false
+  );
   function isTemplate(name) {
     return Object.hasOwn(TEMPLATES, name);
   }
@@ -198,6 +210,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       convert: "Convert {from} to {to}: {value}",
       clash: "Does not compile: {value} is {from}, {slot} needs {to}",
       padding: "padding",
+      decoy: "This example does not compile, so there is no execution trace.",
       error: "This visualization could not be loaded."
     },
     ru: {
@@ -237,6 +250,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       convert: "Преобразование {from} в {to}: {value}",
       clash: "Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}",
       padding: "выравнивание",
+      decoy: "Этот пример не компилируется, поэтому трассировки выполнения нет.",
       error: "Не удалось загрузить визуализацию."
     }
   };
@@ -259,6 +273,34 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function icon(name) {
     return `<svg class="cv-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false" fill="currentColor">${ICONS[name]}</svg>`;
+  }
+  class Decoy {
+    constructor(host, trace) {
+      __publicField(this, "host");
+      __publicField(this, "trace");
+      __publicField(this, "stale", false);
+      __publicField(this, "root");
+      this.host = host;
+      this.trace = trace;
+      this.root = document.createElement("div");
+      this.root.className = "cv-decoy";
+      this.host.append(this.root);
+      this.refresh();
+    }
+    pause() {
+    }
+    disconnect() {
+      this.root.remove();
+    }
+    refresh() {
+      const message = document.createElement("p");
+      message.className = "cv-decoy-message";
+      message.textContent = strings().decoy;
+      const diagnostic = document.createElement("pre");
+      diagnostic.className = "cv-decoy-diagnostic";
+      diagnostic.textContent = this.trace.diagnostic;
+      this.root.replaceChildren(message, diagnostic);
+    }
   }
   class Host {
     constructor(host, opts) {
@@ -7010,7 +7052,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const template = templateNamed(params2.get("template")) ?? templateNamed(params2.get("mode")) ?? (preset == null ? void 0 : preset.settings.template) ?? DEFAULT_TEMPLATE;
     const fallback = preset ?? firstPreset(template);
     const flags = {};
-    for (const flag of FLAG_NAMES) {
+    for (const flag of PLAYGROUND_FLAG_NAMES) {
       if (params2.has(flag) ? params2.get(flag) === "1" : fallback.settings.flags[flag]) {
         flags[flag] = true;
       }
@@ -7034,7 +7076,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     params2.delete("mode");
     params2.set("template", state.template);
-    for (const flag of FLAG_NAMES) {
+    for (const flag of PLAYGROUND_FLAG_NAMES) {
       if (state.flags[flag]) params2.set(flag, "1");
       else params2.delete(flag);
     }
@@ -7137,7 +7179,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           ${TEMPLATE_NAMES.map((t) => `<button type="button" class="pg-mode-btn" data-template="${t}"></button>`).join("")}
         </div>
         <div class="pg-flags" role="group" aria-label="Trace flags">
-          ${FLAG_NAMES.map((f) => `<button type="button" class="pg-btn pg-flag-btn" data-flag="${f}"></button>`).join("")}
+          ${PLAYGROUND_FLAG_NAMES.map((f) => `<button type="button" class="pg-btn pg-flag-btn" data-flag="${f}"></button>`).join("")}
         </div>
         <label class="pg-preset-wrap">
           <span class="pg-preset-label"></span>
@@ -7181,7 +7223,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       TEMPLATE_NAMES.map((t) => [t, root.querySelector(`[data-template="${t}"]`)])
     );
     const flagBtns = new Map(
-      FLAG_NAMES.map((f) => [f, root.querySelector(`[data-flag="${f}"]`)])
+      PLAYGROUND_FLAG_NAMES.map((f) => [f, root.querySelector(`[data-flag="${f}"]`)])
     );
     const presetLabelEl = root.querySelector(".pg-preset-label");
     const presetSelect = root.querySelector(".pg-preset-select");
@@ -7343,10 +7385,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       errorBox.hidden = true;
       if (trace.kind === "layout") {
         currentView = new Layout(visHost, trace);
+      } else if (trace.kind === "decoy") {
+        currentView = new Decoy(visHost, trace);
       } else {
         currentView = new Player(visHost, trace);
       }
-      visHost.cvPlayer = currentView;
+      visHost.cvPlayer = currentView ?? void 0;
       lastTrace = trace;
     }
     async function run() {

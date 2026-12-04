@@ -12,6 +12,7 @@ import { Unsupported } from '../src/core/errors.ts';
 import {
   DEFAULT_TEMPLATE,
   FLAG_NAMES,
+  PLAYGROUND_FLAG_NAMES,
   TEMPLATE_NAMES,
   flagsFor,
   flagsOf,
@@ -30,6 +31,11 @@ describe('SettingsTests', () => {
     assert.throws(() => parseSettings('memory', []), /unknown template 'memory'/);
     assert.throws(() => parseSettings(null, ['colours']), /unknown flag 'colours'/);
     assert.throws(() => parseSettings('layout', ['types']), Unsupported);
+    assert.deepEqual(parseSettings(null, ['decoy']), {
+      template: 'expression-timeline',
+      flags: { decoy: true },
+    });
+    assert.throws(() => parseSettings(null, ['decoy', 'types']), /cannot be combined/);
   });
 
   test('a_view_keeps_flags_across_templates_but_traces_with_those_taken', () => {
@@ -41,7 +47,7 @@ describe('SettingsTests', () => {
     for (const template of TEMPLATE_NAMES) {
       assert.ok(PRESETS.some(p => p.settings.template === template), template);
     }
-    for (const flag of FLAG_NAMES) {
+    for (const flag of PLAYGROUND_FLAG_NAMES) {
       assert.ok(PRESETS.some(p => p.settings.flags[flag]), flag);
     }
   });
@@ -83,7 +89,7 @@ describe('SettingsReachEveryEntryPoint', () => {
   });
 
   test('the_playground_url_keeps_every_flag_and_no_flag_takes_a_reserved_name', () => {
-    for (const flag of FLAG_NAMES) {
+    for (const flag of PLAYGROUND_FLAG_NAMES) {
       assert.ok(!RESERVED_PARAMS.includes(flag), flag);
       const template = TEMPLATE_NAMES.find(t => flagsOf(t).includes(flag))!;
       const params = new URLSearchParams();

@@ -290,6 +290,23 @@
   white-space: nowrap;
 }
 .course-visualization .cv-error { margin: 0; color: inherit; font-style: italic; }
+.course-visualization .cv-decoy {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--cv-border);
+  border-radius: 0.5rem;
+  background: var(--cv-chrome);
+}
+.course-visualization .cv-decoy-message {
+  margin: 0 0 0.5rem;
+  color: var(--cv-error);
+  font-weight: 600;
+}
+.course-visualization .cv-decoy-diagnostic {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 0.85em;
+  opacity: 0.9;
+}
 
 /* Keep transport with Little-endian/Big-endian switch on one row at Starlight desktop widths. */
 @container (max-width: 48rem) {

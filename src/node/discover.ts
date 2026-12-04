@@ -23,7 +23,7 @@ import { type Flag, type Flags, enabledFlags, isFlag, parseSettings } from '../c
 import type { ExecutionTrace } from '../core/trace_format.ts';
 import { applicable } from './generate.ts';
 import { createClangFrontend } from './toolchain.ts';
-import { Unsupported, trace } from './tracing.ts';
+import { Unsupported, trace, traceNatively } from './tracing.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const SUMMARIES: Record<string, string> = { en: 'Execution trace', ru: 'Выполнение по шагам' };
