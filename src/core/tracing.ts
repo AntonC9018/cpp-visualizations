@@ -3266,6 +3266,11 @@ class Renderer {
         this.add(line, pane, expr, before, op);
       }
     }
+    // `return g()` in a void function: once g is done, nothing is left to return.
+    if (statement.returns && statement.value === null && pane.text !== 'return') {
+      this.add(line, new Pane('return'), null, before);
+      return;
+    }
     // A return, or a call for its effects: nothing is stored or printed.
     if (statement.target === null && statement.outputSuffix === null) return;
     let span = pane.locate(statement.result[0], statement.result[1]);
