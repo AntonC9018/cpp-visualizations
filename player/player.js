@@ -984,6 +984,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const op = (_a = steps[i]) == null ? void 0 : _a.op;
     return op && walks(op) ? chainDelay(walkOf(op)) : 0;
   }
+  function returnTiming(op) {
+    const valued = op.kind === "return" && "value" in op;
+    const drop = departure(op);
+    const begin = valued ? drop + 0.5 : 0.1;
+    const landed = begin + 0.5;
+    return { drop, begin, landed, rise: begin + 0.55, at: valued ? drop + T.leave : landed };
+  }
   function arrival(op) {
     if (op.kind === "deref") return T.prepare + T.follow;
     if (op.kind === "eval" || op.kind === "alias" || op.kind === "convert") return lead(op) + T.evaluate;
@@ -992,7 +999,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (op.kind === "alloc") return T.alloc;
     if (op.kind === "call") return T.call;
     if (op.kind === "enter") return T.enter;
-    if (op.kind === "return") return departure(op) + T.leave;
+    if (op.kind === "return") return returnTiming(op).at;
     return departure(op) + T.travel;
   }
   function opSeconds(op) {
@@ -4039,11 +4046,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     stepSeconds: (m, index) => stepSeconds(m.steps, index)
   };
   const JUMP = { begin: 0.05, end: 0.05 + T.jump };
-  function returnTiming(op) {
-    const valued = op.kind === "return" && "value" in op;
-    const begin = valued ? departure(op) + 0.5 : 0.1;
-    return { drop: departure(op), begin, landed: begin + 0.5, rise: begin + 0.55 };
-  }
   const frameOfKey = (name) => frameOfName({ name });
   const shownCache = /* @__PURE__ */ new WeakMap();
   function activations(m) {
@@ -4573,7 +4575,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const caller = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
       const calling = frameContext({ ...c, op: null, prev: caller }, waiting.frame);
       const { g } = c;
-      return `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g><g>${hide(landed)}${previousPane(c)}</g><g opacity="0">${show(landed)}` + exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) + replaceSpan(calling, caller, waiting.call, at, at - 0.35) + "</g>";
+      const arrived = "value" in op ? exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) + replaceSpan(calling, caller, waiting.call, at, at - 0.35) : pane({ ...c, op: null, prev: null }, false);
+      return `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g><g>${hide(landed)}${previousPane(c)}</g><g opacity="0">${show(landed)}${arrived}</g>`;
     }
     const pill2 = copying ? implicitReturnGeom(c) : null;
     const flight2 = pill2 ? { x: pill2.x + 8, y: pill2.y + pill2.size + 1, scale: pill2.size / c.g.paneSize } : (op == null ? void 0 : op.kind) === "enter" ? { begin: JUMP.end - 0.1 } : {};
