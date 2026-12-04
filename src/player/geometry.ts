@@ -909,11 +909,19 @@ function arrange(
     const place = (byte: number): Placed =>
       framed ? framePlacement(m, byte, rowOfDepth) : placement(m, byte, rowOf, flush, minEndAddress);
     const bounds = flush ? flushRowBounds(rows) : null;
-    // Frames widen with the byte width at the rate their bytes give, past what they need anyway.
+    // The widest byte whose frames fit the budget. Their width grows with the byte, but not at
+    // one rate: a header wider than its frame's bytes holds it until the bytes outgrow it.
     const framedByteFor = (budget: number): number => {
-      const fixed = framePlacement(m, 0, rowOfDepth).width;
-      const rate = framePlacement(m, 1, rowOfDepth).width - fixed;
-      return Math.max(minByteWidth, Math.min(widest, rate > 0 ? (budget - fixed) / rate : widest));
+      const fits = (byte: number): boolean => framePlacement(m, byte, rowOfDepth).width <= budget;
+      if (fits(widest)) return widest;
+      if (!fits(minByteWidth)) return minByteWidth;
+      let [lo, hi] = [minByteWidth, widest];
+      while (hi - lo > 0.01) {
+        const mid = (lo + hi) / 2;
+        if (fits(mid)) lo = mid;
+        else hi = mid;
+      }
+      return lo;
     };
     const byteFor = (budget: number): number =>
       framed ? framedByteFor(budget) : Math.max(
