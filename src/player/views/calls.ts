@@ -4,7 +4,7 @@ import type { Span, Suspended, TraceOperation, TraceStep } from '../../core/trac
 import { animateMotion, animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
-import { type PreparedModel, arrival, copies, departure, returnTiming, scoped, stepSeconds } from '../model.ts';
+import { type PreparedModel, arrival, copies, fills, departure, returnTiming, scoped, stepSeconds } from '../model.ts';
 import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_panel.ts';
 import { transfers, valueToken } from '../parts/flights.ts';
 import { type SceneContext, dim } from '../parts/focus.ts';
@@ -262,23 +262,32 @@ function frames(c: SceneContext): string {
  * the cells, whose fill would hide them; a cell holding a ghost shows no live value.
  */
 function ghosts(c: SceneContext): string {
-  const { g, P } = c;
+  const { g, P, op } = c;
   const shown = activations(c.m)[c.index];
-  let out = '';
-  for (const leaf of g.leaves) {
-    const ghost = shown.ghosts.get(leaf.name);
-    if (ghost === undefined) continue;
-    const fresh = c.step.values[leaf.name] === ' ';
+  const before = c.animate && c.index > 0 ? activations(c.m)[c.index - 1] : null;
+  const ghost = (leaf: Geometry['leaves'][number], value: string, fresh: boolean): string => {
     let markup = '';
     // Under a fresh '?', the value it does not hold yet sits hatched behind it.
     if (fresh) {
       markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
     }
-    const size = Math.min(26, (leaf.w - 14) / (ghost.length * 0.6));
-    markup +=
+    const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
+    return markup +
       `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
-      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
-    out += dim(c, leaf.name, markup);
+      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${value}</text>`;
+  };
+  let out = '';
+  for (const leaf of g.leaves) {
+    const now = shown.ghosts.get(leaf.name);
+    if (now !== undefined) {
+      out += dim(c, leaf.name, ghost(leaf, now, shown.stale.has(leaf.name)));
+      continue;
+    }
+    // A cell written over stale memory keeps showing what was left there until the value lands.
+    const was = before?.ghosts.get(leaf.name);
+    if (was !== undefined && before!.stale.has(leaf.name) && fills(op)) {
+      out += dim(c, leaf.name, `<g>${hide(arrival(op))}${ghost(leaf, was, true)}</g>`);
+    }
   }
   return out;
 }
@@ -302,7 +311,10 @@ function unghosted(c: SceneContext): SceneContext {
   const shown = activations(c.m)[c.index];
   const values = { ...c.step.values };
   for (const name of shown.stale) values[name] = ' ';
-  return { ...c, step: { ...c.step, values } };
+  // What a write starts from: the cells that were over stale memory the step before.
+  const prev = c.prev && c.index > 0 ? { ...c.prev, values: { ...c.prev.values } } : c.prev;
+  if (prev) for (const name of activations(c.m)[c.index - 1].stale) prev.values[name] = ' ';
+  return { ...c, step: { ...c.step, values }, prev };
 }
 
 /** Reading a cell no one wrote is undefined behaviour: a badge says so over it. */
