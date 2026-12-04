@@ -234,7 +234,9 @@ suspended = {frame, line, pane, call: span}
   `return`; `main` always.
 - `frame` is the active frame (absent: `main`), and `stack` the suspended callers, outermost
   first (absent: none). Each `suspended` keeps the caller's `pane` and `line` and the `call`
-  span in that pane. `line` is always in the active frame's function, header to closing brace.
+  span in that pane. `line` is in the active frame's function, header to closing brace, except
+  on a `call` step: it activates the callee but keeps the caller's `line`, which the validators
+  check against the caller's function. The callee's lines start at its `enter`.
 - A statement at a frame's `end` line is the implicit return: `return` in a function, `return 0`
   in `main`.
 - `references` are not allowed with `frames`, nor are `bits` and `punning`. The trace ends in

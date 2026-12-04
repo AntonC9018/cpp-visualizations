@@ -457,9 +457,9 @@ export function calls_reuse(): ExecutionTrace {
   t.statement(12);
   t.alloc('peek#1');
   t.call('peek#1', 'peek()');
-  // The format clears a frame's locals on enter, so the stale 42 cannot be shown; start at
-  // the uninitialized read of fresh, which is indeterminate anyway.
-  t.enter('peek#1', 6);
+  // The format clears a frame's locals on enter, so the stale 42 in reused shows as "?":
+  // reading either uninitialized local is indeterminate.
+  t.enter('peek#1', 6).read('reused@peek#1').evaluate('? + 1', '?').write('a@peek#1');
   t.statement(7).read('fresh@peek#1').evaluate('? + 1', '?').write('b@peek#1');
   t.implicitReturn('peek#1');
   t.ret('peek#1');
