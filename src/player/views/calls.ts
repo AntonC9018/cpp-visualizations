@@ -1,25 +1,32 @@
 // Function execution view: stack frames, suspended callers, and the call choreography (#92).
 import { codeName } from '../../core/arrays.ts';
-import type { Span, Suspended, TraceStep } from '../../core/trace_format.ts';
-import { animateTransform } from '../anim/track.ts';
+import type { Span, Suspended, TraceOperation, TraceStep } from '../../core/trace_format.ts';
+import { animateMotion, animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
 import { type PreparedModel, arrival, copies, departure, scoped, stepSeconds } from '../model.ts';
 import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_panel.ts';
-import { transfers, valueBox } from '../parts/flights.ts';
+import { transfers, valueToken } from '../parts/flights.ts';
 import { type SceneContext, dim } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
 import { type CopyFlight, colored, exprBackground, pane } from '../parts/pane.ts';
-import { fade, format, hide, rect, round, show, text } from '../svg.ts';
+import { animateAttr, animated, fade, format, hide, rect, round, show, text } from '../svg.ts';
 import { describe as describeStep } from './default.ts';
 import type { TraceView } from './index.ts';
 
 /** When entering a call draws its jump to the callee's header; its first line follows. */
 const JUMP = { begin: 0.05, end: 0.05 + T.jump } as const;
-/** When a return's caller pane has come down to replace the callee's. */
-const RETURN = { begin: 0.1, landed: 0.6 } as const;
+/**
+ * A return's three motions: its value drops out of the callee's pane, the caller's pane comes
+ * down over the callee's, and the value rises into the call. A void return only comes down.
+ */
+function returnTiming(op: TraceOperation): { drop: number; begin: number; landed: number; rise: number } {
+  const valued = op.kind === 'return' && 'value' in op;
+  const begin = valued ? departure(op) + 0.5 : 0.1;
+  return { drop: departure(op), begin, landed: begin + 0.5, rise: begin + 0.55 };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Activations: which frames show at each step, and what their cells still hold.
@@ -519,7 +526,7 @@ function jumps(c: SceneContext): string {
     const mask = sceneId(c, `jump-${k}`);
     out +=
       `<defs><mask id="${mask}" maskUnits="userSpaceOnUse">` +
-      `<path d="${d}" fill="none" stroke="#fff" stroke-width="6" data-grow="${JUMP.begin}" data-grow-dur="${T.jump}"/>` +
+      `<path d="${d}" fill="none" stroke="#fff" stroke-width="6" data-grow="${JUMP.begin}" data-dur="${T.jump}"/>` +
       `</mask></defs>` +
       `<g mask="url(#${mask})">${arc}</g>` +
       `<g opacity="0">${fade(0, 1, 0.15, JUMP.end - 0.1)}${head}</g>`;
@@ -580,25 +587,37 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
   );
 }
 
-/** A suspended pane growing back into the pane: its frame fades, its text lands where the pane's goes. */
-function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect): string {
+/**
+ * A suspended pane growing back into the pane: its dashed frame becomes the pane over the
+ * callee's, and its text lands where the pane's goes.
+ */
+function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect, op: TraceOperation): string {
   const { g, P } = c;
+  const { begin, landed } = returnTiming(op);
+  const dur = landed - begin;
   const k = SUSPENDED.scale;
   const size = round(g.paneSize * k);
   const x = from.x + 12;
   const y = from.y + from.h / 2 + size * 0.36;
-  const dur = RETURN.landed - RETURN.begin;
-  const frame =
+  const to = g.pane;
+  const morph = (name: string, a: number, b: number): string => animateAttr(name, a, b, dur, begin);
+  const frame = animated(
     `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" ` +
-    `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`;
+      `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`,
+    morph('x', from.x, to.x) +
+      morph('y', from.y, to.y) +
+      morph('width', from.w, to.w) +
+      morph('height', from.h, to.h) +
+      morph('rx', 5, 8) +
+      morph('stroke-opacity', 1, 0)
+  );
   // Drawn at the origin, then placed: scaled from the suspended size up to the pane's.
   const caller = frameContext(c, s.frame);
   const content = exprBackground(caller, 0, 0, s.call) + colored(caller, 0, 0, s.pane, g.paneSize);
   return (
-    `<g>${fade(1, 0, 0.25, RETURN.begin)}${frame}</g>` +
-    `<g>${hide(RETURN.landed)}<g transform="translate(${round(x)} ${round(y)})">` +
-    animateTransform({ type: 'translate', from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin: RETURN.begin, dur }) +
-    `<g transform="scale(${k})">${animateTransform({ type: 'scale', from: k, to: 1, begin: RETURN.begin, dur })}` +
+    `<g>${hide(landed)}${frame}<g transform="translate(${round(x)} ${round(y)})">` +
+    animateTransform({ type: 'translate', from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin, dur }) +
+    `<g transform="scale(${k})">${animateTransform({ type: 'scale', from: k, to: 1, begin, dur })}` +
     content +
     '</g></g></g>'
   );
@@ -620,6 +639,14 @@ function paneStack(c: SceneContext): string {
       out += drawn;
     }
   });
+  return out;
+}
+
+/** The panes moving between the pane and the stack, drawn over the pane. */
+function paneMotions(c: SceneContext): string {
+  const { g, step, prev, op } = c;
+  const stack = step.stack ?? [];
+  let out = '';
   if (c.animate && op?.kind === 'call' && prev) {
     // The caller's pane shrinks up into the stack.
     const to = slot(g, stack.length, stack.length - 1);
@@ -637,7 +664,7 @@ function paneStack(c: SceneContext): string {
     // The caller's pane comes back down and grows into the pane, replacing the callee's.
     const callers = prev.stack ?? [];
     const s = callers.at(-1);
-    if (s) out += descendingPane(c, s, slot(g, callers.length, callers.length - 1));
+    if (s) out += descendingPane(c, s, slot(g, callers.length, callers.length - 1), op);
   }
   return out;
 }
@@ -661,39 +688,59 @@ function stackTethers(c: SceneContext): string {
 // Flights: arguments into parameters, return values back into the call
 
 function callFlights(c: SceneContext): string {
-  const { g, P, op, prev } = c;
+  const { g, op, prev } = c;
   if (!op || !prev) return '';
-  const p = (...values: number[]): string => values.map(round).join(' ');
   const centre = (span: Span): number => g.tx + ((span[0] + span[1]) / 2) * g.paneChar;
   const ty = g.ty - 11;
-  if (op.kind === 'pass') {
-    const cell = g.box(op.name);
-    if (!cell) return '';
-    const sx = centre(op.span);
-    const ex = cell.x + cell.w / 2;
-    const ey = cell.y + cell.h / 2;
-    return valueBox(c, op.value, P.write, `M ${p(sx, ty)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ey)}`, departure(op), T.travel, arrival(op));
-  }
   if (op.kind === 'return' && 'value' in op) {
     const s = prev.stack?.at(-1);
     if (!s) return '';
-    // From the evaluated return expression in the callee's pane, arcing into where the call stood.
-    const ex = centre([s.call[0], s.call[0] + op.value.length]);
+    const end = { x: centre([s.call[0], s.call[0] + op.value.length]), y: ty };
+    // Out of the evaluated return expression, or the callee's frame when the pane has none.
     const retPrefix = /^return\s+/.exec(prev.pane);
-    if (retPrefix) {
-      const valStart = retPrefix[0].length;
-      const sx = centre([valStart, valStart + op.value.length]);
-      const midX = (sx + ex) / 2;
-      const peakY = ty - 64;
-      return valueBox(c, op.value, P.read, `M ${p(sx, ty)} Q ${p(midX, peakY)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
-    }
     const frame = c.g.frames.find(f => f.id === op.frame);
-    if (!frame) return '';
-    const sx = frame.x + frame.w / 2;
-    const sy = frame.y + frame.h - 20;
-    return valueBox(c, op.value, P.read, `M ${p(sx, sy)} C ${p(sx, g.below)}, ${p(ex, g.below)}, ${p(ex, ty)}`, departure(op), T.leave, arrival(op));
+    let start: { x: number; y: number };
+    if (retPrefix) start = { x: centre([retPrefix[0].length, retPrefix[0].length + op.value.length]), y: ty };
+    else if (frame) start = { x: frame.x + frame.w / 2, y: frame.y + frame.h - 20 };
+    else return '';
+    return returnFlight(c, op, op.value, start, { x: retPrefix ? start.x : end.x, y: ty + RETURN_DROP }, end);
   }
   return '';
+}
+
+/** How far below the pane's text a returned value waits for its caller's pane. */
+const RETURN_DROP = 66;
+/** The least CSS px code shrinks to rather than wrap. */
+const CODE_FLOOR_PX = 12;
+/** The room under the pane that the dropped value takes. */
+const RETURN_FOOT = 44;
+
+type Point = { x: number; y: number };
+
+/**
+ * A returned value's flight: it drops out of the callee's pane, waits while the caller's pane
+ * comes down, then rises into the call. Each leg leaves a trail drawn in behind the value.
+ */
+function returnFlight(c: SceneContext, op: TraceOperation, value: string, start: Point, drop: Point, end: Point): string {
+  const { P } = c;
+  const { drop: leave, begin, rise } = returnTiming(op);
+  const at = arrival(op);
+  const p = (...values: number[]): string => values.map(round).join(' ');
+  const down = `M ${p(start.x, start.y)} L ${p(drop.x, drop.y)}`;
+  const up = `M ${p(drop.x, drop.y)} Q ${p(end.x, drop.y)}, ${p(end.x, end.y)}`;
+  const upRelative = `M 0 0 Q ${p(end.x - drop.x, 0)}, ${p(end.x - drop.x, end.y - drop.y)}`;
+  const trail = (d: string, from: number, dur: number): string =>
+    `<g opacity="0.7">${fade(0.7, 0, 0.25, at - 0.1)}` +
+    `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="4" stroke-linecap="round" data-grow="${round(from)}" data-dur="${round(dur)}"/></g>`;
+  return (
+    trail(down, leave, begin - 0.05 - leave) +
+    trail(up, rise, at - rise) +
+    `<g opacity="0">${fade(0, 1, 0.12, leave)}${hide(at)}<g>` +
+    animateMotion({ path: down, begin: leave, dur: begin - 0.05 - leave }) +
+    `<g>${animateMotion({ path: upRelative, begin: rise, dur: at - rise })}` +
+    valueToken(c, value, P.read) +
+    '</g></g></g>'
+  );
 }
 
 /** The pane: as the default view draws it, but entering a call copies its first line in. */
@@ -705,12 +752,13 @@ function callPane(c: SceneContext): string {
   if (op?.kind === 'return' && c.animate && waiting) {
     // The callee's pane gives way to the caller's, its call lit until the value lands in it.
     const at = arrival(op);
+    const { landed } = returnTiming(op);
     const caller: TraceStep = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
     const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
     return (
       `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g>` +
-      `<g>${fade(1, 0, 0.2, RETURN.begin)}${previousPane(c)}</g>` +
-      `<g opacity="0">${show(RETURN.landed)}${hide(at)}${pane(calling, false)}</g>` +
+      `<g>${hide(landed)}${previousPane(c)}</g>` +
+      `<g opacity="0">${show(landed)}${hide(at)}${pane(calling, false)}</g>` +
       `<g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`
     );
   }
@@ -753,8 +801,9 @@ export function scene(c: SceneContext): string {
     frames(c) +
     arrows(c) +
     cells(c) +
-    callPane(c) +
     paneStack(c) +
+    callPane(c) +
+    paneMotions(c) +
     output(c) +
     transfers(c) +
     callFlights(c)
@@ -781,7 +830,13 @@ export function describe(c: SceneContext): string {
 export const CALLS_VIEW: TraceView = {
   sizing: { stackBelow: STACK_BELOW, maxScale: MAX_SCALE },
   byteOrder: false,
-  geometry: () => ({ codeScroll: true }),
+  // A returned value drops under the pane while its caller's pane comes down.
+  geometry: m => ({
+    codeScroll: true,
+    // Function headers run long: code shrinks a little, or frames stack, before lines wrap.
+    codeFloorPx: CODE_FLOOR_PX,
+    paneFoot: m.steps.some(s => s.op?.kind === 'return' && 'value' in s.op) ? RETURN_FOOT : 0,
+  }),
   resolveContext,
   scene,
   describe,
