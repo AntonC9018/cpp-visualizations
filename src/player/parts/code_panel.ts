@@ -25,15 +25,33 @@ export function spanBoxes(g: Geometry, line: number, span: Span): [number, numbe
   });
 }
 
-export function code(c: SceneContext, oldLine: number | null, underlay = '', overlay = ''): string {
+/** The columns of a line's statement: its text, without indent or trailing `;`. */
+export const statementSpan = (source: string): Span => [
+  source.length - source.trimStart().length,
+  source.replace(/;\s*$/, '').trimEnd().length,
+];
+
+export interface CodeOptions {
+  /** What the highlight covers on the step's line, instead of the line's own span. */
+  span?: Span;
+  /** What the highlight covered before, on `oldLine` or else the step's line: it morphs from there. */
+  oldSpan?: Span;
+  /** Drawn under the code text, over the highlight. */
+  underlay?: string;
+  /** Drawn over the code text, scrolling with it. */
+  overlay?: string;
+}
+
+export function code(c: SceneContext, oldLine: number | null, options: CodeOptions = {}): string {
   const { m, g, P, step, op } = c;
+  const { underlay = '', overlay = '' } = options;
   const x = g.code.x;
   const panel = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
   let out = '';
-  const boxes = (line: number): [number, number, number, number][] =>
-    spanBoxes(g, line, m.spans[line] || [0, m.source[line].replace(/;\s*$/, '').length]);
+  const boxes = (line: number, span?: Span): [number, number, number, number][] =>
+    spanBoxes(g, line, span ?? m.spans[line] ?? statementSpan(m.source[line]));
   const y = g.lineY(step.line);
-  const spans = boxes(step.line);
+  const spans = boxes(step.line, options.span);
   const stripeColour = op?.kind === 'clash' ? P.error : fills(op) ? P.write : P.read;
   const continuationHeight = g.codeRows[step.line].at(-1)!.y - y;
   let stripe = rect(x + 8, y - 32, 4, 44 + continuationHeight, stripeColour, 'none', 0);
@@ -41,19 +59,20 @@ export function code(c: SceneContext, oldLine: number | null, underlay = '', ove
     .map(([bx, by, bw, bh]) => rect(bx, by, bw, bh, P.highlight, 'none', 6))
     .join('');
   if (oldLine !== null) {
-    const prev = boxes(oldLine);
     stripe = animated(stripe, animateAttr('y', g.lineY(oldLine) - 32, y - 32));
-    if (prev.length === 1 && spans.length === 1) {
-      const [ox, oy, ow, oh] = prev[0];
-      const [nx, ny, nw, nh] = spans[0];
-      highlight = animated(
-        highlight,
-        animateAttr('x', ox, nx) +
-          animateAttr('y', oy, ny) +
-          animateAttr('width', ow, nw) +
-          animateAttr('height', oh, nh)
-      );
-    }
+  }
+  const prev =
+    oldLine !== null ? boxes(oldLine, options.oldSpan) : options.oldSpan ? boxes(step.line, options.oldSpan) : null;
+  if (prev && prev.length === 1 && spans.length === 1) {
+    const [ox, oy, ow, oh] = prev[0];
+    const [nx, ny, nw, nh] = spans[0];
+    highlight = animated(
+      highlight,
+      animateAttr('x', ox, nx) +
+        animateAttr('y', oy, ny) +
+        animateAttr('width', ow, nw) +
+        animateAttr('height', oh, nh)
+    );
   }
   out += stripe + highlight + underlay;
   m.source.forEach((source, i) => {

@@ -62,7 +62,9 @@ export const T = {
   // allocate as the code jumps, and a return carries its value back as the frame tears down.
   alloc: 0.9,
   call: 0.85,
-  enter: 1.0,
+  // Entering draws the jump to the callee's header, then copies its first line into the pane.
+  jump: 1.0,
+  enter: 1.6,
   leave: 1.75,
   // Instant playback: how long each settled state shows before the next.
   instantHold: 0.8,

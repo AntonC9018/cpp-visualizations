@@ -162,15 +162,17 @@ export function paneTypes(c: SceneContext, step: TraceStep, x: number, y: number
 }
 
 /** The pane, and over it the types of its parts: the old pane's give way to the new one's. */
-export interface CopyOrigin {
-  x: number;
-  y: number;
+/** Where a copied line flies from, at what size, and when; the step's code line by default. */
+export interface CopyFlight {
+  x?: number;
+  y?: number;
   scale?: number;
+  begin?: number;
 }
 
-export function pane(c: SceneContext, copying: boolean, copyOrigin?: CopyOrigin): string {
+export function pane(c: SceneContext, copying: boolean, flight: CopyFlight = {}): string {
   const { g, step, prev, op, animate } = c;
-  const out = paneBody(c, copying, copyOrigin);
+  const out = paneBody(c, copying, flight);
   if (!c.m.typed) return out;
   const types = (shown: TraceStep): string => paneTypes(c, shown, g.tx, g.ty);
   if (!animate) return out + types(step);
@@ -186,7 +188,7 @@ export function pane(c: SceneContext, copying: boolean, copyOrigin?: CopyOrigin)
   );
 }
 
-function paneBody(c: SceneContext, copying: boolean, copyOrigin?: CopyOrigin): string {
+function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): string {
   const { g, P, step, prev, op } = c;
   const tx = g.tx;
   const ty = g.ty;
@@ -194,14 +196,14 @@ function paneBody(c: SceneContext, copying: boolean, copyOrigin?: CopyOrigin): s
   if (copying) {
     const srcLine = c.m.source[step.line] ?? '';
     const leadIndent = srcLine.length - srcLine.trimStart().length;
-    const sx = copyOrigin?.x ?? g.code.x + CODE_GUTTER + leadIndent * CODE_CHAR;
-    const sy = copyOrigin?.y ?? g.lineY(step.line);
-    const begin = copyBegin(c.m.steps, c.index);
+    const sx = flight.x ?? g.code.x + CODE_GUTTER + leadIndent * CODE_CHAR;
+    const sy = flight.y ?? g.lineY(step.line);
+    const begin = flight.begin ?? copyBegin(c.m.steps, c.index);
     const total = begin + T.copyTravel;
     if (prev) {
       out += `<g>${fade(1, 0, 0.3, begin + 0.2)}${settledPane(c, prev, tx, ty)}</g>`;
     }
-    const scale = copyOrigin?.scale ?? CODE_SIZE / c.g.paneSize;
+    const scale = flight.scale ?? CODE_SIZE / c.g.paneSize;
     out +=
       `<g opacity="0">${show(begin)}` +
       animateMotion({
