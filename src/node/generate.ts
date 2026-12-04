@@ -46,15 +46,33 @@ export function applicable(traceData: ExecutionTrace, snippet: string, frontend?
     throw new Unsupported('the trace would collapse spacing inside a statement');
   }
   const { variables, steps, source } = traceData;
-  if (variables.length > MAX_VARIABLES) {
-    throw new Unsupported(`the memory row holds at most ${MAX_VARIABLES} variables`);
-  }
-  if (!traceData.punning) {
-    checkContiguousStorage(variables);
+  if (traceData.frames) {
+    const byFrame = new Map<string, TraceVariable[]>();
+    for (const v of variables) {
+      const frame = v.frame ?? 'main';
+      const list = byFrame.get(frame) ?? [];
+      list.push(v);
+      byFrame.set(frame, list);
+    }
+    for (const frameVars of byFrame.values()) {
+      if (frameVars.length > MAX_VARIABLES) {
+        throw new Unsupported(`the memory row holds at most ${MAX_VARIABLES} variables`);
+      }
+      if (!traceData.punning) {
+        checkContiguousStorage(frameVars);
+      }
+    }
+  } else {
+    if (variables.length > MAX_VARIABLES) {
+      throw new Unsupported(`the memory row holds at most ${MAX_VARIABLES} variables`);
+    }
+    if (!traceData.punning) {
+      checkContiguousStorage(variables);
+    }
   }
   const ops = steps.filter(s => s.op !== null && s.op !== undefined).map(s => s.op!);
-  if (ops.some(op => op.kind === 'clash')) {
-    // Types that do not fit are the point, however little memory is involved.
+  if (ops.some(op => op.kind === 'clash' || op.kind === 'call')) {
+    // Types that do not fit or function calls are the point, however little memory is involved.
     return;
   }
   const writes = steps.filter(s => s.op && s.op.kind === 'write');

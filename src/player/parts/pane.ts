@@ -1,7 +1,7 @@
 // Evaluation pane rendering: syntax-coloured expression text, rewrites, and type labels.
 import type { Span, TraceStep } from '../../core/trace_format.ts';
 import { LINEAR, STANDARD, animateMotion, animateTransform } from '../anim/track.ts';
-import { CHAR, CODE_GUTTER, CODE_SIZE, KEYWORDS, LABEL, T } from '../constants.ts';
+import { CHAR, CODE_CHAR, CODE_GUTTER, CODE_SIZE, KEYWORDS, LABEL, T } from '../constants.ts';
 import { type PaneLabel, paneLabels, typeLabelWidth } from '../geometry.ts';
 import { arrival, copyBegin, lead, stores, walkOf } from '../model.ts';
 import { paneLevels } from '../storage_path.ts';
@@ -162,9 +162,15 @@ export function paneTypes(c: SceneContext, step: TraceStep, x: number, y: number
 }
 
 /** The pane, and over it the types of its parts: the old pane's give way to the new one's. */
-export function pane(c: SceneContext, copying: boolean): string {
+export interface CopyOrigin {
+  x: number;
+  y: number;
+  scale?: number;
+}
+
+export function pane(c: SceneContext, copying: boolean, copyOrigin?: CopyOrigin): string {
   const { g, step, prev, op, animate } = c;
-  const out = paneBody(c, copying);
+  const out = paneBody(c, copying, copyOrigin);
   if (!c.m.typed) return out;
   const types = (shown: TraceStep): string => paneTypes(c, shown, g.tx, g.ty);
   if (!animate) return out + types(step);
@@ -180,25 +186,27 @@ export function pane(c: SceneContext, copying: boolean): string {
   );
 }
 
-function paneBody(c: SceneContext, copying: boolean): string {
+function paneBody(c: SceneContext, copying: boolean, copyOrigin?: CopyOrigin): string {
   const { g, P, step, prev, op } = c;
   const tx = g.tx;
   const ty = g.ty;
   let out = `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, P.pane)}</g>`;
   if (copying) {
-    const sx = g.code.x + CODE_GUTTER;
-    const sy = g.lineY(step.line);
+    const srcLine = c.m.source[step.line] ?? '';
+    const leadIndent = srcLine.length - srcLine.trimStart().length;
+    const sx = copyOrigin?.x ?? g.code.x + CODE_GUTTER + leadIndent * CODE_CHAR;
+    const sy = copyOrigin?.y ?? g.lineY(step.line);
     const begin = copyBegin(c.m.steps, c.index);
     const total = begin + T.copyTravel;
     if (prev) {
       out += `<g>${fade(1, 0, 0.3, begin + 0.2)}${settledPane(c, prev, tx, ty)}</g>`;
     }
-    const scale = CODE_SIZE / c.g.paneSize;
+    const scale = copyOrigin?.scale ?? CODE_SIZE / c.g.paneSize;
     out +=
-      `<g>` +
+      `<g opacity="0">${show(begin)}` +
       animateMotion({
         dur: total,
-        path: `M ${round(sx)} ${sy} L ${tx} ${ty}`,
+        path: `M ${round(sx)} ${round(sy)} L ${tx} ${ty}`,
         keyPoints: [0, 0, 1],
         times: [0, Number((begin / total).toFixed(4)), 1],
         ease: [LINEAR, STANDARD],
@@ -211,7 +219,7 @@ function paneBody(c: SceneContext, copying: boolean): string {
         begin,
         dur: T.copyTravel,
       }) +
-      `<g opacity="0">${fade(0, 1, 0.15, begin - 0.15)}${fade(1, 0, 0.12, total)}` +
+      `<g opacity="0">${fade(0, 1, 0.12, begin)}${fade(1, 0, 0.12, total)}` +
       rect(-8, -36, step.pane.length * c.g.paneChar + 16, 48, P.highlight, P.read, 7, 2) +
       '</g>' +
       settledPane(c, step, 0, 0) +

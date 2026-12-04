@@ -339,4 +339,24 @@ int main() {
     }
     assert.throws(() => tracing.trace(ADD, { types: true }), /without types, bits or punning/);
   });
+
+  test('struct_direct_list_init_from_function_call_traces_cleanly', () => {
+    const code = `
+      struct Vector { int x; int y; };
+      Vector multiply(Vector pos, int scalar) {
+        Vector result;
+        result.x = pos.x * scalar;
+        result.y = pos.y * scalar;
+        return result;
+      }
+      int main() {
+        Vector v { 2, 3 };
+        Vector v2 { multiply(v, 2) };
+        std::cout << v2.x << std::endl;
+      }
+    `;
+    const trace = tracing.trace(code);
+    validate(trace);
+    assert.equal(trace.steps.at(-1)!.stdout, '4\n');
+  });
 });

@@ -1001,7 +1001,13 @@ function arrange(
   const baseH = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + pitch + 132;
   const limit = Math.max(single.code.height, baseH) * WRAP_HEIGHT_FACTOR;
   let chosen = single;
-  for (let count = 2; canWrap && count <= Math.min(3, units.length); count++) {
+  // Frames sit horizontally whenever space allows; vertical stacking is only the fallback when
+  // horizontal placement squeezes bytes too small or overflows the viewport width budget.
+  const horizontalFits =
+    framed &&
+    single.byte >= widest * 0.8 &&
+    (!Number.isFinite(canvasBudget) || single.width + 2 * MARGIN <= canvasBudget + 1);
+  for (let count = 2; canWrap && !horizontalFits && count <= Math.min(3, units.length); count++) {
     if (baseH + (count - 1) * pitch > limit) break;
     for (const rows of partitions(units.length, count)) {
       const candidate = plan(rows);
