@@ -1,9 +1,9 @@
 // Evaluation pane rendering: syntax-coloured expression text, rewrites, and type labels.
-import type { Span, TraceStep } from '../../core/trace_format.ts';
+import type { Span, TraceOperation, TraceStep } from '../../core/trace_format.ts';
 import { LINEAR, STANDARD, animateMotion, animateTransform } from '../anim/track.ts';
 import { CHAR, CODE_CHAR, CODE_GUTTER, CODE_SIZE, KEYWORDS, LABEL, T } from '../constants.ts';
 import { type PaneLabel, paneLabels, typeLabelWidth } from '../geometry.ts';
-import { arrival, copyBegin, lead, stores, walkOf } from '../model.ts';
+import { arrival, copyBegin, fills, lead, stores, walkOf } from '../model.ts';
 import { paneLevels } from '../storage_path.ts';
 import {
   animateAttr,
@@ -188,6 +188,49 @@ export function pane(c: SceneContext, copying: boolean, flight: CopyFlight = {})
   );
 }
 
+/**
+ * The text of `prev`'s pane gives way to the step's at `at`: span `[s, e]` turns into what
+ * stands there now, and the text after it glides to its new place. A result gathers from its
+ * operands, which shrink into the middle of their span from `gather` on as it grows out of it.
+ */
+export function replaceSpan(
+  c: SceneContext, prev: TraceStep, [s, e]: Span, at: number, gather: number | null
+): string {
+  const { g, step } = c;
+  const { tx, ty } = g;
+  const before = prev.pane;
+  const length = step.pane.length - before.length + (e - s);
+  const dx = (length - (e - s)) * g.paneChar;
+  const sx = tx + s * g.paneChar;
+  let old = paneText(c, sx, ty, before, s, e, prev.expr);
+  let fresh = paneText(c, sx, ty, step.pane, s, s + length, step.expr);
+  if (gather !== null) {
+    old = scaleAbout(old, sx + ((e - s) * g.paneChar) / 2, ty - 11, 1, 0.45, gather, at - gather);
+    fresh = scaleAbout(fresh, sx + (length * g.paneChar) / 2, ty - 11, 0.45, 1, at, 0.25);
+  }
+  return (
+    paneText(c, tx, ty, before, 0, s, prev.expr) +
+    `<g>${hide(at)}${old}</g>` +
+    `<g opacity="0">${show(at)}${settle(fresh, ((e - s - length) / 2) * g.paneChar, at + 0.1)}</g>` +
+    glide(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3)
+  );
+}
+
+/** The written variable's name in the pane, its box growing along its chain. */
+function writeDestination(c: SceneContext, op: Extract<TraceOperation, { kind: 'write' }>, tight: number): string {
+  const { g, P, step } = c;
+  const at = arrival(op);
+  const [ns, ne] = op.destination;
+  const destination = (chars: number): string =>
+    rect(g.tx + ns * g.paneChar - 3, g.ty - 32, chars * g.paneChar + 6 - tight, 42, 'none', P.write, 6, 2);
+  return walkBoxes(
+    paneLevels(walkOf(op), step.pane, ns),
+    at + 0.4,
+    destination,
+    `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.3, at + 0.4)}${destination(ne - ns)}</g>`
+  );
+}
+
 function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): string {
   const { g, P, step, prev, op } = c;
   const tx = g.tx;
@@ -283,56 +326,22 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
       `<g opacity="0">${fade(0, 1, 0.15, lead(op))}${fade(1, 0, 0.2, at - 0.1)}${markBox(sx, ty, (e - s) * c.g.paneChar, stroke, fill)}</g>`
     );
     out += operatorMark(c, dx);
-    out += paneText(c, tx, ty, before, 0, s, prev.expr);
-    let old = paneText(c, sx, ty, before, s, e, prev.expr);
-    let fresh = paneText(c, sx, ty, step.pane, s, s + length, step.expr);
-    const middle = sx + ((e - s) * c.g.paneChar) / 2;
-    if (op.kind === 'eval' || op.kind === 'convert') {
-      // The operands gather into the middle of their span; the result grows out of it.
-      old = scaleAbout(old, middle, ty - 11, 1, 0.45, 0.15, at - 0.15);
-      fresh = scaleAbout(fresh, sx + (length * c.g.paneChar) / 2, ty - 11, 0.45, 1, at, 0.25);
-    }
-    out += `<g>${hide(at)}${old}</g>`;
-    out += `<g opacity="0">${show(at)}${settle(fresh, ((e - s - length) / 2) * c.g.paneChar, at + 0.1)}</g>`;
-    return (
-      out +
-      glide(
-        paneText(c, tx + e * c.g.paneChar, ty, before, e, before.length, prev.expr),
-        dx,
-        at + 0.1,
-        0.3
-      )
-    );
+    return out + replaceSpan(c, prev, op.span, at, op.kind === 'eval' || op.kind === 'convert' ? 0.15 : null);
   }
   out += exprBackground(c, tx, ty, step.expr);
-  if (op && op.kind === 'write') {
+  if (fills(op)) {
+    // The value written, or the argument passed, lights until it lands in its cell.
     const at = arrival(op);
     const [vs, ve] = op.span;
-    const [ns, ne] = op.destination;
-    const tight = ne === vs ? 4 : 0;
+    const tight = op.kind === 'write' && op.destination[1] === vs ? 4 : 0;
     out +=
       `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.2, at + 0.15)}` +
-      rect(
-        tx + vs * c.g.paneChar - 3 + tight,
-        ty - 32,
-        (ve - vs) * c.g.paneChar + 6 - tight,
-        42,
-        P.writeFill,
-        P.write,
-        6,
-        2
-      ) +
+      rect(tx + vs * c.g.paneChar - 3 + tight, ty - 32, (ve - vs) * c.g.paneChar + 6 - tight, 42, P.writeFill, P.write, 6, 2) +
       '</g>';
-    const destination = (chars: number): string =>
-      rect(tx + ns * c.g.paneChar - 3, ty - 32, chars * c.g.paneChar + 6 - tight, 42, 'none', P.write, 6, 2);
-    out += walkBoxes(
-      paneLevels(walkOf(op), step.pane, ns),
-      at + 0.4,
-      destination,
-      `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.3, at + 0.4)}${destination(ne - ns)}</g>`
-    );
+    if (op.kind === 'write') out += writeDestination(c, op, tight);
     out += paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr);
-    if (inContext(step, op.destination)) {
+    if (op.kind === 'write' && inContext(step, op.destination)) {
+      const [ns, ne] = op.destination;
       out +=
         `<g opacity="0">${fade(0, 1, 0.2)}${fade(1, 0, 0.35, at + 0.15)}` +
         colored(c, tx + ns * c.g.paneChar, ty, step.pane.slice(ns, ne)) +

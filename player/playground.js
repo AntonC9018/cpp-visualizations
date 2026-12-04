@@ -1047,7 +1047,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   const stores = (op) => op.kind === "write" || op.kind === "bind" || op.kind === "pass";
   const fills = (op) => (op == null ? void 0 : op.kind) === "write" || (op == null ? void 0 : op.kind) === "pass";
-  const walks = (op) => op.kind === "read" || op.kind === "write" || op.kind === "addr";
+  const walks = (op) => (op == null ? void 0 : op.kind) === "read" || (op == null ? void 0 : op.kind) === "write" || (op == null ? void 0 : op.kind) === "pass" || (op == null ? void 0 : op.kind) === "addr";
   const shortWalks = /* @__PURE__ */ new WeakMap();
   const walkOf = (op) => shortWalks.get(op) ?? chainOf(op.name);
   const landing = (op) => memoryWalk(walkOf(op), arrival(op)).at(-1)[0];
@@ -1285,9 +1285,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function reached(op) {
     if (!op) return null;
     switch (op.kind) {
-      // A read, write or address lights its target as the walk lands on the last level.
+      // A read, write, pass or address lights its target as the walk lands on the last level.
       case "read":
       case "write":
+      case "pass":
       case "addr":
         return { name: op.name, at: landing(op) };
       // A binding highlights its storage from the start.
@@ -2693,10 +2694,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       out += dim(c, cell.name, markup);
     }
-    if (op && (op.kind === "read" || op.kind === "write" || op.kind === "addr")) {
-      out += chainHighlight(c, op.kind === "write" ? P.write : P.read, walkOf(op), at);
-    }
-    if (op && op.kind === "pass") out += chainHighlight(c, P.write, [op.name], at);
+    if (walks(op)) out += chainHighlight(c, fills(op) ? P.write : P.read, walkOf(op), at);
     if (op && op.kind === "deref") {
       out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target), P.fg)}</g>`;
     }
@@ -2843,6 +2841,33 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!op || !prev || stores(op) || op.kind === "print") return out + types(step);
     return out + `<g>${fade(1, 0, 0.2, Math.max(0, arrival(op) - 0.35))}${types(prev)}</g>` + appear(arrival(op) + 0.2, step);
   }
+  function replaceSpan(c, prev, [s, e], at, gather) {
+    const { g, step } = c;
+    const { tx, ty } = g;
+    const before = prev.pane;
+    const length = step.pane.length - before.length + (e - s);
+    const dx = (length - (e - s)) * g.paneChar;
+    const sx = tx + s * g.paneChar;
+    let old = paneText(c, sx, ty, before, s, e, prev.expr);
+    let fresh = paneText(c, sx, ty, step.pane, s, s + length, step.expr);
+    if (gather !== null) {
+      old = scaleAbout(old, sx + (e - s) * g.paneChar / 2, ty - 11, 1, 0.45, gather, at - gather);
+      fresh = scaleAbout(fresh, sx + length * g.paneChar / 2, ty - 11, 0.45, 1, at, 0.25);
+    }
+    return paneText(c, tx, ty, before, 0, s, prev.expr) + `<g>${hide(at)}${old}</g><g opacity="0">${show(at)}${settle(fresh, (e - s - length) / 2 * g.paneChar, at + 0.1)}</g>` + glide(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3);
+  }
+  function writeDestination(c, op, tight) {
+    const { g, P, step } = c;
+    const at = arrival(op);
+    const [ns, ne] = op.destination;
+    const destination = (chars) => rect(g.tx + ns * g.paneChar - 3, g.ty - 32, chars * g.paneChar + 6 - tight, 42, "none", P.write, 6, 2);
+    return walkBoxes(
+      paneLevels(walkOf(op), step.pane, ns),
+      at + 0.4,
+      destination,
+      `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.3, at + 0.4)}${destination(ne - ns)}</g>`
+    );
+  }
   function paneBody(c, copying, flight2 = {}) {
     const { g, P, step, prev, op } = c;
     const tx = g.tx;
@@ -2907,48 +2932,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         `<g opacity="0">${fade(0, 1, 0.15, lead(op))}${fade(1, 0, 0.2, at - 0.1)}${markBox(sx, ty, (e - s) * c.g.paneChar, stroke, fill)}</g>`
       );
       out += operatorMark(c, dx);
-      out += paneText(c, tx, ty, before, 0, s, prev.expr);
-      let old = paneText(c, sx, ty, before, s, e, prev.expr);
-      let fresh = paneText(c, sx, ty, step.pane, s, s + length, step.expr);
-      const middle = sx + (e - s) * c.g.paneChar / 2;
-      if (op.kind === "eval" || op.kind === "convert") {
-        old = scaleAbout(old, middle, ty - 11, 1, 0.45, 0.15, at - 0.15);
-        fresh = scaleAbout(fresh, sx + length * c.g.paneChar / 2, ty - 11, 0.45, 1, at, 0.25);
-      }
-      out += `<g>${hide(at)}${old}</g>`;
-      out += `<g opacity="0">${show(at)}${settle(fresh, (e - s - length) / 2 * c.g.paneChar, at + 0.1)}</g>`;
-      return out + glide(
-        paneText(c, tx + e * c.g.paneChar, ty, before, e, before.length, prev.expr),
-        dx,
-        at + 0.1,
-        0.3
-      );
+      return out + replaceSpan(c, prev, op.span, at, op.kind === "eval" || op.kind === "convert" ? 0.15 : null);
     }
     out += exprBackground(c, tx, ty, step.expr);
-    if (op && op.kind === "write") {
+    if (fills(op)) {
       const at = arrival(op);
       const [vs, ve] = op.span;
-      const [ns, ne] = op.destination;
-      const tight = ne === vs ? 4 : 0;
-      out += `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.2, at + 0.15)}` + rect(
-        tx + vs * c.g.paneChar - 3 + tight,
-        ty - 32,
-        (ve - vs) * c.g.paneChar + 6 - tight,
-        42,
-        P.writeFill,
-        P.write,
-        6,
-        2
-      ) + "</g>";
-      const destination = (chars) => rect(tx + ns * c.g.paneChar - 3, ty - 32, chars * c.g.paneChar + 6 - tight, 42, "none", P.write, 6, 2);
-      out += walkBoxes(
-        paneLevels(walkOf(op), step.pane, ns),
-        at + 0.4,
-        destination,
-        `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.3, at + 0.4)}${destination(ne - ns)}</g>`
-      );
+      const tight = op.kind === "write" && op.destination[1] === vs ? 4 : 0;
+      out += `<g opacity="0">${fade(0, 1, 0.15)}${fade(1, 0, 0.2, at + 0.15)}` + rect(tx + vs * c.g.paneChar - 3 + tight, ty - 32, (ve - vs) * c.g.paneChar + 6 - tight, 42, P.writeFill, P.write, 6, 2) + "</g>";
+      if (op.kind === "write") out += writeDestination(c, op, tight);
       out += paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr);
-      if (inContext(step, op.destination)) {
+      if (op.kind === "write" && inContext(step, op.destination)) {
+        const [ns, ne] = op.destination;
         out += `<g opacity="0">${fade(0, 1, 0.2)}${fade(1, 0, 0.35, at + 0.15)}` + colored(c, tx + ns * c.g.paneChar, ty, step.pane.slice(ns, ne)) + "</g>";
       }
       return out;
@@ -4601,7 +4596,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (op.kind === "return" && "value" in op) {
       const s = (_a = prev.stack) == null ? void 0 : _a.at(-1);
       if (!s) return "";
-      const end = { x: centre([s.call[0], s.call[0] + op.value.length]), y: ty };
+      const end = { x: centre(s.call), y: ty };
       const retPrefix = /^return\s+/.exec(prev.pane);
       const frame = c.g.frames.find((f) => f.id === op.frame);
       let start;
@@ -4636,8 +4631,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const at = arrival(op);
       const { landed } = returnTiming(op);
       const caller = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
-      const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
-      return `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g><g>${hide(landed)}${previousPane(c)}</g><g opacity="0">${show(landed)}${hide(at)}${pane(calling, false)}</g><g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`;
+      const calling = frameContext({ ...c, op: null, prev: caller }, waiting.frame);
+      const { g } = c;
+      return `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g><g>${hide(landed)}${previousPane(c)}</g><g opacity="0">${show(landed)}` + exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) + replaceSpan(calling, caller, waiting.call, at, at - 0.35) + "</g>";
     }
     const pill2 = copying ? implicitReturnGeom(c) : null;
     const flight2 = pill2 ? { x: pill2.x + 8, y: pill2.y + pill2.size + 1, scale: pill2.size / c.g.paneSize } : (op == null ? void 0 : op.kind) === "enter" ? { begin: JUMP.end - 0.1 } : {};

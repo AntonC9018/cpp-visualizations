@@ -11,7 +11,7 @@ import { type SceneContext, dim } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
-import { type CopyFlight, colored, exprBackground, pane } from '../parts/pane.ts';
+import { type CopyFlight, colored, exprBackground, pane, replaceSpan } from '../parts/pane.ts';
 import { animateAttr, animated, fade, format, hide, rect, round, show, text } from '../svg.ts';
 import { describe as describeStep } from './default.ts';
 import type { TraceView } from './index.ts';
@@ -695,7 +695,7 @@ function callFlights(c: SceneContext): string {
   if (op.kind === 'return' && 'value' in op) {
     const s = prev.stack?.at(-1);
     if (!s) return '';
-    const end = { x: centre([s.call[0], s.call[0] + op.value.length]), y: ty };
+    const end = { x: centre(s.call), y: ty };
     // Out of the evaluated return expression, or the callee's frame when the pane has none.
     const retPrefix = /^return\s+/.exec(prev.pane);
     const frame = c.g.frames.find(f => f.id === op.frame);
@@ -753,13 +753,17 @@ function callPane(c: SceneContext): string {
     // The callee's pane gives way to the caller's, its call lit until the value lands in it.
     const at = arrival(op);
     const { landed } = returnTiming(op);
+    // The value takes the call's place as an evaluation's result takes its operands'.
     const caller: TraceStep = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
-    const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
+    const calling = frameContext({ ...c, op: null, prev: caller }, waiting.frame);
+    const { g } = c;
     return (
-      `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g>` +
+      `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g>` +
       `<g>${hide(landed)}${previousPane(c)}</g>` +
-      `<g opacity="0">${show(landed)}${hide(at)}${pane(calling, false)}</g>` +
-      `<g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`
+      `<g opacity="0">${show(landed)}` +
+      exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) +
+      replaceSpan(calling, caller, waiting.call, at, at - 0.35) +
+      '</g>'
     );
   }
   const pill = copying ? implicitReturnGeom(c) : null;
