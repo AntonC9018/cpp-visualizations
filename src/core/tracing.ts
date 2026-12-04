@@ -940,6 +940,13 @@ class Reductions {
             return [value, name];
           }
         }
+        if (this.scope && load(this.state, name) === null && !pointerDepth(children[0], this.records)) {
+          // A local no one wrote holds whatever an earlier frame left there: indeterminate.
+          const value = new PoisonedValue([], '?');
+          this.scope.program.indeterminate = true;
+          this.reduce(node, { kind: 'read', name, record: null, readValue: value });
+          return [value, name];
+        }
         const value = this.load(name);
         if (this.punningMem?.isEndianTainted(name)) {
           this.exprTainted = true;
@@ -2572,6 +2579,8 @@ class Program {
   readonly addresses: Record<string, number> = {};
   /** The output statements of the functions, left out of the replay but for their calls. */
   readonly silenced: Silenced[] = [];
+  /** Whether a run read a local no one wrote, which compile-time replay cannot evaluate. */
+  indeterminate = false;
   private readonly storageTypes: Record<string, string> = {};
   /** Where each frame's variables end. */
   private readonly tops = new Map<string, number>();
@@ -2759,7 +2768,7 @@ function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: Trace
   }
   const main = program.define(mainNode, statements);
   const { statements: executed, returned, finished } = program.run(main, opensStd);
-  verifyReplay(
+  if (!program.indeterminate) verifyReplay(
     frontend,
     file.replayPreambleWith(definitions, program.silenced),
     replaySteps(executed.map(run => run.statement), executed.map(run => run.after))

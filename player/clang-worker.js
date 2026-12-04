@@ -3879,6 +3879,12 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
               return [value3, name];
             }
           }
+          if (this.scope && load(this.state, name) === null && !pointerDepth(children[0], this.records)) {
+            const value3 = new PoisonedValue([], "?");
+            this.scope.program.indeterminate = true;
+            this.reduce(node, { kind: "read", name, record: null, readValue: value3 });
+            return [value3, name];
+          }
           const value2 = this.load(name);
           if ((_d = this.punningMem) == null ? void 0 : _d.isEndianTainted(name)) {
             this.exprTainted = true;
@@ -5047,6 +5053,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "addresses", {});
       /** The output statements of the functions, left out of the replay but for their calls. */
       __publicField(this, "silenced", []);
+      /** Whether a run read a local no one wrote, which compile-time replay cannot evaluate. */
+      __publicField(this, "indeterminate", false);
       __publicField(this, "storageTypes", {});
       /** Where each frame's variables end. */
       __publicField(this, "tops", /* @__PURE__ */ new Map());
@@ -5220,7 +5228,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     const main = program.define(mainNode, statements);
     const { statements: executed, returned, finished } = program.run(main, opensStd);
-    verifyReplay(
+    if (!program.indeterminate) verifyReplay(
       frontend,
       file.replayPreambleWith(definitions, program.silenced),
       replaySteps(executed.map((run) => run.statement), executed.map((run) => run.after))

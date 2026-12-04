@@ -44,6 +44,21 @@ int main() {
     int z = outer(4);
 }`;
 
+const STALE = `#include <iostream>
+void f() {
+    int a;
+    std::cout << a << std::endl;
+    a = 2;
+}
+void g() {
+    int b{ 1 };
+}
+int main() {
+    g();
+    f();
+    f();
+}`;
+
 /** Each step as its line, active frame, pane and operation. */
 function walk(trace: ExecutionTrace): string[] {
   return trace.steps.map(step =>
@@ -105,6 +120,17 @@ describe('CallTraceTests', () => {
     assert.deepEqual(returned.op, { kind: 'return', frame: 'add#1', value: '7' });
     assert.equal(returned.values['sum@add#1'], null);
     assert.equal(returned.stack, undefined);
+  });
+
+  test('a_local_read_before_any_write_is_indeterminate', () => {
+    const trace = tracing.trace(STALE);
+    validate(trace);
+    const reads = trace.steps.filter(step => step.op?.kind === 'read');
+    assert.deepEqual(reads.map(step => [step.op, step.values[(step.op as { name: string }).name]]), [
+      [{ kind: 'read', name: 'a@f#1', value: '?', span: reads[0].op!.span }, '?'],
+      [{ kind: 'read', name: 'a@f#2', value: '?', span: reads[1].op!.span }, '?'],
+    ]);
+    assert.equal(trace.steps.at(-1)!.stdout, '?\n?\n');
   });
 
   test('a_reference_parameter_holds_its_target_address', () => {
