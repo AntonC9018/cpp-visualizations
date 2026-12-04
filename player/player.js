@@ -4224,20 +4224,28 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return out;
   }
   function ghosts(c) {
-    const { g, P } = c;
+    const { g, P, op } = c;
     const shown = activations(c.m)[c.index];
-    let out = "";
-    for (const leaf of g.leaves) {
-      const ghost = shown.ghosts.get(leaf.name);
-      if (ghost === void 0) continue;
-      const fresh = c.step.values[leaf.name] === " ";
+    const before = c.animate && c.index > 0 ? activations(c.m)[c.index - 1] : null;
+    const ghost = (leaf, value, fresh) => {
       let markup = "";
       if (fresh) {
         markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
       }
-      const size = Math.min(26, (leaf.w - 14) / (ghost.length * 0.6));
-      markup += `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
-      out += dim(c, leaf.name, markup);
+      const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
+      return markup + `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${value}</text>`;
+    };
+    let out = "";
+    for (const leaf of g.leaves) {
+      const now = shown.ghosts.get(leaf.name);
+      if (now !== void 0) {
+        out += dim(c, leaf.name, ghost(leaf, now, shown.stale.has(leaf.name)));
+        continue;
+      }
+      const was = before == null ? void 0 : before.ghosts.get(leaf.name);
+      if (was !== void 0 && before.stale.has(leaf.name) && fills(op)) {
+        out += dim(c, leaf.name, `<g>${hide(arrival(op))}${ghost(leaf, was, true)}</g>`);
+      }
     }
     return out;
   }
@@ -4254,7 +4262,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const shown = activations(c.m)[c.index];
     const values = { ...c.step.values };
     for (const name of shown.stale) values[name] = " ";
-    return { ...c, step: { ...c.step, values } };
+    const prev = c.prev && c.index > 0 ? { ...c.prev, values: { ...c.prev.values } } : c.prev;
+    if (prev) for (const name of activations(c.m)[c.index - 1].stale) prev.values[name] = " ";
+    return { ...c, step: { ...c.step, values }, prev };
   }
   function undefinedRead(c) {
     const { P } = c;
