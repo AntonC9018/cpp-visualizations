@@ -1444,13 +1444,23 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "shownType", null);
       __publicField(this, "m");
       __publicField(this, "getGeometry");
+      /** Where the pointer last was over the stage, while it is. */
+      __publicField(this, "pointer", null);
       this.svg = svg;
       this.typeBox = typeBox;
       this.m = m;
       this.getGeometry = getGeometry;
-      svg.addEventListener("pointermove", (event) => this.handle(event));
-      svg.addEventListener("pointerdown", (event) => this.handle(event));
-      svg.addEventListener("pointerleave", () => this.handle(null));
+      const track = (event) => {
+        this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
+        this.handle(this.pointer);
+      };
+      svg.addEventListener("pointermove", track);
+      svg.addEventListener("pointerdown", track);
+      svg.addEventListener("pointerleave", () => track(null));
+    }
+    /** Reads what is under a still pointer again, after a redraw changed what the stage shows. */
+    refresh() {
+      this.handle(this.pointer);
     }
     clear() {
       this.shownType = null;
@@ -2022,9 +2032,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const place = (byte2) => framed ? framePlacement(m, byte2, rowOfDepth) : placement(m, byte2, rowOf2, flush, minEndAddress);
       const bounds = flush ? flushRowBounds(rows2) : null;
       const framedByteFor = (budget) => {
-        const fixed = framePlacement(m, 0, rowOfDepth).width;
-        const rate = framePlacement(m, 1, rowOfDepth).width - fixed;
-        return Math.max(minByteWidth, Math.min(widest, rate > 0 ? (budget - fixed) / rate : widest));
+        const fits = (byte2) => framePlacement(m, byte2, rowOfDepth).width <= budget;
+        if (fits(widest)) return widest;
+        if (!fits(minByteWidth)) return minByteWidth;
+        let [lo, hi] = [minByteWidth, widest];
+        while (hi - lo > 0.01) {
+          const mid = (lo + hi) / 2;
+          if (fits(mid)) lo = mid;
+          else hi = mid;
+        }
+        return lo;
       };
       const byteFor = (budget) => framed ? framedByteFor(budget) : Math.max(
         minByteWidth,
@@ -2826,28 +2843,27 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return out + paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr);
   }
+  function spanBoxes(g, line, span) {
+    const rows = g.codeRows[line];
+    const wrapped2 = rows.length > 1;
+    return rows.flatMap((row) => {
+      const start = Math.max(span[0], row.start);
+      const end = Math.min(span[1], row.end);
+      if (start >= end) return [];
+      return [[
+        g.code.x + CODE_GUTTER + (row.indent + start - row.start) * CODE_CHAR - 3,
+        row.y - (wrapped2 ? 24 : 30),
+        (end - start) * CODE_CHAR + 6,
+        wrapped2 ? 31 : 40
+      ]];
+    });
+  }
   function code(c, oldLine) {
     const { m, g, P, step, op } = c;
     const x = g.code.x;
     const panel = rect(x, g.code.y, g.code.w, g.code.h, P.panel);
     let out = "";
-    const boxes = (line) => {
-      const source = m.source[line];
-      const span = m.spans[line] || [0, source.replace(/;\s*$/, "").length];
-      const rows = g.codeRows[line];
-      const wrapped2 = rows.length > 1;
-      return rows.flatMap((row) => {
-        const start = Math.max(span[0], row.start);
-        const end = Math.min(span[1], row.end);
-        if (start >= end) return [];
-        return [[
-          x + CODE_GUTTER + (row.indent + start - row.start) * CODE_CHAR - 3,
-          row.y - (wrapped2 ? 24 : 30),
-          (end - start) * CODE_CHAR + 6,
-          wrapped2 ? 31 : 40
-        ]];
-      });
-    };
+    const boxes = (line) => spanBoxes(g, line, m.spans[line] || [0, m.source[line].replace(/;\s*$/, "").length]);
     const y = g.lineY(step.line);
     const spans = boxes(step.line);
     const stripeColour = (op == null ? void 0 : op.kind) === "clash" ? P.error : fills(op) ? P.write : P.read;
@@ -2897,16 +2913,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!view) return content;
     const { x, y, w, h } = g.code;
     const shift = scroll.to - scroll.from;
-    const moving = shift ? `<g transform="translate(0 ${round(shift)})">` + animateTransform({ type: "translate", from: `0 ${round(shift)}`, to: "0 0", dur: 0.45 }) + `${content}</g>` : content;
-    const thumbH = Math.max(28, h * h / view.contentH);
-    const thumbY = y + 4 + (h - 8 - thumbH) * scroll.to / view.maxScroll;
-    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumbY)}" width="6" height="${round(thumbH)}" rx="3" fill="${P.muted}" opacity="0.55"/>`;
+    const moving = shift ? `<g transform="translate(0 ${round(shift)})">${scrollGlide(shift)}${content}</g>` : content;
+    const thumb = codeThumb(g, scroll.to);
+    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/>`;
   }
+  const scrollGlide = (shift) => animateTransform({ type: "translate", from: `0 ${round(shift)}`, to: "0 0", dur: 0.45 });
+  const TRACK_INSET = 4;
+  function codeThumb(g, offset) {
+    const view = g.codeView;
+    if (!view) return null;
+    const track = g.code.h - 2 * TRACK_INSET;
+    const h = Math.max(28, track * view.h / view.contentH);
+    const travel = Math.max(1, track - h);
+    return { y: g.code.y + TRACK_INSET + travel * offset / view.maxScroll, h, scrollPerUnit: view.maxScroll / travel };
+  }
+  const lineEdge = (g, line) => Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, g.lineY(line) - 10));
   function tether(c, oldLine) {
     const { g, P, step } = c;
     const right = g.code.x + g.code.w;
     const mid = g.pane.y + g.pane.h / 2;
-    const path = (line) => g.stacked ? `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 18)} V ${mid} H ${round(g.pane.x + g.pane.w)}` : `M ${round(right + 5)} ${g.lineY(line) - 10} H ${round(right + 28)} V ${mid} H ${round(g.pane.x)}`;
+    const path = (line) => g.stacked ? `M ${round(right + 5)} ${round(lineEdge(g, line))} H ${round(right + 18)} V ${mid} H ${round(g.pane.x + g.pane.w)}` : `M ${round(right + 5)} ${round(lineEdge(g, line))} H ${round(right + 28)} V ${mid} H ${round(g.pane.x)}`;
     const d = path(step.line);
     return animated(
       `<path d="${d}" fill="none" stroke="${P.tether}" stroke-width="2"/>`,
@@ -4031,9 +4057,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!shown.frames.has(frame)) return false;
     return shown.entered.has(frame) || params(m).has(name.split(".")[0]);
   }
-  function scopedGeometry(m, g, shown, frame) {
+  const unscoped = /* @__PURE__ */ new WeakMap();
+  const baseOf = (g) => unscoped.get(g) ?? g;
+  function readIn(g, frame) {
+    const base = baseOf(g);
+    const read = { ...g, owner: (token) => base.owner(scoped(token, frame)) };
+    unscoped.set(read, base);
+    return read;
+  }
+  function scopedGeometry(m, whole, shown, frame) {
+    const g = baseOf(whole);
     const show2 = (name) => visible(m, shown, name);
-    return {
+    const cut = {
       ...g,
       leaves: g.leaves.filter((leaf) => show2(leaf.name)),
       groups: g.groups.filter((group) => show2(group.name)),
@@ -4041,12 +4076,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       typeLabels: g.typeLabels.filter((label) => show2(label.name)),
       tags: g.tags.filter((tag) => show2(tag.target)),
       frames: g.frames.filter((placed) => shown.frames.has(placed.id)),
-      owner: (token) => g.owner(scoped(token, frame)),
       typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)]
     };
+    unscoped.set(cut, g);
+    return readIn(cut, frame);
   }
-  function frameOfLine(m, line) {
-    const frame = m.frames.find((f) => f.fn !== "main" && f.line <= line && line <= f.end);
+  function frameOfLine(m, step, line) {
+    const covers2 = (f) => f !== void 0 && f.fn !== "main" && f.line <= line && line <= f.end;
+    const active = [step.frame, ...(step.stack ?? []).map((s) => s.frame).reverse()];
+    const frame = active.map((id) => m.frames.find((f) => f.id === id)).find(covers2) ?? m.frames.find((f) => covers2(f));
     return (frame == null ? void 0 : frame.id) ?? "main";
   }
   function resolveContext(c) {
@@ -4054,17 +4092,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const g = scopedGeometry(c.m, c.g, shown, c.step.frame);
     const lines = /* @__PURE__ */ new Map();
     const lineContext = (line) => {
-      const frame = frameOfLine(c.m, line);
+      const frame = frameOfLine(c.m, c.step, line);
       let lg = lines.get(frame);
-      if (!lg) lines.set(frame, lg = { ...g, owner: (token) => c.g.owner(scoped(token, frame)) });
+      if (!lg) lines.set(frame, lg = readIn(g, frame));
       return { ...c, g: lg };
     };
     return { ...c, g, lineContext };
   }
-  const callerContext = (c, s) => ({
-    ...c,
-    g: { ...c.g, owner: (token) => c.g.owner(scoped(token, s.frame)) }
-  });
+  const frameContext = (c, frame) => ({ ...c, g: readIn(c.g, frame) });
   function previousContext(c) {
     if (!c.prev) return null;
     const shown = activations(c.m)[c.index - 1];
@@ -4138,11 +4173,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const ghost = shown.ghosts.get(leaf.name);
       if (ghost === void 0) continue;
       const fresh = c.step.values[leaf.name] === " ";
+      let markup = "";
       if (fresh) {
-        out += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
+        markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
       }
       const size = Math.min(26, (leaf.w - 14) / (ghost.length * 0.6));
-      out += `<text x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
+      markup += `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${ghost}</text>`;
+      out += dim(c, leaf.name, markup);
     }
     return out;
   }
@@ -4175,9 +4212,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     var _a;
     const c = unghosted(raw);
     const prev = previousContext(c);
-    if (!c.animate || !prev) return ghosts(c) + memory$1(c) + undefinedRead(c);
-    const before = new Set(prev.g.leaves.map((leaf) => leaf.name));
-    const fresh = (name) => !before.has(name.split(".")[0]) && !before.has(name);
+    const drawn = (part) => memory$1(part) + ghosts(part);
+    if (!c.animate || !prev) return drawn(c) + undefinedRead(c);
+    const before = new Set([...prev.g.leaves, ...prev.g.groups].map((box) => box.name));
+    const fresh = (name) => !before.has(name);
     const only = (keep) => ({
       ...c.g,
       leaves: c.g.leaves.filter((leaf) => keep(leaf.name)),
@@ -4188,7 +4226,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const old = { ...c, g: only((name) => !fresh(name)) };
     const appearing = { ...c, g: only(fresh), op: null };
     const begin = ((_a = c.op) == null ? void 0 : _a.kind) === "enter" ? 0.4 : 0.3;
-    return ghosts(c) + memory$1(old) + `<g opacity="0">${fade(0, 1, 0.45, begin)}${ghosts(appearing)}${memory$1(appearing)}</g>` + undefinedRead(c);
+    return gaps(c, CELL) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.45, begin)}${drawn(appearing)}</g>` + undefinedRead(c);
   }
   function paramSpan(source) {
     const open = source.indexOf("(");
@@ -4205,17 +4243,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const frame = m.frames.find((f) => f.id === op.frame);
     const span = paramSpan(m.source[frame.line]);
     if (!span) return "";
-    const x0 = codeX(g, frame.line, span[0]);
-    const x1 = codeX(g, frame.line, span[1]);
-    const y = g.lineY(frame.line);
-    let out = `<rect x="${round(x0 - 3)}" y="${y - 30}" width="${round(x1 - x0 + 6)}" height="40" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`;
+    const boxes = spanBoxes(g, frame.line, span);
+    if (!boxes.length) return "";
+    let out = boxes.map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`).join("");
+    const [bx, by, bw, bh] = boxes.at(-1);
     for (const leaf of g.leaves) {
       if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
-      out += `<path d="M ${round(x1 + 4)} ${y - 10} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+      out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
     }
     return `<g opacity="0">${fade(0, 1, 0.3, 0.1)}${fade(1, 0, 0.4, T.alloc - 0.1)}${out}</g>`;
   }
-  const lineEdge = (g, line) => Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, g.lineY(line) - 10));
   function jumps(c) {
     const { m, g, P, step } = c;
     const stack = step.stack ?? [];
@@ -4254,11 +4291,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const char = c.g.paneChar * SUSPENDED.scale;
     const x = at.x + 12;
     const y = at.y + at.h / 2 + size * 0.36;
-    return `<g class="cv-suspended"><rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(callerContext(c, s), x, y, s.pane, size) + `</g>`;
+    return `<g class="cv-suspended"><rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(frameContext(c, s.frame), x, y, s.pane, size) + `</g>`;
   }
   const slot = (g, depth, k) => g.suspended[g.suspended.length - depth + k];
   function paneStack(c) {
-    var _a;
     const { g, step, prev, op } = c;
     const stack = step.stack ?? [];
     let out = "";
@@ -4276,7 +4312,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const k = SUSPENDED.scale;
       const dx = to.x + 12 - g.tx * k;
       const dy = to.y + to.h / 2 + 4 - g.ty * k;
-      out += `<g>${fade(1, 0, 0.25, T.call - 0.25)}<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} ${round(dy)}`, dur: T.call - 0.1 }) + `<g>${animateTransform({ type: "scale", from: 1, to: k, dur: T.call - 0.1 })}` + colored(callerContext(c, ((_a = prev.stack) == null ? void 0 : _a.at(-1)) ?? { frame: prev.frame ?? "main", line: prev.line, pane: prev.pane, call: op.span }), g.tx, g.ty, prev.pane) + "</g></g></g>";
+      out += `<g>${fade(1, 0, 0.25, T.call - 0.25)}<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} ${round(dy)}`, dur: T.call - 0.1 }) + `<g>${animateTransform({ type: "scale", from: 1, to: k, dur: T.call - 0.1 })}` + colored(frameContext(c, prev.frame ?? "main"), g.tx, g.ty, prev.pane) + "</g></g></g>";
     }
     if (c.animate && (op == null ? void 0 : op.kind) === "return" && prev) {
       const callers = prev.stack ?? [];
@@ -4334,7 +4370,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if ((op == null ? void 0 : op.kind) === "return" && c.animate && waiting) {
       const at = arrival(op);
       const caller = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
-      const calling = callerContext({ ...c, step: caller, op: null, prev: null }, waiting);
+      const calling = frameContext({ ...c, step: caller, op: null, prev: null }, waiting.frame);
       return `<g class="cv-pane">${rect(c.g.pane.x, c.g.pane.y, c.g.pane.w, c.g.pane.h, c.P.pane)}</g><g>${fade(1, 0, 0.3, 0.15)}${previousPane(c)}</g><g opacity="0">${fade(0, 1, 0.3, 0.35)}${hide(at)}${pane(calling, false)}</g><g opacity="0">${show(at)}${pane({ ...c, op: null, prev: null }, false)}</g>`;
     }
     return pane(c, copying);
@@ -5631,7 +5667,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   const escAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   function stageMarkup(m, S) {
-    return `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${escAttr(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines">${lineTargets(m, S)}</g></svg><div class="cv-type" aria-hidden="true" hidden></div></div>`;
+    return `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${escAttr(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines"><g class="cv-lines-scroll">${lineTargets(m, S)}</g></g></svg><div class="cv-type" aria-hidden="true" hidden></div></div>`;
   }
   function follow(g, line, offset) {
     const view = g.codeView;
@@ -5645,15 +5681,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return Math.max(0, Math.min(view.maxScroll, next));
   }
   function scrolledBy(g, offset) {
-    if (!offset) return g;
-    const within = (y) => y >= g.code.y && y <= g.code.y + g.code.h;
+    const top = g.code.y;
+    const bottom = g.code.y + g.code.h;
     return {
       ...g,
       lineY: (i) => g.lineY(i) - offset,
       codeRows: g.codeRows.map((rows) => rows.map((row) => ({ ...row, y: row.y - offset }))),
-      typeTargets: g.typeTargets.flatMap(
-        (t) => !t.underline ? [t] : within(t.y - offset) ? [{ ...t, y: t.y - offset }] : []
-      )
+      typeTargets: g.typeTargets.flatMap((t) => {
+        if (!t.underline) return [t];
+        const end = t.y - offset + t.h;
+        const y = Math.max(top, t.y - offset);
+        const h = Math.min(bottom, end) - y;
+        return h > 0 ? [{ ...t, y, h, underline: end <= bottom }] : [];
+      })
     };
   }
   let clipSeq = 0;
@@ -5667,6 +5707,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "svg");
       __publicField(this, "scene");
       __publicField(this, "lines");
+      /** The line targets' group, which glides with the code as it scrolls to a step's line. */
+      __publicField(this, "lineScroll");
       __publicField(this, "typeBox");
       __publicField(this, "P");
       __publicField(this, "g");
@@ -5679,6 +5721,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       /** Where the code is scrolled, whether the reader put it there, and for which step. */
       __publicField(this, "scroll", { offset: 0, manual: false, index: -1 });
       __publicField(this, "clipId", `cv-code-clip-${++clipSeq}`);
+      /** Removes the stage's own listeners on dispose, and a thumb drag's as it ends. */
+      __publicField(this, "listening", new AbortController());
+      __publicField(this, "drag", null);
       __publicField(this, "frame", 0);
       __publicField(this, "layoutWidth");
       __publicField(this, "layoutStageHeight");
@@ -5693,6 +5738,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg = root.querySelector(".cv-stage");
       this.scene = root.querySelector(".cv-scene");
       this.lines = [...root.querySelectorAll(".cv-line")];
+      this.lineScroll = root.querySelector(".cv-lines-scroll");
       this.typeBox = root.querySelector(".cv-type");
       this.listenToScroll();
     }
@@ -5706,12 +5752,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const width = this.svg.getBoundingClientRect().width;
       return width > 0 && this.g ? this.g.width / width : 1;
     }
+    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
     scrollTo(offset) {
       var _a;
       const view = (_a = this.g) == null ? void 0 : _a.codeView;
-      if (!view) return;
+      if (!view) return false;
       const next = Math.max(0, Math.min(view.maxScroll, offset));
-      if (next === this.scroll.offset) return;
+      if (next === this.scroll.offset) return false;
       this.scroll.offset = next;
       this.scroll.manual = true;
       if (!this.frame) {
@@ -5721,10 +5768,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           (_a2 = this.onScroll) == null ? void 0 : _a2.call(this);
         });
       }
+      return true;
     }
     /** The wheel over the code, a dragged thumb, and focus on a hidden line scroll the code. */
     listenToScroll() {
       var _a;
+      const { signal } = this.listening;
       this.svg.addEventListener(
         "wheel",
         (event) => {
@@ -5733,40 +5782,63 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           if (!(g == null ? void 0 : g.codeView) || !p) return;
           const { x, y, w, h } = g.code;
           if (p.x < x || p.x > x + w || p.y < y || p.y > y + h) return;
-          event.preventDefault();
           const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? h : 1;
-          this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()));
+          if (this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
+            event.preventDefault();
+          }
         },
-        { passive: false }
+        { passive: false, signal }
       );
-      this.svg.addEventListener("pointerdown", (event) => {
-        var _a2, _b, _c;
-        const view = (_a2 = this.g) == null ? void 0 : _a2.codeView;
-        if (!view || !((_c = (_b = event.target).closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"))) return;
-        event.preventDefault();
-        const start = { y: event.clientY, offset: this.scroll.offset };
-        const travel = view.contentH / view.h;
-        this.svg.setPointerCapture(event.pointerId);
-        const move = (e) => this.scrollTo(start.offset + (e.clientY - start.y) * this.unitsPerPixel() * travel);
-        const up = () => {
-          this.svg.removeEventListener("pointermove", move);
-          this.svg.removeEventListener("pointerup", up);
-          this.svg.removeEventListener("pointercancel", up);
-        };
-        this.svg.addEventListener("pointermove", move);
-        this.svg.addEventListener("pointerup", up);
-        this.svg.addEventListener("pointercancel", up);
-      });
-      (_a = this.svg.querySelector(".cv-lines")) == null ? void 0 : _a.addEventListener("focusin", (event) => {
-        var _a2, _b;
-        const line = Number((_a2 = event.target.dataset) == null ? void 0 : _a2.line);
-        if (!((_b = this.g) == null ? void 0 : _b.codeView) || Number.isNaN(line)) return;
-        this.scrollTo(follow(this.g, line, this.scroll.offset));
-      });
+      this.svg.addEventListener(
+        "pointerdown",
+        (event) => {
+          var _a2, _b, _c, _d;
+          if (!((_a2 = this.g) == null ? void 0 : _a2.codeView) || !((_c = (_b = event.target).closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"))) return;
+          event.preventDefault();
+          const start = { y: event.clientY, offset: this.scroll.offset };
+          const scale = codeThumb(this.g, start.offset).scrollPerUnit * this.unitsPerPixel();
+          (_d = this.drag) == null ? void 0 : _d.abort();
+          const drag = this.drag = new AbortController();
+          const own = (e) => e.pointerId === event.pointerId;
+          this.svg.setPointerCapture(event.pointerId);
+          this.svg.addEventListener(
+            "pointermove",
+            (e) => {
+              if (own(e)) this.scrollTo(start.offset + (e.clientY - start.y) * scale);
+            },
+            { signal: drag.signal }
+          );
+          for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+            this.svg.addEventListener(end, (e) => own(e) && drag.abort(), { signal: drag.signal });
+          }
+        },
+        { signal }
+      );
+      (_a = this.svg.querySelector(".cv-lines")) == null ? void 0 : _a.addEventListener(
+        "focusin",
+        (event) => {
+          var _a2, _b;
+          const line = Number((_a2 = event.target.dataset) == null ? void 0 : _a2.line);
+          if (!((_b = this.g) == null ? void 0 : _b.codeView) || Number.isNaN(line)) return;
+          this.scrollTo(follow(this.g, line, this.scroll.offset));
+        },
+        { signal }
+      );
     }
     dispose() {
+      var _a;
+      this.listening.abort();
+      (_a = this.drag) == null ? void 0 : _a.abort();
+      this.onScroll = null;
       if (this.frame) cancelAnimationFrame(this.frame);
       this.frame = 0;
+    }
+    /** Line targets glide with the code as it follows the step, so each stays over its line. */
+    glideLines(scroll) {
+      var _a;
+      (_a = this.lineScroll.querySelector(":scope > animateTransform")) == null ? void 0 : _a.remove();
+      const shift = scroll ? scroll.to - scroll.from : 0;
+      if (shift) this.lineScroll.insertAdjacentHTML("beforeend", scrollGlide(shift));
     }
     /** The step's code scroll: following its line unless the reader scrolled during it. */
     scrollFor(index, line, animate) {
@@ -5929,6 +6001,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg.style.maxWidth = `min(100%, ${Math.max(1, maxWidth)}px)`;
       this.scene.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + this.view.scene(ctx);
       placeLineTargets(g, this.lines);
+      this.glideLines(scroll);
       this.finishPaths();
       this.seek(0);
       return { description: (this.view.describe ?? describe$1)(ctx) };
@@ -6292,6 +6365,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         controls: this.transport.controls,
         onLayoutChange: () => this.hover.clear()
       });
+      this.hover.refresh();
       this.update(description);
     }
     seek(seconds) {

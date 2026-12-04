@@ -1114,12 +1114,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     /**
      * The replay preamble with the program's functions callable in a constant expression:
-     * each is `constexpr`, and the statements at `silenced` (output) are left out.
+     * each is `constexpr`, and the statements at `silenced` (output) are left out but for their calls.
      */
     replayPreambleWith(functions, silenced) {
-      const starts = new Set(functions.map((node) => bounds(node)[0]));
-      const kept = this.tokens.slice(0, this.globalTokens).filter((token) => !silenced.some(([start, end]) => start <= token.start && token.end <= end));
-      return this.lexed.includes + kept.map((token) => (starts.has(token.start) ? "constexpr " : "") + this.program.slice(token.start, token.end)).join(" ") + "\n";
+      const starts = new Set(functions.filter((node) => !node.constexpr).map((node) => bounds(node)[0]));
+      const spelled = this.tokens.slice(0, this.globalTokens).map((token) => {
+        const muted = silenced.find(({ span: [start, end] }) => start <= token.start && token.end <= end);
+        if (muted) return token.start === muted.span[0] ? muted.effects : "";
+        return (starts.has(token.start) ? "constexpr " : "") + this.program.slice(token.start, token.end);
+      });
+      return this.lexed.includes + spelled.filter(Boolean).join(" ") + "\n";
     }
     /** Blank a statement while keeping source coordinates and line endings intact. */
     without(start, end, frontend) {
@@ -2318,6 +2322,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           `${where}.value`,
           `is not the address of ${op.target}`
         );
+      } else {
+        check(
+          !Object.hasOwn(step.targets, op.name),
+          `${where}.target`,
+          `${op.name} points to ${step.targets[op.name]}, which the pass does not name`
+        );
       }
       checkMemory({ ...op, kind: "write" }, step, previous, storage, where);
       return;
@@ -2332,7 +2342,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const span = checkSpan(op.span, previous.pane, `${where}.span`);
       const covered = previous.pane.slice(span[0], span[1]);
       check(
-        covered.startsWith(`${frame.fn}(`) && covered.endsWith(")"),
+        new RegExp(`^${escapeRegExp(frame.fn)}\\s*\\(`).test(covered) && covered.endsWith(")"),
         `${where}.span`,
         `does not cover ${frame.fn}(…)`
       );
@@ -2382,7 +2392,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     );
     check((step.frame ?? "main") === top.frame, `${where}.frame`, `expected ${top.frame}`);
     check(step.line === top.line, `${where}.line`, `expected ${top.line}`);
-    const expectedPane = hasValue ? top.pane.slice(0, top.call[0]) + op.value + top.pane.slice(top.call[1]) : top.pane;
+    const before = top.pane.slice(0, top.call[0]);
+    const expectedPane = hasValue ? before + separated(before, op.value) + top.pane.slice(top.call[1]) : top.pane;
     check(step.pane === expectedPane, `${where}.pane`, "must resume the caller with the call replaced");
     check(deepEqual(step.stack ?? [], stack.slice(0, -1)), `${where}.stack`, "must pop the caller");
     check(state.live.has(frameId), where, "the returning frame is not live");
@@ -2560,10 +2571,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         );
       }
     }
+    let declarable = null;
+    const declares = (name) => {
+      declarable ?? (declarable = new Set(storage.frameCells(step.frame ?? "main")));
+      return declarable.has(name);
+    };
     for (const [name, value] of Object.entries(step.values)) {
       const old = previous.values[name];
       check(
-        Object.is(value, old) || written.has(name) || !step.op && old === null && value === UNKNOWN,
+        Object.is(value, old) || written.has(name) || !step.op && old === null && value === UNKNOWN && declares(name),
         `${where}.values.${name}`,
         'only a write, or a declaration ("?"), changes a value'
       );
@@ -2987,6 +3003,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     );
     return integerLiteral(previous.pane.slice(...(part == null ? void 0 : part.span) ?? op.span).replace(/^\((.*)\)$/, "$1"));
   }
+  function escapeRegExp(string) {
+    return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function separated(before, text) {
+    const sign = before.at(-1);
+    return (sign === "-" || sign === "+") && text.startsWith(sign) ? `(${text})` : text;
+  }
   function traceLayout(source, frontend) {
     const file = new SourceFile(source, frontend, { ignoreExpansions: true });
     const [ast] = file.ast(frontend);
@@ -3169,7 +3192,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     for (const [index, step] of steps.entries()) {
       if (step.global) continue;
       if (step.opensStd) chunks.push("using namespace std;\n");
-      if (!step.output) chunks.push(step.source, "\n");
+      if (step.source) chunks.push(step.source, "\n");
       if (step.checks.length) {
         chunks.push(`if (!(${step.checks.join(" && ")})) return ${index + 1};
 `);
@@ -3562,11 +3585,11 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     /**
      * `left op= right`, already designated as `target`: the value it holds, read into the pane's
-     * hidden copy of `left` at `copy`; the right side, then its parentheses at `group`, if any;
-     * then the operation over `result` in the type Clang computes it in, and back in the type of
-     * `left`.
+     * hidden copy of `left` at `copy`; the right side, unless `evaluated` already, then its
+     * parentheses at `group`, if any; then the operation over `result` in the type Clang computes
+     * it in, and back in the type of `left`.
      */
-    compound(node, target, copy, result, group) {
+    compound(node, target, copy, result, group, evaluated = null) {
       var _a;
       const [left, right] = node.inner;
       const operator = node.opcode.slice(0, -1);
@@ -3584,7 +3607,17 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       const computation = { type: node.computeLHSType };
       const resultType = { type: node.computeResultType };
       const spelled = [copy[1] + 1, copy[1] + 1 + operator.length];
-      const pending = operandOf(right);
+      const { pending, read } = evaluated ?? this.compoundOperand(node);
+      const operand = this.convertedAt(copy, held, computation, left, spelled);
+      const other = this.promoted(pending, read, spelled);
+      if (group) this.reduceAt(group, right, { kind: "eval", value: other, record: null });
+      const value = this.operate(resultType, operator, operand, other);
+      this.reduceAt(result, resultType, { kind: "eval", value, record: null });
+      return this.convertedAt(result, value, left, resultType);
+    }
+    /** The right side of `left op= right`, as read before its conversions. */
+    compoundOperand(node) {
+      const pending = operandOf(node.inner[1]);
       const prevTainted = this.exprTainted;
       this.exprTainted = false;
       const read = this.numericOperand(pending.inner);
@@ -3592,12 +3625,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         throw new Unsupported("arithmetic on an endian-dependent punned value is not supported");
       }
       this.exprTainted = prevTainted;
-      const operand = this.convertedAt(copy, held, computation, left, spelled);
-      const other = this.promoted(pending, read, spelled);
-      if (group) this.reduceAt(group, right, { kind: "eval", value: other, record: null });
-      const value = this.operate(resultType, operator, operand, other);
-      this.reduceAt(result, resultType, { kind: "eval", value, record: null });
-      return this.convertedAt(result, value, left, resultType);
+      return { pending, read };
     }
     /** `node`, which designates `target`, spelled as `target` is: `(s.x)` becomes `s.x`. */
     respell(node, target, written) {
@@ -3720,6 +3748,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         }
         const [value2] = this.rvalue(arg);
         if (value2 === null) throw new Unsupported(`passing an uninitialized value to ${fn.name}`);
+        if (typeof value2 === "number") this.reduce(arg, { kind: "eval", value: value2, record: null });
         return { param, span, value: value2, target: value2 instanceof Pointer ? value2.target : null };
       });
       const { activation, after } = program.invoke(fn, passed, this.state, this.scope.frame);
@@ -4217,6 +4246,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "returns", false);
       /** Memory once the functions the statement calls have returned, before it stores anything. */
       __publicField(this, "settled", null);
+      /** The calls of output or a `return`, which replay runs for their effects alone. */
+      __publicField(this, "effects", "");
       this.source = source;
       this.span = span;
       this.pane = pane;
@@ -4365,6 +4396,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const finish = file.statementEnd(end);
     const [display, mapping] = file.display(start, end);
     return { cur, start, end, finish, source: finish > end ? display + ";" : display, mapping };
+  }
+  function callEffects(file, node) {
+    if (node.kind === "CallExpr") return `(void)(${file.program.slice(...bounds(node))});`;
+    return (node.inner ?? []).map((child) => callEffects(file, child)).filter(Boolean).join(" ");
   }
   function analyzeStatement(node, file, state, records, references, storageTypes, numbers, punningMem = null, scope = null) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i;
@@ -4587,20 +4622,23 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     let destination = null;
     let designation = [];
     let writePun = null;
-    if (left !== null) {
-      target = evaluator.lvalue(left);
+    const designate = (left2, from) => {
+      target = evaluator.lvalue(left2);
       writePun = evaluator.consumePun();
-      destination = locate(left);
-      evaluator.respell(left, target, pane.slice(...destination));
-      let renamed = 0;
+      destination = locate(left2);
+      evaluator.respell(left2, target, pane.slice(...destination));
+      let renamed = from;
       while (renamed < evaluator.reductions.length && evaluator.reductions[renamed].kind === "alias") {
         renamed++;
       }
-      designation = evaluator.reductions.slice(renamed);
-      evaluator.reductions = evaluator.reductions.slice(0, renamed);
-    }
+      const walk2 = evaluator.reductions.slice(renamed);
+      evaluator.reductions = [...evaluator.reductions.slice(from, renamed), ...evaluator.reductions.slice(0, from)];
+      return walk2;
+    };
+    if (left !== null && !scope) designation = designate(left, 0);
     const [value] = evaluator.rvalue(root);
     const rhsTainted = evaluator.exprTainted;
+    if (left !== null && scope) designation = designate(left, evaluator.reductions.length);
     evaluator.reductions.push(...designation);
     const typed = typedFor(
       evaluator.reductions.filter((r) => r.kind === "convert").map((r) => r.span)
@@ -4643,6 +4681,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       tainted: rhsTainted
     });
     statement.returns = returns;
+    if (returns || outSuffix !== null) statement.effects = callEffects(file, cur);
     if (scope) statement.settled = evaluator.state;
     return statement;
   }
@@ -4699,13 +4738,14 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       ...typedParts(left, locate, names, records),
       ...typedParts(right, locate, names, records)
     ].sort(compareTyped);
+    const evaluated = scope ? evaluator.compoundOperand(node) : null;
     const target = evaluator.lvalue(left);
     if (evaluator.consumePun()) {
       throw new Unsupported("compound assignment through a punned pointer is not supported");
     }
     evaluator.respell(left, target, copied);
     const group = grouped ? [opened.right - 1, pane.length] : null;
-    const value = evaluator.compound(node, target, copy, result, group);
+    const value = evaluator.compound(node, target, copy, result, group, evaluated);
     const [first, last] = bounds(node).map(toSource);
     const statement = new Statement({
       source,
@@ -5002,7 +5042,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "frames", []);
       /** Each variable's address, by its key. */
       __publicField(this, "addresses", {});
-      /** The output statements of the functions, left out of the replay. */
+      /** The output statements of the functions, left out of the replay but for their calls. */
       __publicField(this, "silenced", []);
       __publicField(this, "storageTypes", {});
       /** Where each frame's variables end. */
@@ -5032,7 +5072,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       const line = this.list(`${header} {`);
       const lines = statements.map((statement) => {
         const { cur, start, finish, source } = listed(this.file, statement);
-        if (cur.kind === "CXXOperatorCallExpr" && operatorName(cur) === "operator<<") this.silenced.push([start, finish]);
+        if (cur.kind === "CXXOperatorCallExpr" && operatorName(cur) === "operator<<") {
+          this.silenced.push({ span: [start, finish], effects: callEffects(this.file, cur) });
+        }
         return this.list(INDENT + source);
       });
       const info = {
@@ -5091,6 +5133,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     execute(fn, scope, state, opensStd = /* @__PURE__ */ new Set()) {
       const statements = [];
       let returned = null;
+      const limit = (live) => {
+        if (Object.keys(live).length > MAX_LIVE_VARIABLES) throw new Unsupported("too many variables");
+      };
+      limit(state);
       fn.body.forEach((node, i) => {
         const statement = analyzeStatement(node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope);
         statement.opensStd = opensStd.has(node);
@@ -5106,7 +5152,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         statements.push({ statement, line, before: state, after });
         this.spans[line] = statement.span && [statement.span[0] + INDENT.length, statement.span[1] + INDENT.length];
         if (++this.executed > MAX_CALL_STATEMENTS) throw new Unsupported("too many statements");
-        if (Object.keys(after).length > MAX_LIVE_VARIABLES) throw new Unsupported("too many variables");
+        limit(after);
         if (statement.returns) returned = statement;
         state = after;
       });
@@ -5255,12 +5301,11 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (statement.bound && statement.declared) {
         checks.push(`__course_points_to(&${statement.declared}, &${codeName(statement.bound)})`);
       }
+      const omitted = statement.outputSuffix !== null || statement.returns;
       return {
-        source: statement.source,
+        source: omitted ? statement.effects : statement.source,
         global: statement.global,
         opensStd: statement.opensStd,
-        // Output does not run in a constant expression, and main's `return 0` would end it.
-        output: statement.outputSuffix !== null || statement.returns,
         checks
       };
     });
@@ -5583,7 +5628,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (activation.implicit) this.add(activation.fn.end, new Pane("return"), null, activation.finished, entering);
       const returned = this.steps[this.steps.length - 1].pane.replace(/^return\b ?/, "");
       this.frame = this.stack.pop().frame;
-      if (activation.value !== void 0) pane.replace(...reduction.span, returned, reduction.type);
+      if (activation.value !== void 0) {
+        pane.replace(...reduction.span, separated(pane.text.slice(0, call[0]), returned), reduction.type);
+      }
       const op = { kind: "return", frame, ...activation.value !== void 0 ? { value: returned } : {} };
       this.add(line, pane, expr, reduction.after, op, 1.2);
       return reduction.after;
