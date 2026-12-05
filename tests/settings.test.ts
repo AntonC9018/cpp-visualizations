@@ -19,6 +19,7 @@ import {
   parseSettings,
 } from '../src/core/settings.ts';
 import { main, settingsUsage } from '../src/node/generate.ts';
+import { traceNatively } from '../src/node/tracing.ts';
 import { discover, scanDocument } from '../src/node/discover.ts';
 
 describe('SettingsTests', () => {
@@ -36,6 +37,11 @@ describe('SettingsTests', () => {
       flags: { decoy: true },
     });
     assert.throws(() => parseSettings(null, ['decoy', 'types']), /cannot be combined/);
+    assert.throws(() => parseSettings(null, ['unsupported']), /requires decoy/);
+    assert.deepEqual(parseSettings(null, ['decoy', 'unsupported']), {
+      template: 'expression-timeline',
+      flags: { decoy: true, unsupported: true },
+    });
   });
 
   test('a_view_keeps_flags_across_templates_but_traces_with_those_taken', () => {
@@ -61,6 +67,7 @@ describe('SettingsReachEveryEntryPoint', () => {
       writeFileSync(path, 'int a{ 1 };\nint b = a;\n');
       for (const template of TEMPLATE_NAMES) {
         for (const flag of flagsOf(template)) {
+          if (flag === 'unsupported') continue;
           let stderr = '';
           const status = main(['probe', '--source', path, '--template', template, `--${flag}`], {
             stdout: { write: () => true },
@@ -136,6 +143,23 @@ describe('SettingsReachEveryEntryPoint', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  test('decoy_unsupported_rejects_ill_formed_snippets_even_when_needs_flag_or_preprocessor_fails', () => {
+    // NeedsFlag with causeName 'IllFormed' (type mismatch that --types would display)
+    assert.throws(
+      () => traceNatively('int x = 1;\nint* p = x;', { template: 'expression-timeline', flags: { decoy: true, unsupported: true } }),
+      /drop unsupported/
+    );
+    // SourceFile rejects backslash line-splice before tracing, and the snippet is also ill-formed
+    assert.throws(
+      () => traceNatively('int x = \\\n;', { template: 'expression-timeline', flags: { decoy: true, unsupported: true } }),
+      /drop unsupported/
+    );
+    // Valid C++ outside the tracer subset succeeds as an unsupported decoy
+    const ok = traceNatively('int s = 0;\nfor (int i = 0; i < 3; i++) s += i;', { template: 'expression-timeline', flags: { decoy: true, unsupported: true } });
+    assert.equal(ok.kind, 'decoy');
+    assert.equal(ok.reason, 'unsupported');
   });
 
   test('a_preset_link_brings_its_flags_unless_the_link_says_otherwise', () => {

@@ -73,7 +73,7 @@ export function memory(c: SceneContext): string {
   const values = fills(op) && prev ? prev.values : step.values;
   const at = op ? arrival(op) : 0;
   const writing = new Set(fills(op) ? g.cellsOf(op.name).map(l => l.name) : []);
-  const live = (l: { name: string }): boolean => values[l.name] !== null || writing.has(l.name);
+  const live = (l: { name: string }): boolean => values[l.name] != null || writing.has(l.name);
   let out = '';
 
   out += gaps(c, CELL);
@@ -155,7 +155,7 @@ export function memory(c: SceneContext): string {
       const before = prev ? prev.values[cell.name] : null;
       const after = step.values[cell.name];
       if (changing && !Object.is(before, after)) {
-        if (before !== null) markup += `<g>${hide(at)}${shown(before)}</g>`;
+        if (before != null) markup += `<g>${hide(at)}${shown(before)}</g>`;
         markup += `<g opacity="0">${show(at)}${shown(after)}</g>`;
       } else {
         markup += shown(changing ? after : values[cell.name]);

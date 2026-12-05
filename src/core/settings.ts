@@ -74,6 +74,15 @@ export const FLAGS = {
     },
     playground: false,
   },
+  unsupported: {
+    templates: ['expression-timeline'],
+    label: { en: 'Unsupported', ru: 'Не поддерживается' },
+    description: {
+      en: 'With decoy: mark valid C++ that the tracer does not support so it shows an unsupported notice instead of a compile error',
+      ru: 'Вместе с decoy: пометить корректный C++, не поддерживаемый трассировщиком, чтобы показывать сообщение об отсутствии поддержки',
+    },
+    playground: false,
+  },
 } as const satisfies Record<string, FlagInfo>;
 
 export type Flag = keyof typeof FLAGS;
@@ -138,7 +147,10 @@ export function parseSettings(template: string | null, flags: readonly string[])
     }
     parsed[flag] = true;
   }
-  if (parsed.decoy && Object.keys(parsed).length > 1) {
+  if (parsed.unsupported && !parsed.decoy) {
+    throw new Unsupported('unsupported requires decoy');
+  }
+  if (parsed.decoy && Object.keys(parsed).some(flag => flag !== 'decoy' && flag !== 'unsupported')) {
     throw new Unsupported('decoy cannot be combined with other flags');
   }
   return { template: chosen, flags: parsed };

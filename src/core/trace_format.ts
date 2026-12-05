@@ -359,9 +359,12 @@ export interface LayoutTrace {
   records: LayoutRecord[];
 }
 
+export type DecoyReason = 'ill-formed' | 'unsupported';
+
 export interface DecoyTrace {
   format: number;
   kind: 'decoy';
+  reason?: DecoyReason;
   diagnostic: string;
 }
 
@@ -1849,8 +1852,15 @@ function checkLayout(trace: unknown): asserts trace is LayoutTrace {
 }
 
 function checkDecoy(trace: unknown): asserts trace is DecoyTrace {
-  checkKeys(trace, 'decoy', ['format', 'kind', 'diagnostic']);
+  checkKeys(trace, 'decoy', ['format', 'kind', 'diagnostic'], ['reason']);
   check(trace.format === FORMAT, 'decoy.format', `expected ${FORMAT}`);
+  if (trace.reason !== undefined) {
+    check(
+      trace.reason === 'ill-formed' || trace.reason === 'unsupported',
+      'decoy.reason',
+      "expected 'ill-formed' or 'unsupported'"
+    );
+  }
   check(
     typeof trace.diagnostic === 'string' && trace.diagnostic.trim().length > 0,
     'decoy.diagnostic',

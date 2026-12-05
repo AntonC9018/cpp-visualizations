@@ -1,9 +1,9 @@
 // Trace a snippet with the settings it was asked for: the one entry point the command line and
 // the browser share across compiler frontends.
-import { type CompilerFrontend, IllFormed, Unsupported } from './errors.ts';
+import { type CompilerFrontend, IllFormed, NeedsFlag, Unsupported } from './errors.ts';
 import { traceLayout } from './layout.ts';
 import { type Template, type TraceSettings, checkSettings } from './settings.ts';
-import { SourceFile, mainAst } from './source.ts';
+import { HEADERS, SourceFile, mainAst } from './source.ts';
 import { type DecoyTrace, type ExecutionTrace, FORMAT, type LayoutTrace, validate } from './trace_format.ts';
 import { traceWithFrontend } from './tracing.ts';
 
@@ -19,13 +19,77 @@ export interface TraceOf {
   layout: LayoutTrace;
 }
 
-export function traceDecoy(source: string, frontend: CompilerFrontend): DecoyTrace {
+const UNSUPPORTED_REQUIRES_VALID_CPP =
+  'decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples';
+
+function assertCompiles(source: string, frontend: CompilerFrontend): void {
+  try {
+    const file = new SourceFile(source, frontend);
+    mainAst(frontend, file.program);
+    return;
+  } catch (error) {
+    if (error instanceof IllFormed) {
+      throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
+    }
+    if (!(error instanceof Unsupported)) throw error;
+  }
+  // SourceFile rejected a construct (e.g. a backslash line splice or non-ASCII identifier) before
+  // invoking Clang; compile-check the raw snippet directly so ill-formed code is never reported as
+  // an unsupported decoy.
+  const hasMain = /\bint\s+main\s*\(/.test(source);
+  const raw = hasMain
+    ? `${HEADERS}
+${source}
+`
+    : `${HEADERS}
+using namespace std;
+int main() {
+${source}
+}
+`;
+  try {
+    frontend.astDump(raw, 'main');
+  } catch (error) {
+    if (error instanceof IllFormed) {
+      throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
+    }
+  }
+}
+
+export function traceDecoy(
+  source: string,
+  frontend: CompilerFrontend,
+  { unsupported = false }: { unsupported?: boolean } = {}
+): DecoyTrace {
+  if (unsupported) {
+    assertCompiles(source, frontend);
+    try {
+      traceWithFrontend(source, { frontend });
+    } catch (error) {
+      if (error instanceof IllFormed || (error instanceof NeedsFlag && error.causeName === 'IllFormed')) {
+        throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
+      }
+      if (error instanceof Unsupported) {
+        const result: DecoyTrace = {
+          format: FORMAT,
+          kind: 'decoy',
+          reason: 'unsupported',
+          diagnostic: error.message,
+        };
+        validate(result);
+        return result;
+      }
+      throw error;
+    }
+    throw new Unsupported('decoy unsupported is only for examples the tracer does not support');
+  }
+
   let file: SourceFile;
   try {
     file = new SourceFile(source, frontend);
   } catch (error) {
     if (error instanceof IllFormed) {
-      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', diagnostic: error.message };
+      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', reason: 'ill-formed', diagnostic: error.message };
       validate(result);
       return result;
     }
@@ -35,7 +99,7 @@ export function traceDecoy(source: string, frontend: CompilerFrontend): DecoyTra
     mainAst(frontend, file.program);
   } catch (error) {
     if (error instanceof IllFormed) {
-      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', diagnostic: error.message };
+      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', reason: 'ill-formed', diagnostic: error.message };
       validate(result);
       return result;
     }
@@ -54,7 +118,7 @@ export function traceSnippet<T extends Template>(
     layout: () => traceLayout(source, context.frontend),
     'expression-timeline': () =>
       flags.decoy
-        ? traceDecoy(source, context.frontend)
+        ? traceDecoy(source, context.frontend, { unsupported: Boolean(flags.unsupported) })
         : traceWithFrontend(source, { ...context, ...flags }),
   };
   return traces[template as T]();

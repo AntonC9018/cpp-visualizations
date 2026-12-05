@@ -2,7 +2,7 @@
 //
 // Its templates and flags are those of `../core/settings.ts`: a button each, in the URL, and in
 // the worker's request as they are, so a new one appears here without touching this file.
-import { NeedsFlag, Unsupported } from '../core/errors.ts';
+import { IllFormed, NeedsFlag, Unsupported } from '../core/errors.ts';
 import {
   PLAYGROUND_FLAG_NAMES,
   type Flag,
@@ -431,8 +431,13 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
       errorBox.append(button);
       return;
     }
-    const prefix = err instanceof Unsupported ? `${err.name}: ` : '';
     const message = err instanceof Error ? err.message : String(err);
+    const prefix =
+      err instanceof IllFormed
+        ? (lang === 'ru' ? 'Этот пример не компилируется: ' : 'This example does not compile: ')
+        : err instanceof Unsupported
+          ? (lang === 'ru' ? 'Этот пример не поддерживается трассировщиком: ' : 'This example is not supported by the tracer: ')
+          : '';
     errorBox.replaceChildren(`${prefix}${message}`);
   }
 
