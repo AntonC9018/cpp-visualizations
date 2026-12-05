@@ -6059,13 +6059,43 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw exc;
     }
   }
+  const UNSUPPORTED_REQUIRES_VALID_CPP = "decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples";
+  function assertCompiles(source, frontend) {
+    try {
+      const file = new SourceFile(source, frontend);
+      mainAst(frontend, file.program);
+      return;
+    } catch (error) {
+      if (error instanceof IllFormed) {
+        throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
+      }
+      if (!(error instanceof Unsupported)) throw error;
+    }
+    const hasMain = /\bint\s+main\s*\(/.test(source);
+    const raw = hasMain ? `${HEADERS}
+${source}
+` : `${HEADERS}
+using namespace std;
+int main() {
+${source}
+}
+`;
+    try {
+      frontend.astDump(raw, "main");
+    } catch (error) {
+      if (error instanceof IllFormed) {
+        throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
+      }
+    }
+  }
   function traceDecoy(source, frontend, { unsupported = false } = {}) {
     if (unsupported) {
+      assertCompiles(source, frontend);
       try {
         traceWithFrontend(source, { frontend });
       } catch (error) {
-        if (error instanceof IllFormed) {
-          throw new Unsupported("decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples");
+        if (error instanceof IllFormed || error instanceof NeedsFlag && error.causeName === "IllFormed") {
+          throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
         }
         if (error instanceof Unsupported) {
           const result = {
