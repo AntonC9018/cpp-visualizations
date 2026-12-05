@@ -302,6 +302,9 @@
   color: var(--cv-error);
   font-weight: 600;
 }
+.course-visualization .cv-decoy[data-reason='unsupported'] .cv-decoy-message {
+  color: var(--cv-muted);
+}
 .course-visualization .cv-decoy-diagnostic {
   margin: 0;
   white-space: pre-wrap;

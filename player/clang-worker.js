@@ -2679,8 +2679,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
   }
   function checkDecoy(trace) {
-    checkKeys(trace, "decoy", ["format", "kind", "diagnostic"]);
+    checkKeys(trace, "decoy", ["format", "kind", "diagnostic"], ["reason"]);
     check(trace.format === FORMAT, "decoy.format", `expected ${FORMAT}`);
+    if (trace.reason !== void 0) {
+      check(
+        trace.reason === "ill-formed" || trace.reason === "unsupported",
+        "decoy.reason",
+        "expected 'ill-formed' or 'unsupported'"
+      );
+    }
     check(
       typeof trace.diagnostic === "string" && trace.diagnostic.trim().length > 0,
       "decoy.diagnostic",
@@ -3090,6 +3097,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ru: "Показать панель трассировки и кнопку песочницы для некомпилируемого примера, чтобы их отсутствие не подсказывало ответ"
       },
       playground: false
+    },
+    unsupported: {
+      templates: ["expression-timeline"],
+      label: { en: "Unsupported", ru: "Не поддерживается" },
+      description: {
+        en: "With decoy: mark valid C++ that the tracer does not support so it shows an unsupported notice instead of a compile error",
+        ru: "Вместе с decoy: пометить корректный C++, не поддерживаемый трассировщиком, чтобы показывать сообщение об отсутствии поддержки"
+      },
+      playground: false
     }
   };
   const FLAG_NAMES = Object.keys(FLAGS);
@@ -3123,7 +3139,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       parsed[flag] = true;
     }
-    if (parsed.decoy && Object.keys(parsed).length > 1) {
+    if (parsed.unsupported && !parsed.decoy) {
+      throw new Unsupported("unsupported requires decoy");
+    }
+    if (parsed.decoy && Object.keys(parsed).some((flag) => flag !== "decoy" && flag !== "unsupported")) {
       throw new Unsupported("decoy cannot be combined with other flags");
     }
     return { template: chosen, flags: parsed };
@@ -6040,13 +6059,34 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw exc;
     }
   }
-  function traceDecoy(source, frontend) {
+  function traceDecoy(source, frontend, { unsupported = false } = {}) {
+    if (unsupported) {
+      try {
+        traceWithFrontend(source, { frontend });
+      } catch (error) {
+        if (error instanceof IllFormed) {
+          throw new Unsupported("decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples");
+        }
+        if (error instanceof Unsupported) {
+          const result = {
+            format: FORMAT,
+            kind: "decoy",
+            reason: "unsupported",
+            diagnostic: error.message
+          };
+          validate(result);
+          return result;
+        }
+        throw error;
+      }
+      throw new Unsupported("decoy unsupported is only for examples the tracer does not support");
+    }
     let file;
     try {
       file = new SourceFile(source, frontend);
     } catch (error) {
       if (error instanceof IllFormed) {
-        const result = { format: FORMAT, kind: "decoy", diagnostic: error.message };
+        const result = { format: FORMAT, kind: "decoy", reason: "ill-formed", diagnostic: error.message };
         validate(result);
         return result;
       }
@@ -6056,7 +6096,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       mainAst(frontend, file.program);
     } catch (error) {
       if (error instanceof IllFormed) {
-        const result = { format: FORMAT, kind: "decoy", diagnostic: error.message };
+        const result = { format: FORMAT, kind: "decoy", reason: "ill-formed", diagnostic: error.message };
         validate(result);
         return result;
       }
@@ -6068,7 +6108,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const { template, flags } = checkSettings(settings);
     const traces = {
       layout: () => traceLayout(source, context.frontend),
-      "expression-timeline": () => flags.decoy ? traceDecoy(source, context.frontend) : traceWithFrontend(source, { ...context, ...flags })
+      "expression-timeline": () => flags.decoy ? traceDecoy(source, context.frontend, { unsupported: Boolean(flags.unsupported) }) : traceWithFrontend(source, { ...context, ...flags })
     };
     return traces[template]();
   }

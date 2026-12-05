@@ -76,6 +76,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ru: "Показать панель трассировки и кнопку песочницы для некомпилируемого примера, чтобы их отсутствие не подсказывало ответ"
       },
       playground: false
+    },
+    unsupported: {
+      templates: ["expression-timeline"],
+      label: { en: "Unsupported", ru: "Не поддерживается" },
+      description: {
+        en: "With decoy: mark valid C++ that the tracer does not support so it shows an unsupported notice instead of a compile error",
+        ru: "Вместе с decoy: пометить корректный C++, не поддерживаемый трассировщиком, чтобы показывать сообщение об отсутствии поддержки"
+      },
+      playground: false
     }
   };
   const TEMPLATE_NAMES = Object.keys(TEMPLATES);
@@ -211,6 +220,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       clash: "Does not compile: {value} is {from}, {slot} needs {to}",
       padding: "padding",
       decoy: "This example does not compile, so there is no execution trace.",
+      decoyUnsupported: "This example is not supported by the execution tracer, so there is no execution trace.",
       error: "This visualization could not be loaded."
     },
     ru: {
@@ -251,6 +261,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       clash: "Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}",
       padding: "выравнивание",
       decoy: "Этот пример не компилируется, поэтому трассировки выполнения нет.",
+      decoyUnsupported: "Этот пример не поддерживается трассировщиком, поэтому трассировки выполнения нет.",
       error: "Не удалось загрузить визуализацию."
     }
   };
@@ -344,6 +355,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         className: "cv-player cv-decoy not-content"
       });
       this.root = this.hostShell.root;
+      this.root.dataset.reason = trace.reason ?? "ill-formed";
       this.refresh();
     }
     pause() {
@@ -354,9 +366,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     refresh() {
       this.hostShell.applyTheme();
+      const s = strings();
       const message = document.createElement("p");
       message.className = "cv-decoy-message";
-      message.textContent = strings().decoy;
+      message.textContent = this.trace.reason === "unsupported" ? s.decoyUnsupported : s.decoy;
       const diagnostic = document.createElement("pre");
       diagnostic.className = "cv-decoy-diagnostic";
       diagnostic.textContent = this.trace.diagnostic;
@@ -2668,7 +2681,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const values = fills(op) && prev ? prev.values : step.values;
     const at = op ? arrival(op) : 0;
     const writing = new Set(fills(op) ? g.cellsOf(op.name).map((l) => l.name) : []);
-    const live = (l) => values[l.name] !== null || writing.has(l.name);
+    const live = (l) => values[l.name] != null || writing.has(l.name);
     let out = "";
     out += gaps(c, CELL);
     const arrays = new Set(g.groups.filter((s) => arrayType(s.type ?? "")).map((s) => s.name));
@@ -2738,7 +2751,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const before = prev ? prev.values[cell.name] : null;
         const after = step.values[cell.name];
         if (changing && !Object.is(before, after)) {
-          if (before !== null) markup += `<g>${hide(at)}${shown(before)}</g>`;
+          if (before != null) markup += `<g>${hide(at)}${shown(before)}</g>`;
           markup += `<g opacity="0">${show(at)}${shown(after)}</g>`;
         } else {
           markup += shown(changing ? after : values[cell.name]);
@@ -7371,8 +7384,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         errorBox.append(button);
         return;
       }
-      const prefix = err instanceof Unsupported ? `${err.name}: ` : "";
       const message = err instanceof Error ? err.message : String(err);
+      const prefix = err instanceof IllFormed ? lang === "ru" ? "Этот пример не компилируется: " : "This example does not compile: " : err instanceof Unsupported ? lang === "ru" ? "Этот пример не поддерживается трассировщиком: " : "This example is not supported by the tracer: " : "";
       errorBox.replaceChildren(`${prefix}${message}`);
     }
     function clearVisualization() {

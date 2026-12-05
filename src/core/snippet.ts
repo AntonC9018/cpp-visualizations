@@ -19,13 +19,39 @@ export interface TraceOf {
   layout: LayoutTrace;
 }
 
-export function traceDecoy(source: string, frontend: CompilerFrontend): DecoyTrace {
+export function traceDecoy(
+  source: string,
+  frontend: CompilerFrontend,
+  { unsupported = false }: { unsupported?: boolean } = {}
+): DecoyTrace {
+  if (unsupported) {
+    try {
+      traceWithFrontend(source, { frontend });
+    } catch (error) {
+      if (error instanceof IllFormed) {
+        throw new Unsupported('decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples');
+      }
+      if (error instanceof Unsupported) {
+        const result: DecoyTrace = {
+          format: FORMAT,
+          kind: 'decoy',
+          reason: 'unsupported',
+          diagnostic: error.message,
+        };
+        validate(result);
+        return result;
+      }
+      throw error;
+    }
+    throw new Unsupported('decoy unsupported is only for examples the tracer does not support');
+  }
+
   let file: SourceFile;
   try {
     file = new SourceFile(source, frontend);
   } catch (error) {
     if (error instanceof IllFormed) {
-      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', diagnostic: error.message };
+      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', reason: 'ill-formed', diagnostic: error.message };
       validate(result);
       return result;
     }
@@ -35,7 +61,7 @@ export function traceDecoy(source: string, frontend: CompilerFrontend): DecoyTra
     mainAst(frontend, file.program);
   } catch (error) {
     if (error instanceof IllFormed) {
-      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', diagnostic: error.message };
+      const result: DecoyTrace = { format: FORMAT, kind: 'decoy', reason: 'ill-formed', diagnostic: error.message };
       validate(result);
       return result;
     }
@@ -54,7 +80,7 @@ export function traceSnippet<T extends Template>(
     layout: () => traceLayout(source, context.frontend),
     'expression-timeline': () =>
       flags.decoy
-        ? traceDecoy(source, context.frontend)
+        ? traceDecoy(source, context.frontend, { unsupported: Boolean(flags.unsupported) })
         : traceWithFrontend(source, { ...context, ...flags }),
   };
   return traces[template as T]();

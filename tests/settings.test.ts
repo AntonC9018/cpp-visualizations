@@ -36,6 +36,11 @@ describe('SettingsTests', () => {
       flags: { decoy: true },
     });
     assert.throws(() => parseSettings(null, ['decoy', 'types']), /cannot be combined/);
+    assert.throws(() => parseSettings(null, ['unsupported']), /requires decoy/);
+    assert.deepEqual(parseSettings(null, ['decoy', 'unsupported']), {
+      template: 'expression-timeline',
+      flags: { decoy: true, unsupported: true },
+    });
   });
 
   test('a_view_keeps_flags_across_templates_but_traces_with_those_taken', () => {
@@ -61,6 +66,7 @@ describe('SettingsReachEveryEntryPoint', () => {
       writeFileSync(path, 'int a{ 1 };\nint b = a;\n');
       for (const template of TEMPLATE_NAMES) {
         for (const flag of flagsOf(template)) {
+          if (flag === 'unsupported') continue;
           let stderr = '';
           const status = main(['probe', '--source', path, '--template', template, `--${flag}`], {
             stdout: { write: () => true },

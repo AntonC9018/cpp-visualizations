@@ -1,4 +1,4 @@
-// Non-compiling decoy view: renders a localized notice and compiler diagnostic when opened.
+// Non-compiling or unsupported decoy view: renders a localized notice and diagnostic when opened.
 import type { DecoyTrace } from '../core/trace_format.ts';
 import { strings } from './constants.ts';
 import { Host } from './shell/host.ts';
@@ -17,6 +17,7 @@ export class Decoy {
       className: 'cv-player cv-decoy not-content',
     });
     this.root = this.hostShell.root;
+    this.root.dataset.reason = trace.reason ?? 'ill-formed';
     this.refresh();
   }
 
@@ -29,9 +30,10 @@ export class Decoy {
 
   refresh(): void {
     this.hostShell.applyTheme();
+    const s = strings();
     const message = document.createElement('p');
     message.className = 'cv-decoy-message';
-    message.textContent = strings().decoy;
+    message.textContent = this.trace.reason === 'unsupported' ? s.decoyUnsupported : s.decoy;
     const diagnostic = document.createElement('pre');
     diagnostic.className = 'cv-decoy-diagnostic';
     diagnostic.textContent = this.trace.diagnostic;

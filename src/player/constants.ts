@@ -168,6 +168,7 @@ export interface PlayerStrings {
   clash: string;
   padding: string;
   decoy: string;
+  decoyUnsupported: string;
   error: string;
 }
 
@@ -210,6 +211,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     clash: 'Does not compile: {value} is {from}, {slot} needs {to}',
     padding: 'padding',
     decoy: 'This example does not compile, so there is no execution trace.',
+    decoyUnsupported: 'This example is not supported by the execution tracer, so there is no execution trace.',
     error: 'This visualization could not be loaded.',
   },
   ru: {
@@ -250,6 +252,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     clash: 'Не компилируется: {value} имеет тип {from}, а для {slot} нужен {to}',
     padding: 'выравнивание',
     decoy: 'Этот пример не компилируется, поэтому трассировки выполнения нет.',
+    decoyUnsupported: 'Этот пример не поддерживается трассировщиком, поэтому трассировки выполнения нет.',
     error: 'Не удалось загрузить визуализацию.',
   },
 };
