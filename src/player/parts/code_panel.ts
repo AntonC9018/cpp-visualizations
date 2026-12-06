@@ -119,7 +119,10 @@ function scrolling(c: SceneContext, content: string, scroll: NonNullable<SceneCo
   return (
     `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs>` +
     `<g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g>` +
-    `<rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/>`
+    `<g class="cv-code-thumb">` +
+    `<rect class="cv-code-thumb-hit" x="${round(x + w - 26)}" y="${round(Math.max(y, thumb.y - 8))}" width="26" height="${round(Math.min(h, thumb.h + 16))}" fill="transparent"/>` +
+    `<rect class="cv-code-thumb-bar" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/>` +
+    `</g>`
   );
 }
 
@@ -137,8 +140,8 @@ const TRACK_INSET = 4;
 export function codeThumb(g: Geometry, offset: number): { y: number; h: number; scrollPerUnit: number } | null {
   const view = g.codeView;
   if (!view) return null;
-  const track = g.code.h - 2 * TRACK_INSET;
-  const h = Math.max(28, (track * view.h) / view.contentH);
+  const track = Math.max(1, g.code.h - 2 * TRACK_INSET);
+  const h = Math.min(track, Math.max(28, (track * view.h) / view.contentH));
   const travel = Math.max(1, track - h);
   return { y: g.code.y + TRACK_INSET + (travel * offset) / view.maxScroll, h, scrollPerUnit: view.maxScroll / travel };
 }
@@ -173,10 +176,12 @@ export function lineTargets(m: PreparedModel, S: PlayerStrings): string {
 }
 
 export function placeLineTargets(g: Geometry, targets: Element[]): void {
+  const rightInset = g.codeView ? 26 : 12;
+  const targetWidth = Math.max(0, round(g.code.w - 12 - rightInset));
   targets.forEach((target, i) => {
     target.setAttribute('x', String(g.code.x + 12));
     target.setAttribute('y', String(g.lineY(i) - 34));
-    target.setAttribute('width', String(round(g.code.w - 24)));
+    target.setAttribute('width', String(targetWidth));
     target.setAttribute('height', String(48 + g.codeRows[i].at(-1)!.y - g.lineY(i)));
   });
 }

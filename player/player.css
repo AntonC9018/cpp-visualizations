@@ -126,6 +126,8 @@
 .course-visualization .cv-type {
   position: absolute;
   z-index: 2;
+  max-width: calc(100% - 8px);
+  overflow-x: auto;
   pointer-events: none;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--cv-gap-stroke);
@@ -160,6 +162,13 @@
   fill-opacity: 0.08;
   stroke: var(--cv-read);
   stroke-width: 2;
+}
+.course-visualization .cv-code-thumb {
+  cursor: grab;
+  touch-action: none;
+}
+.course-visualization .cv-code-thumb:active {
+  cursor: grabbing;
 }
 
 .course-visualization .cv-controls {
@@ -301,6 +310,9 @@
   margin: 0 0 0.5rem;
   color: var(--cv-error);
   font-weight: 600;
+}
+.course-visualization .cv-decoy-message:last-child {
+  margin-bottom: 0;
 }
 .course-visualization .cv-decoy[data-reason='unsupported'] .cv-decoy-message {
   color: var(--cv-muted);
