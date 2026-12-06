@@ -2022,6 +2022,56 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
       return { before, after: p.stage.scroll.offset };
     });
     assert.ok(thumbDrag.after < thumbDrag.before, 'dragging thumb upward scrolls code upward');
+
+    // Browser-driven native touch gesture test on Chromium: verify real scrollY stays pinned,
+    // code offset moves, and releasing the drag does not jump to a line.
+    if (browser?.browserType().name() === 'chromium') {
+      await mobile.evaluate(() => {
+        const spacer = document.createElement('div');
+        spacer.style.height = '2000px';
+        document.body.append(spacer);
+        window.scrollTo(0, 120);
+      });
+      const beforeNative = await mobile.evaluate(() => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          g: Geometry;
+          svg: SVGSVGElement;
+          index: number;
+          stage: { scroll: { offset: number } };
+        };
+        const at = new DOMPoint(p.g.code.x + p.g.code.w / 2, p.g.code.y + p.g.code.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+        p.svg.dispatchEvent(new WheelEvent('wheel', { deltaY: -1e6, clientX: at.x, clientY: at.y, cancelable: true }));
+        return { x: Math.round(at.x), y: Math.round(at.y), scrollY: window.scrollY, index: p.index };
+      });
+      await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+      const cdp = await ctx.newCDPSession(mobile);
+      try {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: beforeNative.x, y: beforeNative.y, id: 1 }],
+        });
+        for (const dy of [-10, -30, -60, -90]) {
+          await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ x: beforeNative.x, y: beforeNative.y + dy, id: 1 }],
+          });
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } finally {
+        await cdp.detach();
+      }
+      await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+      const afterNative = await mobile.evaluate(() => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          index: number;
+          stage: { scroll: { offset: number } };
+        };
+        return { scrollY: window.scrollY, offset: p.stage.scroll.offset, index: p.index };
+      });
+      assert.ok(afterNative.offset > 0, `native touch drag scrolled code, got offset=${afterNative.offset}`);
+      assert.equal(afterNative.scrollY, beforeNative.scrollY, 'native touch drag inside code kept page scrollY pinned');
+      assert.equal(afterNative.index, beforeNative.index, 'releasing touch drag did not jump to a line');
+    }
   } finally {
     await ctx.close();
   }

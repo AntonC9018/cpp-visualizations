@@ -977,7 +977,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return /\barray\b/.test(source) ? "#include <array>\n" : "";
   }
   function stripCommentsAndStrings(source) {
-    return source.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, " ");
+    return source.replace(
+      /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|R"([^()\s\\]{0,16})\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\])*"|(?:0[xXbB][0-9a-fA-F']+|\d[\d']*)|(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\])*'/g,
+      " "
+    );
   }
   function wrapRawSnippet(source) {
     const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));

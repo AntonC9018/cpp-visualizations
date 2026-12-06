@@ -267,6 +267,24 @@ describe('SettingsReachEveryEntryPoint', () => {
       assert.equal(unsupData.kind, 'decoy');
       assert.equal(unsupData.reason, 'unsupported');
       assert.match(unsupData.diagnostic, /at most 5 variables/);
+
+      // C++14 digit separators in a program with `main()` must not hide `main` in raw compile fallback.
+      const digitSepPath = join(directory, 'digit-sep.cpp');
+      writeFileSync(digitSepPath, "int n = 1'000;\nint main() {\n    int caf\u00e9 = 2'000;\n    return n + caf\u00e9;\n}\n");
+      const digitSep = run(['trace', '--source', digitSepPath, '--decoy', '--unsupported']);
+      assert.equal(digitSep.status, 0, digitSep.stderr);
+      const digitSepData = JSON.parse(digitSep.stdout) as { kind: string; reason?: string };
+      assert.equal(digitSepData.kind, 'decoy');
+      assert.equal(digitSepData.reason, 'unsupported');
+
+      // `auto main(` inside a comment must not prevent wrapping a valid fragment.
+      const commentMainPath = join(directory, 'comment-main.cpp');
+      writeFileSync(commentMainPath, '// auto main(\nint x = 1;\\\nx = 2;\n');
+      const commentMain = run(['trace', '--source', commentMainPath, '--decoy', '--unsupported']);
+      assert.equal(commentMain.status, 0, commentMain.stderr);
+      const commentMainData = JSON.parse(commentMain.stdout) as { kind: string; reason?: string };
+      assert.equal(commentMainData.kind, 'decoy');
+      assert.equal(commentMainData.reason, 'unsupported');
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

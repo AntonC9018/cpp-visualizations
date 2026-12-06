@@ -132,9 +132,12 @@ export function arrayHeader(source: string): string {
   return /\barray\b/.test(source) ? '#include <array>\n' : '';
 }
 
-/** Strip C++ comments and string/character literals so raw checks only inspect code tokens. */
+/** Strip C++ comments, raw/quoted strings, numeric literals (including C++14 digit separators), and char literals. */
 function stripCommentsAndStrings(source: string): string {
-  return source.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, ' ');
+  return source.replace(
+    /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|R"([^()\s\\]{0,16})\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\])*"|(?:0[xXbB][0-9a-fA-F']+|\d[\d']*)|(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\])*'/g,
+    ' '
+  );
 }
 
 /** Wrap a raw snippet with convenience headers and a fallback `main()` for direct compile checks. */
