@@ -132,27 +132,34 @@ export function arrayHeader(source: string): string {
   return /\barray\b/.test(source) ? '#include <array>\n' : '';
 }
 
-/** Strip C++ comments, raw/quoted strings, numeric literals (including C++14 digit separators), and char literals. */
+/**
+ * Blank C++ comments, raw/quoted strings, numeric literals (including C++14 digit separators), and
+ * char literals, keeping their line breaks so lines still match the source's.
+ */
 function stripCommentsAndStrings(source: string): string {
   return source.replace(
     /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|R"([^()\s\\]{0,16})\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\])*"|(?:0[xXbB][0-9a-fA-F']+|\d[\d']*)|(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\])*'/g,
-    ' '
+    match => ' ' + match.replace(/[^\r\n]/g, '')
   );
 }
 
+const RAW_INCLUDE_DIRECTIVE = /^[ \t]*(?:#|%:)[ \t]*include\b/;
 const RAW_INCLUDE_LINE = /^[ \t]*(?:#|%:)[ \t]*include[ \t]*(?:<[^<>\r\n]+>|"[^"\r\n]+")[ \t]*(?:\/\/[^\r\n]*)?$/;
 
 /** Wrap a raw snippet with convenience headers and a fallback `main()` for direct compile checks. */
 export function wrapRawSnippet(source: string): string {
-  const hasMain = /\b(?:int|auto|signed)\s+main\s*\(/.test(stripCommentsAndStrings(source));
+  const code = stripCommentsAndStrings(source);
+  const hasMain = /\b(?:int|auto|signed)\s+main\s*\(/.test(code);
   const headers = HEADERS + arrayHeader(source);
   if (hasMain) return `${headers}\n${source}\n`;
+  const codeLines = code.split('\n');
   const hoisted: string[] = [];
   const body: string[] = [];
-  for (const line of source.split('\n')) {
-    if (RAW_INCLUDE_LINE.test(line.replace(/\r$/, ''))) hoisted.push(line);
-    else body.push(line);
-  }
+  source.split('\n').forEach((line, index) => {
+    // An include inside a comment or a raw string is not a directive.
+    const directive = RAW_INCLUDE_DIRECTIVE.test(codeLines[index]!) && RAW_INCLUDE_LINE.test(line.replace(/\r$/, ''));
+    (directive ? hoisted : body).push(line);
+  });
   const extraHeaders = hoisted.length ? `${hoisted.join('\n')}\n` : '';
   return `${headers}${extraHeaders}\n${USING_STD}int main() {\n${body.join('\n')}\n}\n`;
 }

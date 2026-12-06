@@ -288,6 +288,8 @@ describe('SettingsReachEveryEntryPoint', () => {
       // `main(` inside a raw string, even past a `)"` that does not close it, is no entry point.
       expectUnsupportedDecoy('raw-string-main', 'const char* s = R"x( )" int main( )x";\nint caf\u00e9 = 2;\n');
       // `#include` directives in a fragment must be hoisted out of `main()`.
+      // An `#include` inside a comment stays in it.
+      expectUnsupportedDecoy('commented-include', '/*\n#include "missing.h"\n*/\nint caf\u00e9 = 1;\n');
       expectUnsupportedDecoy('include-macro', '#include <vector>\n#define N 3\nstd::vector<int> v(N);\n');
     } finally {
       rmSync(directory, { recursive: true, force: true });

@@ -979,22 +979,25 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function stripCommentsAndStrings(source) {
     return source.replace(
       /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|R"([^()\s\\]{0,16})\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\])*"|(?:0[xXbB][0-9a-fA-F']+|\d[\d']*)|(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\])*'/g,
-      " "
+      (match) => " " + match.replace(/[^\r\n]/g, "")
     );
   }
+  const RAW_INCLUDE_DIRECTIVE = /^[ \t]*(?:#|%:)[ \t]*include\b/;
   const RAW_INCLUDE_LINE = /^[ \t]*(?:#|%:)[ \t]*include[ \t]*(?:<[^<>\r\n]+>|"[^"\r\n]+")[ \t]*(?:\/\/[^\r\n]*)?$/;
   function wrapRawSnippet(source) {
-    const hasMain = /\b(?:int|auto|signed)\s+main\s*\(/.test(stripCommentsAndStrings(source));
+    const code = stripCommentsAndStrings(source);
+    const hasMain = /\b(?:int|auto|signed)\s+main\s*\(/.test(code);
     const headers = HEADERS + arrayHeader(source);
     if (hasMain) return `${headers}
 ${source}
 `;
+    const codeLines = code.split("\n");
     const hoisted = [];
     const body2 = [];
-    for (const line of source.split("\n")) {
-      if (RAW_INCLUDE_LINE.test(line.replace(/\r$/, ""))) hoisted.push(line);
-      else body2.push(line);
-    }
+    source.split("\n").forEach((line, index) => {
+      const directive = RAW_INCLUDE_DIRECTIVE.test(codeLines[index]) && RAW_INCLUDE_LINE.test(line.replace(/\r$/, ""));
+      (directive ? hoisted : body2).push(line);
+    });
     const extraHeaders = hoisted.length ? `${hoisted.join("\n")}
 ` : "";
     return `${headers}${extraHeaders}
