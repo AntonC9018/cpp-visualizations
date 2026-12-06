@@ -80,6 +80,10 @@ export class CodeScroller {
     this.attachListeners();
   }
 
+  get scroll(): Readonly<{ offset: number; manual: boolean; index: number }> {
+    return this.state;
+  }
+
   /** The step's code scroll: following its line unless the reader scrolled during it. */
   scrollFor(index: number, line: number, animate: boolean): SceneContext['scroll'] {
     const g = this.getGeometry();

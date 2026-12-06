@@ -142,6 +142,10 @@ export class Stage {
     });
   }
 
+  get scroll(): Readonly<{ offset: number; manual: boolean; index: number }> {
+    return this.scroller.scroll;
+  }
+
   dispose(): void {
     this.scroller.dispose();
     this.onScroll = null;

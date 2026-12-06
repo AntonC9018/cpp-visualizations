@@ -1,6 +1,6 @@
 // Function execution view: stack frames, suspended callers, and the call choreography (#92).
 import { codeName } from '../../core/arrays.ts';
-import type { Span, Suspended, TraceOperation, TraceStep } from '../../core/trace_format.ts';
+import { type Span, type Suspended, type TraceOperation, type TraceStep, escapeRegExp } from '../../core/trace_format.ts';
 import { animateMotion, animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
@@ -433,8 +433,7 @@ const codeX = (g: Geometry, line: number, col: number): number => {
 
 /** The span of a function name before `(` in a source or pane line. */
 function fnNameSpan(source: string, fn: string): Span | null {
-  const escaped = fn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`\\b(${escaped})(?=\\s*\\()`).exec(source);
+  const match = new RegExp(`\\b(${escapeRegExp(fn)})(?=\\s*\\()`).exec(source);
   return match && match.index !== undefined ? [match.index, match.index + fn.length] : null;
 }
 

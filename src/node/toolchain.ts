@@ -58,6 +58,10 @@ function which(executable: string): string | null {
   return null;
 }
 
+export function hasTool(env: string, executable: string): boolean {
+  return Boolean(process.env[env] || which(executable));
+}
+
 export function tool(env: string, executable: string): string {
   const selected = process.env[env] || which(executable);
   if (!selected) {

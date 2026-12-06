@@ -132,6 +132,15 @@ export function arrayHeader(source: string): string {
   return /\barray\b/.test(source) ? '#include <array>\n' : '';
 }
 
+/** Wrap a raw snippet with convenience headers and a fallback `main()` for direct compile checks. */
+export function wrapRawSnippet(source: string): string {
+  const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(source);
+  const headers = HEADERS + arrayHeader(source);
+  return hasMain
+    ? `${headers}\n${source}\n`
+    : `${headers}\n${USING_STD}int main() {\n${source}\n}\n`;
+}
+
 /** The tokens Clang lexed, in source coordinates, and the headers the replay needs. */
 interface Lexed {
   tokens: SourceToken[];

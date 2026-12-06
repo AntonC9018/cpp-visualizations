@@ -1368,6 +1368,26 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function checkPassTarget(
+  op: Record<string, any>,
+  step: Record<string, any>,
+  storage: StorageContext,
+  where: string,
+  addressError: string
+): void {
+  check(
+    typeof op.target === 'string' && Object.hasOwn(storage.addresses, op.target),
+    `${where}.target`,
+    `unknown variable ${pyRepr(op.target)}`
+  );
+  check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
+  check(
+    step.values[op.name] === storage.addresses[op.target],
+    `${where}.value`,
+    addressError
+  );
+}
+
 /** The address ranges of a frame's cells and its 16 bookkeeping bytes. */
 function frameRanges(variables: TraceVariable[], frame: TraceFrame): [number, number, string][] {
   const ranges: [number, number, string][] = [];
@@ -1451,33 +1471,13 @@ function checkFrameOperation(
     check(step.pane.slice(span[0], span[1]) === op.value, `${where}.span`, 'does not cover the value');
     if ((variable as ScalarVariable).ref === true) {
       check(Object.hasOwn(op, 'target'), `${where}.target`, 'a reference parameter passes its target');
-      check(
-        typeof op.target === 'string' && Object.hasOwn(storage.addresses, op.target),
-        `${where}.target`,
-        `unknown variable ${pyRepr(op.target)}`
-      );
+      checkPassTarget(op, step, storage, where, `does not hold the address of ${op.target}`);
       check(op.value === codeName(op.target), `${where}.value`, `is not ${pyRepr(codeName(op.target))}`);
-      check(
-        step.values[op.name] === storage.addresses[op.target],
-        `${where}.value`,
-        `does not hold the address of ${op.target}`
-      );
-      check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
       return;
     }
     if (Object.hasOwn(op, 'target')) {
       check(variable!.kind === 'ptr', `${where}.target`, 'only a pointer parameter has a target');
-      check(
-        typeof op.target === 'string' && Object.hasOwn(storage.addresses, op.target),
-        `${where}.target`,
-        `unknown variable ${pyRepr(op.target)}`
-      );
-      check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
-      check(
-        step.values[op.name] === storage.addresses[op.target],
-        `${where}.value`,
-        `is not the address of ${op.target}`
-      );
+      checkPassTarget(op, step, storage, where, `is not the address of ${op.target}`);
     } else {
       check(
         !Object.hasOwn(step.targets, op.name),
@@ -1707,24 +1707,16 @@ function checkChanges(
       }
     }
   }
-  if (op.kind === 'alloc') {
-    for (const cell of storage.paramCells(op.frame)) {
-      check(
-        previous.values[cell] === null && step.values[cell] === UNKNOWN,
-        `${where}.values.${cell}`,
-        'an allocated frame’s parameters go from null to "?"'
-      );
+  if (op.kind === 'alloc' || op.kind === 'enter') {
+    const cells = op.kind === 'alloc' ? storage.paramCells(op.frame) : storage.localCells(op.frame);
+    const reason =
+      op.kind === 'alloc'
+        ? 'an allocated frame’s parameters go from null to "?"'
+        : 'a called frame’s locals go from null to "?"';
+    for (const cell of cells) {
+      check(previous.values[cell] === null && step.values[cell] === UNKNOWN, `${where}.values.${cell}`, reason);
     }
-    written = new Set(storage.paramCells(op.frame));
-  } else if (op.kind === 'enter') {
-    for (const cell of storage.localCells(op.frame)) {
-      check(
-        previous.values[cell] === null && step.values[cell] === UNKNOWN,
-        `${where}.values.${cell}`,
-        'a called frame’s locals go from null to "?"'
-      );
-    }
-    written = new Set(storage.localCells(op.frame));
+    written = new Set(cells);
   } else if (op.kind === 'pass') {
     written = new Set(storage.cellsOf(op.name));
   } else if (op.kind === 'return') {
@@ -2233,7 +2225,7 @@ export function convertOperand(previous: TraceStep, op: ConvertOperation): bigin
 
 // Hand-written traces --------------------------------------------------------------------------
 
-function escapeRegExp(string: string): string {
+export function escapeRegExp(string: string): string {
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 

@@ -3438,21 +3438,6 @@ export interface TraceOptions extends Flags {
   accept?: (trace: ExecutionTrace) => void;
 }
 
-/**
- * Whether a snippet that does not compile, with `error`, traces once types show its last
- * statement's mismatch. Nothing runs: the probe only predicts.
- */
-function tracesWithTypes(source: string, options: TraceOptions, error: IllFormed): boolean {
-  if (!MISMATCHES.some(({ pattern }) => pattern.test(error.message))) return false;
-  try {
-    const traced = traceWithFrontend(source, { ...options, types: true });
-    options.accept?.(traced);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const PUNNING_RECOVERABLE = [
   /^unsupported expression: CXXReinterpretCastExpr\b/,
   /^unsupported expression: CStyleCastExpr\b/,
@@ -3462,12 +3447,19 @@ const PUNNING_RECOVERABLE = [
 ];
 
 /**
- * Whether a valid snippet rejected in regular mode traces with `punning` on.
+ * Whether a snippet that failed with `message` traces cleanly (and satisfies `options.accept`)
+ * once `flag` is enabled. Nothing runs: the probe only predicts.
  */
-function tracesWithPunning(source: string, options: TraceOptions, error: Unsupported): boolean {
-  if (!PUNNING_RECOVERABLE.some(pattern => pattern.test(error.message))) return false;
+function tracesWithFlag(
+  source: string,
+  options: TraceOptions,
+  flag: 'types' | 'punning',
+  patterns: readonly RegExp[],
+  message: string
+): boolean {
+  if (!patterns.some(pattern => pattern.test(message))) return false;
   try {
-    const traced = traceWithFrontend(source, { ...options, punning: true });
+    const traced = traceWithFrontend(source, { ...options, [flag]: true });
     options.accept?.(traced);
     return true;
   } catch {
@@ -3523,7 +3515,10 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
     } catch (error) {
       if (!(error instanceof IllFormed)) throw error;
       if (!types) {
-        throw tracesWithTypes(source, options, error) ? new NeedsFlag(error.message, 'types', error.offset) : error;
+        const mismatchPatterns = MISMATCHES.map(({ pattern }) => pattern);
+        throw tracesWithFlag(source, options, 'types', mismatchPatterns, error.message)
+          ? new NeedsFlag(error.message, 'types', error.offset)
+          : error;
       }
       // A last statement whose types do not fit is shown, not run: the rest is traced.
       let selfAssigned: SourceFile | null;
@@ -3549,7 +3544,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
       error instanceof Unsupported &&
       !(error instanceof IllFormed) &&
       !(error instanceof NeedsFlag) &&
-      tracesWithPunning(source, options, error)
+      tracesWithFlag(source, options, 'punning', PUNNING_RECOVERABLE, error.message)
     ) {
       throw new NeedsFlag(error.message, 'punning', null, 'Unsupported');
     }
