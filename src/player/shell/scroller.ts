@@ -260,6 +260,8 @@ export class CodeScroller {
       'touchstart',
       event => {
         this.suppressClickUntil = 0;
+        this.drag?.abort();
+        this.drag = null;
         this.touchGesture?.abort();
         this.touchGesture = null;
         const g = this.getGeometry();
@@ -316,7 +318,8 @@ export class CodeScroller {
       'pointerdown',
       event => {
         this.suppressClickUntil = 0;
-        if (event.pointerType === 'touch' && this.touchScroll?.locked === 'thumb') return;
+        // Touch thumb drags are handled exclusively by the non-passive touchstart/touchmove path.
+        if (event.pointerType === 'touch') return;
         const g = this.getGeometry();
         if (!g?.codeView || !(event.target as Element).closest?.('.cv-code-thumb')) return;
         event.preventDefault();

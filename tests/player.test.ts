@@ -2006,7 +2006,7 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
     const atBottomUp = await swipe([-15, -25]);
     assert.deepEqual(atBottomUp.prevented, [false, false], 'at bottom, upward drag hands off to page');
 
-    // Dragging the scrollbar thumb moves scroll offset cleanly.
+    // Dragging the scrollbar thumb with touch events moves scroll offset cleanly (Chromium & WebKit).
     const thumbDrag = await mobile.evaluate(() => {
       const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
         svg: SVGSVGElement;
@@ -2017,11 +2017,38 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
       const box = hit.getBoundingClientRect();
       const cx = box.left + box.width / 2;
       const cy = box.top + box.height / 2;
-      hit.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, pointerType: 'touch', clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
-      p.svg.dispatchEvent(new PointerEvent('pointermove', { pointerId: 7, pointerType: 'touch', clientX: cx, clientY: cy - 40, bubbles: true }));
-      p.svg.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, pointerType: 'touch', clientX: cx, clientY: cy - 40, bubbles: true }));
-      return { before, after: p.stage.scroll.offset };
+      const mkTouch = (id: number, x: number, y: number) => {
+        try {
+          return new Touch({ identifier: id, target: hit, clientX: x, clientY: y });
+        } catch {
+          return { identifier: id, target: hit, clientX: x, clientY: y } as unknown as Touch;
+        }
+      };
+      const mkEvent = (type: string, touches: Touch[], changed: Touch[]) => {
+        try {
+          return new TouchEvent(type, {
+            touches, targetTouches: touches, changedTouches: changed, bubbles: true, cancelable: true,
+          });
+        } catch {
+          const ev = new Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperties(ev, {
+            touches: { value: touches },
+            targetTouches: { value: touches },
+            changedTouches: { value: changed },
+          });
+          return ev;
+        }
+      };
+      const t0 = mkTouch(7, cx, cy);
+      const startEv = mkEvent('touchstart', [t0], [t0]);
+      hit.dispatchEvent(startEv);
+      const t1 = mkTouch(7, cx, cy - 40);
+      const moveEv = mkEvent('touchmove', [t1], [t1]);
+      hit.dispatchEvent(moveEv);
+      hit.dispatchEvent(mkEvent('touchend', [], [t1]));
+      return { before, after: p.stage.scroll.offset, prevented: startEv.defaultPrevented && moveEv.defaultPrevented };
     });
+    assert.equal(thumbDrag.prevented, true, 'touch drag on thumb prevents page pan');
     assert.ok(thumbDrag.after < thumbDrag.before, 'dragging thumb upward scrolls code upward');
 
     // Browser-driven native touch gesture test on Chromium: verify real scrollY stays pinned,
@@ -2073,7 +2100,8 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
       assert.equal(afterNative.scrollY, beforeNative.scrollY, 'native touch drag inside code kept page scrollY pinned');
       assert.equal(afterNative.index, beforeNative.index, 'releasing touch drag did not jump to a line');
 
-      // Real finger drag on the scrollbar thumb itself must scroll code without panning the page.
+      // Real finger drag on the scrollbar thumb itself must survive a mid-drag scene redraw
+      // without panning the page.
       const thumbStart = await mobile.evaluate(() => {
         const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
           g: Geometry;
@@ -2091,12 +2119,29 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
         return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
       });
       const cdpThumb = await ctx.newCDPSession(mobile);
+      let thumbAfterRedraw = 0;
       try {
         await cdpThumb.send('Input.dispatchTouchEvent', {
           type: 'touchStart',
           touchPoints: [{ x: thumbPos.x, y: thumbPos.y, id: 2 }],
         });
-        for (const dy of [15, 35, 60, 80]) {
+        await cdpThumb.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: thumbPos.x, y: thumbPos.y + 15, id: 2 }],
+        });
+        // Flush rAF so scene.innerHTML detaches the initial thumb element mid-gesture.
+        thumbAfterRedraw = await mobile.evaluate(
+          () =>
+            new Promise<number>(r =>
+              requestAnimationFrame(() => {
+                const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+                  stage: { scroll: { offset: number } };
+                };
+                r(p.stage.scroll.offset);
+              })
+            )
+        );
+        for (const dy of [35, 60, 80]) {
           await cdpThumb.send('Input.dispatchTouchEvent', {
             type: 'touchMove',
             touchPoints: [{ x: thumbPos.x, y: thumbPos.y + dy, id: 2 }],
@@ -2113,10 +2158,14 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
         };
         return { scrollY: window.scrollY, offset: p.stage.scroll.offset };
       });
-      assert.ok(afterThumb.offset > 80, `native finger drag on thumb scrolled code deeply, got offset=${afterThumb.offset}`);
+      assert.ok(thumbAfterRedraw > 0, 'first thumb move scrolled code before redraw');
+      assert.ok(
+        afterThumb.offset > thumbAfterRedraw + 40,
+        `thumb drag continued after redraw, got ${afterThumb.offset} vs ${thumbAfterRedraw}`
+      );
       assert.equal(afterThumb.scrollY, thumbStart.scrollY, 'native finger drag on thumb kept page scrollY pinned');
 
-      // Real finger drag starting on the left gutter (recreated by scene.innerHTML) completes smoothly.
+      // Real finger drag starting on the left gutter must survive a mid-drag scene redraw.
       const gutterPos = await mobile.evaluate(() => {
         const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
           g: Geometry;
@@ -2127,12 +2176,29 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
         return { x: Math.round(at.x), y: Math.round(at.y), offset: p.stage.scroll.offset, scrollY: window.scrollY };
       });
       const cdpGutter = await ctx.newCDPSession(mobile);
+      let gutterAfterRedraw = 0;
       try {
         await cdpGutter.send('Input.dispatchTouchEvent', {
           type: 'touchStart',
           touchPoints: [{ x: gutterPos.x, y: gutterPos.y, id: 3 }],
         });
-        for (const dy of [12, 30, 55, 80]) {
+        await cdpGutter.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: gutterPos.x, y: gutterPos.y + 25, id: 3 }],
+        });
+        // Flush rAF so scene.innerHTML detaches the initial gutter node mid-gesture.
+        gutterAfterRedraw = await mobile.evaluate(
+          () =>
+            new Promise<number>(r =>
+              requestAnimationFrame(() => {
+                const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+                  stage: { scroll: { offset: number } };
+                };
+                r(p.stage.scroll.offset);
+              })
+            )
+        );
+        for (const dy of [50, 75, 100]) {
           await cdpGutter.send('Input.dispatchTouchEvent', {
             type: 'touchMove',
             touchPoints: [{ x: gutterPos.x, y: gutterPos.y + dy, id: 3 }],
@@ -2149,7 +2215,11 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
         };
         return { scrollY: window.scrollY, offset: p.stage.scroll.offset };
       });
-      assert.ok(afterGutter.offset < gutterPos.offset, 'gutter-started finger drag scrolled code without stalling on redraw');
+      assert.ok(gutterAfterRedraw < gutterPos.offset, 'first gutter move scrolled code before redraw');
+      assert.ok(
+        afterGutter.offset < gutterAfterRedraw,
+        `gutter drag continued after redraw, got ${afterGutter.offset} vs ${gutterAfterRedraw}`
+      );
       assert.equal(afterGutter.scrollY, gutterPos.scrollY, 'gutter-started finger drag kept page scrollY pinned');
     }
   } finally {
@@ -2682,38 +2752,58 @@ test('static layout re-arranges field labels when font size changes at the same 
       },
     ],
   };
-  await mountTrace(layoutTrace, 'style="width:420px;font-size:10px"');
+  await mountTrace(layoutTrace, 'style="width:420px"');
   await page.waitForSelector('.cv-layout-tape');
-  const before = await page.evaluate(() => {
-    const labels = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')];
-    return labels.map(el => el.style.gridRow);
-  });
-  // Increase font size while keeping the exact same host width (420px): ResizeObserver fires at
-  // unchanged width (height grows) and shouldResize: () => true must trigger arrangeLabels().
-  await page.evaluate(() => {
-    const host = document.querySelector<HTMLElement>('.course-visualization')!;
-    host.style.fontSize = '24px';
-  });
-  await page.waitForFunction(() => {
-    const rows = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')].map(el => el.style.gridRow);
-    return new Set(rows).size > 1;
-  });
-  const after = await page.evaluate(() => {
-    const labels = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')];
-    return labels.map(el => ({
-      row: el.style.gridRow,
-      box: el.firstElementChild!.getBoundingClientRect(),
-    }));
-  });
-  assert.ok(before.length === 3 && after.length === 3);
-  // Labels on the same row must not horizontally overlap.
-  for (let i = 0; i < after.length; i++) {
-    for (let j = i + 1; j < after.length; j++) {
-      if (after[i].row !== after[j].row) continue;
-      assert.ok(
-        after[i].box.right <= after[j].box.left + 1 || after[j].box.right <= after[i].box.left + 1,
-        `labels ${i} and ${j} overlap on row ${after[i].row}`
-      );
+  try {
+    // `.cv-layout` sizes labels in `rem`, so start with a small root font-size where all 3 labels
+    // fit on a single row, then enlarge root font-size at the exact same host width (420px).
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '8px';
+    });
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')].map(el => el.style.gridRow);
+      return rows.length === 3 && new Set(rows).size === 1;
+    });
+    const before = await page.evaluate(() => {
+      const host = document.querySelector<HTMLElement>('.course-visualization')!;
+      const labels = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')];
+      return { width: host.clientWidth, rows: labels.map(el => el.style.gridRow) };
+    });
+    assert.equal(new Set(before.rows).size, 1, 'labels start on a single row at 8px root font');
+
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '24px';
+    });
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')].map(el => el.style.gridRow);
+      return new Set(rows).size > 1;
+    });
+    const after = await page.evaluate(() => {
+      const host = document.querySelector<HTMLElement>('.course-visualization')!;
+      const labels = [...document.querySelectorAll<HTMLElement>('.cv-layout-label')];
+      return {
+        width: host.clientWidth,
+        labels: labels.map(el => ({
+          row: el.style.gridRow,
+          box: el.firstElementChild!.getBoundingClientRect(),
+        })),
+      };
+    });
+    assert.equal(after.width, before.width, 'host width stayed unchanged across root font-size change');
+    // Labels on the same row must not horizontally overlap.
+    for (let i = 0; i < after.labels.length; i++) {
+      for (let j = i + 1; j < after.labels.length; j++) {
+        if (after.labels[i].row !== after.labels[j].row) continue;
+        assert.ok(
+          after.labels[i].box.right <= after.labels[j].box.left + 1 ||
+            after.labels[j].box.right <= after.labels[i].box.left + 1,
+          `labels ${i} and ${j} overlap on row ${after.labels[i].row}`
+        );
+      }
     }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
   }
 });

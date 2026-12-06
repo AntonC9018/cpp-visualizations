@@ -285,6 +285,15 @@ describe('SettingsReachEveryEntryPoint', () => {
       const commentMainData = JSON.parse(commentMain.stdout) as { kind: string; reason?: string };
       assert.equal(commentMainData.kind, 'decoy');
       assert.equal(commentMainData.reason, 'unsupported');
+
+      // `#include` directives in a fragment rejected by SourceFile must be hoisted out of `main()`.
+      const includeMacroPath = join(directory, 'include-macro.cpp');
+      writeFileSync(includeMacroPath, '#include <vector>\n#define N 3\nstd::vector<int> v(N);\n');
+      const includeMacro = run(['trace', '--source', includeMacroPath, '--decoy', '--unsupported']);
+      assert.equal(includeMacro.status, 0, includeMacro.stderr);
+      const includeMacroData = JSON.parse(includeMacro.stdout) as { kind: string; reason?: string };
+      assert.equal(includeMacroData.kind, 'decoy');
+      assert.equal(includeMacroData.reason, 'unsupported');
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

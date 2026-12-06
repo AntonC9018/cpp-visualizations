@@ -1522,21 +1522,35 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "getGeometry");
       /** Where the pointer last was over the stage, while it is. */
       __publicField(this, "pointer", null);
+      __publicField(this, "suppressTouchClickUntil", 0);
       this.svg = svg;
       this.typeBox = typeBox;
       this.m = m;
       this.getGeometry = getGeometry;
       const track = (event) => {
+        if ((event == null ? void 0 : event.type) === "pointerdown") this.suppressTouchClickUntil = 0;
         if (event && event.pointerType === "touch") {
           this.pointer = null;
           if (event.type === "pointerdown") {
             this.handle({ clientX: event.clientX, clientY: event.clientY });
+            if (this.shownType) this.suppressTouchClickUntil = performance.now() + 400;
           }
           return;
         }
         this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
         this.handle(this.pointer);
       };
+      svg.addEventListener(
+        "click",
+        (event) => {
+          if (performance.now() < this.suppressTouchClickUntil) {
+            this.suppressTouchClickUntil = 0;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        },
+        { capture: true }
+      );
       svg.addEventListener("pointermove", track);
       svg.addEventListener("pointerdown", track);
       svg.addEventListener("pointerleave", () => track(null));
@@ -4463,7 +4477,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const [bx, by, bw, bh] = boxes.at(-1);
     const offWindow = c.scroll !== void 0 && (by + bh < g.code.y || by > g.code.y + g.code.h);
     const startX = offWindow ? g.code.x + g.code.w : bx + bw + 1;
-    const startY = offWindow ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2)) : by + bh / 2;
+    const startY = c.scroll !== void 0 ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2)) : by + bh / 2;
     const { leaves, groups } = frameParamBoxes(m, g, op.frame);
     for (const box of [...leaves, ...groups]) {
       out += `<path d="M ${round(startX)} ${round(startY)} L ${round(box.x + box.w / 2)} ${round(box.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
@@ -6105,9 +6119,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg.addEventListener(
         "touchstart",
         (event) => {
-          var _a2, _b, _c;
+          var _a2, _b, _c, _d;
           this.suppressClickUntil = 0;
-          (_a2 = this.touchGesture) == null ? void 0 : _a2.abort();
+          (_a2 = this.drag) == null ? void 0 : _a2.abort();
+          this.drag = null;
+          (_b = this.touchGesture) == null ? void 0 : _b.abort();
           this.touchGesture = null;
           const g = this.getGeometry();
           if (event.touches.length !== 1 || !(g == null ? void 0 : g.codeView)) {
@@ -6115,7 +6131,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
             return;
           }
           const touch = event.touches[0];
-          const onThumb = Boolean((_c = (_b = event.target) == null ? void 0 : _b.closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"));
+          const onThumb = Boolean((_d = (_c = event.target) == null ? void 0 : _c.closest) == null ? void 0 : _d.call(_c, ".cv-code-thumb"));
           if (onThumb) {
             const thumb = codeThumb(g, this.state.offset);
             if (!thumb) {
@@ -6160,17 +6176,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg.addEventListener(
         "pointerdown",
         (event) => {
-          var _a2, _b, _c, _d;
+          var _a2, _b, _c;
           this.suppressClickUntil = 0;
-          if (event.pointerType === "touch" && ((_a2 = this.touchScroll) == null ? void 0 : _a2.locked) === "thumb") return;
+          if (event.pointerType === "touch") return;
           const g = this.getGeometry();
-          if (!(g == null ? void 0 : g.codeView) || !((_c = (_b = event.target).closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"))) return;
+          if (!(g == null ? void 0 : g.codeView) || !((_b = (_a2 = event.target).closest) == null ? void 0 : _b.call(_a2, ".cv-code-thumb"))) return;
           event.preventDefault();
           event.stopPropagation();
           const start = { y: event.clientY, offset: this.state.offset };
           const scale = codeThumb(g, start.offset).scrollPerUnit * this.unitsPerPixel();
           let moved = false;
-          (_d = this.drag) == null ? void 0 : _d.abort();
+          (_c = this.drag) == null ? void 0 : _c.abort();
           const drag = this.drag = new AbortController();
           const own = (e) => e.pointerId === event.pointerId;
           try {

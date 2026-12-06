@@ -982,14 +982,24 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       " "
     );
   }
+  const RAW_INCLUDE_LINE = /^[ \t]*(?:#|%:)[ \t]*include[ \t]*(?:<[^<>\r\n]+>|"[^"\r\n]+")[ \t]*(?:\/\/[^\r\n]*)?$/;
   function wrapRawSnippet(source) {
     const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));
     const headers = HEADERS + arrayHeader(source);
-    return hasMain ? `${headers}
+    if (hasMain) return `${headers}
 ${source}
-` : `${headers}
+`;
+    const hoisted = [];
+    const body2 = [];
+    for (const line of source.split("\n")) {
+      if (RAW_INCLUDE_LINE.test(line.replace(/\r$/, ""))) hoisted.push(line);
+      else body2.push(line);
+    }
+    const extraHeaders = hoisted.length ? `${hoisted.join("\n")}
+` : "";
+    return `${headers}${extraHeaders}
 ${USING_STD}int main() {
-${source}
+${body2.join("\n")}
 }
 `;
   }

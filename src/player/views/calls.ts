@@ -525,7 +525,7 @@ function beams(c: SceneContext): string {
   const [bx, by, bw, bh] = boxes.at(-1)!;
   const offWindow = c.scroll !== undefined && (by + bh < g.code.y || by > g.code.y + g.code.h);
   const startX = offWindow ? g.code.x + g.code.w : bx + bw + 1;
-  const startY = offWindow
+  const startY = c.scroll !== undefined
     ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2))
     : by + bh / 2;
   const { leaves, groups } = frameParamBoxes(m, g, op.frame);

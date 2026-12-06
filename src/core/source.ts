@@ -140,13 +140,21 @@ function stripCommentsAndStrings(source: string): string {
   );
 }
 
+const RAW_INCLUDE_LINE = /^[ \t]*(?:#|%:)[ \t]*include[ \t]*(?:<[^<>\r\n]+>|"[^"\r\n]+")[ \t]*(?:\/\/[^\r\n]*)?$/;
+
 /** Wrap a raw snippet with convenience headers and a fallback `main()` for direct compile checks. */
 export function wrapRawSnippet(source: string): string {
   const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));
   const headers = HEADERS + arrayHeader(source);
-  return hasMain
-    ? `${headers}\n${source}\n`
-    : `${headers}\n${USING_STD}int main() {\n${source}\n}\n`;
+  if (hasMain) return `${headers}\n${source}\n`;
+  const hoisted: string[] = [];
+  const body: string[] = [];
+  for (const line of source.split('\n')) {
+    if (RAW_INCLUDE_LINE.test(line.replace(/\r$/, ''))) hoisted.push(line);
+    else body.push(line);
+  }
+  const extraHeaders = hoisted.length ? `${hoisted.join('\n')}\n` : '';
+  return `${headers}${extraHeaders}\n${USING_STD}int main() {\n${body.join('\n')}\n}\n`;
 }
 
 /** The tokens Clang lexed, in source coordinates, and the headers the replay needs. */

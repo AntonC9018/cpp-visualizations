@@ -14,6 +14,7 @@ export class Hover {
   private getGeometry: () => Geometry | undefined;
   /** Where the pointer last was over the stage, while it is. */
   private pointer: Pointer | null = null;
+  private suppressTouchClickUntil = 0;
 
   constructor(
     svg: SVGSVGElement,
@@ -26,16 +27,29 @@ export class Hover {
     this.m = m;
     this.getGeometry = getGeometry;
     const track = (event: PointerEvent | null): void => {
+      if (event?.type === 'pointerdown') this.suppressTouchClickUntil = 0;
       if (event && event.pointerType === 'touch') {
         this.pointer = null;
         if (event.type === 'pointerdown') {
           this.handle({ clientX: event.clientX, clientY: event.clientY });
+          if (this.shownType) this.suppressTouchClickUntil = performance.now() + 400;
         }
         return;
       }
       this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
       this.handle(this.pointer);
     };
+    svg.addEventListener(
+      'click',
+      event => {
+        if (performance.now() < this.suppressTouchClickUntil) {
+          this.suppressTouchClickUntil = 0;
+          event.stopPropagation();
+          event.preventDefault();
+        }
+      },
+      { capture: true }
+    );
     svg.addEventListener('pointermove', track);
     svg.addEventListener('pointerdown', track);
     svg.addEventListener('pointerleave', () => track(null));
