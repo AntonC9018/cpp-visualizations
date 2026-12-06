@@ -382,7 +382,11 @@ test('the player wraps a long statement only as its available width shrinks', as
 
 test('a phone hiding its URL bar on scroll does not rescale the player', async () => {
   await page.setViewportSize({ width: 390, height: 700 });
+  await page.setContent(PAGE);
   await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForFunction(() =>
+    (document.querySelector('.course-visualization') as PlayerElement).cvPlayer.g.stacked
+  );
   const size = () => page.evaluate(() => {
     const { svg } = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
     const box = svg.getBoundingClientRect();
