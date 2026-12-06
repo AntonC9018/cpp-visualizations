@@ -380,6 +380,29 @@ test('the player wraps a long statement only as its available width shrinks', as
   assert.equal(await index(), 0);
 });
 
+test('a phone hiding its URL bar on scroll does not rescale the player', async () => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.setContent(PAGE);
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForFunction(() =>
+    (document.querySelector('.course-visualization') as PlayerElement).cvPlayer.g.stacked
+  );
+  const size = () => page.evaluate(() => {
+    const { svg } = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    const box = svg.getBoundingClientRect();
+    return { viewBox: svg.getAttribute('viewBox'), width: box.width, height: box.height };
+  });
+  const before = await size();
+
+  // The toolbar hides: innerHeight grows while the initial containing block keeps its height.
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 820 });
+    window.dispatchEvent(new Event('resize'));
+  });
+  await page.clock.runFor(100);
+  assert.deepEqual(await size(), before);
+});
+
 test('a pointer to a narrow array element lands on its cell', async () => {
   const generated = traceSource(
     'std::array<uint8_t, 32> a; a[0] = 1; auto p = &a[1];'

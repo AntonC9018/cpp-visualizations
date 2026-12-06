@@ -192,7 +192,7 @@ export class Stage {
     if (typeof cfg.maxHeight === 'number' && cfg.maxHeight > 0) {
       maxPlayerHeight = cfg.maxHeight;
     } else if (typeof window !== 'undefined' && window.innerHeight > 0) {
-      const vh = window.innerHeight;
+      const vh = stableViewportHeight();
       const vw = window.innerWidth || width;
       const isNarrowPortrait = width > 0 && width < NARROW_STACK_BELOW && vh > vw * 1.15;
       // Fit within 75-80% of the viewport height so the header, summary, and taskbar stay clear.
@@ -377,4 +377,14 @@ export class Stage {
     this.svg.pauseAnimations();
     this.svg.setCurrentTime(seconds);
   }
+}
+
+/**
+ * The viewport height with the mobile browser's toolbars shown. `innerHeight` grows when a phone
+ * hides its URL bar on scroll, which would rescale the player mid-scroll. The root element's
+ * client height (the initial containing block) does not change with the toolbars.
+ */
+function stableViewportHeight(): number {
+  const rootHeight = document.documentElement.clientHeight;
+  return rootHeight > 0 ? Math.min(window.innerHeight, rootHeight) : window.innerHeight;
 }
