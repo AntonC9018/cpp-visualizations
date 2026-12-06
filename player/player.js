@@ -6047,6 +6047,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "touchstart",
         (event) => {
           var _a2, _b, _c;
+          this.suppressClickUntil = 0;
           if (event.touches.length !== 1 || !((_a2 = this.getGeometry()) == null ? void 0 : _a2.codeView)) {
             this.touchScroll = null;
             return;
@@ -6128,6 +6129,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "pointerdown",
         (event) => {
           var _a2, _b, _c;
+          this.suppressClickUntil = 0;
           const g = this.getGeometry();
           if (!(g == null ? void 0 : g.codeView) || !((_b = (_a2 = event.target).closest) == null ? void 0 : _b.call(_a2, ".cv-code-thumb"))) return;
           event.preventDefault();
@@ -6883,13 +6885,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         console.error("course visualization:", error);
       }
     }
-    function scan(root = document) {
+    function pruneDisconnected() {
       for (let i = players.length - 1; i >= 0; i--) {
         if (!players[i].host.isConnected) {
-          players[i].disconnect();
+          const player = players[i];
+          const host = player.host;
+          player.disconnect();
+          delete host.dataset.cvState;
+          delete host.cvPlayer;
           players.splice(i, 1);
         }
       }
+    }
+    function scan(root = document) {
+      pruneDisconnected();
       for (const host of root.querySelectorAll("div.course-visualization")) {
         if (!host.dataset.cvState) host.dataset.cvState = "waiting";
         if (host.dataset.cvState === "waiting" && !closedAncestor(host)) initialize(host);
@@ -6917,12 +6926,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       true
     );
     const restyle = () => {
-      for (let i = players.length - 1; i >= 0; i--) {
-        const player = players[i];
-        if (!player.host.isConnected) {
-          player.disconnect();
-          players.splice(i, 1);
-        } else if (closedAncestor(player.host)) {
+      pruneDisconnected();
+      for (const player of players) {
+        if (closedAncestor(player.host)) {
           player.stale = true;
         } else {
           player.refresh();

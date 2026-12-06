@@ -132,9 +132,14 @@ export function arrayHeader(source: string): string {
   return /\barray\b/.test(source) ? '#include <array>\n' : '';
 }
 
+/** Strip C++ comments and string/character literals so raw checks only inspect code tokens. */
+function stripCommentsAndStrings(source: string): string {
+  return source.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, ' ');
+}
+
 /** Wrap a raw snippet with convenience headers and a fallback `main()` for direct compile checks. */
 export function wrapRawSnippet(source: string): string {
-  const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(source);
+  const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));
   const headers = HEADERS + arrayHeader(source);
   return hasMain
     ? `${headers}\n${source}\n`

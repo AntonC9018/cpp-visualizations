@@ -6155,6 +6155,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "touchstart",
         (event) => {
           var _a2, _b, _c;
+          this.suppressClickUntil = 0;
           if (event.touches.length !== 1 || !((_a2 = this.getGeometry()) == null ? void 0 : _a2.codeView)) {
             this.touchScroll = null;
             return;
@@ -6236,6 +6237,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         "pointerdown",
         (event) => {
           var _a2, _b, _c;
+          this.suppressClickUntil = 0;
           const g = this.getGeometry();
           if (!(g == null ? void 0 : g.codeView) || !((_b = (_a2 = event.target).closest) == null ? void 0 : _b.call(_a2, ".cv-code-thumb"))) return;
           event.preventDefault();

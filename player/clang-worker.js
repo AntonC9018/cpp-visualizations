@@ -976,8 +976,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function arrayHeader(source) {
     return /\barray\b/.test(source) ? "#include <array>\n" : "";
   }
+  function stripCommentsAndStrings(source) {
+    return source.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, " ");
+  }
   function wrapRawSnippet(source) {
-    const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(source);
+    const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));
     const headers = HEADERS + arrayHeader(source);
     return hasMain ? `${headers}
 ${source}

@@ -127,7 +127,8 @@
   position: absolute;
   z-index: 2;
   max-width: calc(100% - 8px);
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   pointer-events: none;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--cv-gap-stroke);
@@ -138,7 +139,7 @@
   font: 0.85rem/1.5 'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 }
 .course-visualization .cv-type[hidden] { display: none; }
-.course-visualization .cv-type pre { margin: 0; font: inherit; }
+.course-visualization .cv-type pre { margin: 0; font: inherit; white-space: inherit; overflow-wrap: inherit; }
 .course-visualization .cv-type-keyword { color: var(--cv-context); }
 .course-visualization .cv-stage {
   display: block;

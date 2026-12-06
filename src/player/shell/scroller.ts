@@ -191,6 +191,7 @@ export class CodeScroller {
     this.svg.addEventListener(
       'touchstart',
       event => {
+        this.suppressClickUntil = 0;
         if (event.touches.length !== 1 || !this.getGeometry()?.codeView) {
           this.touchScroll = null;
           return;
@@ -277,6 +278,7 @@ export class CodeScroller {
     this.svg.addEventListener(
       'pointerdown',
       event => {
+        this.suppressClickUntil = 0;
         const g = this.getGeometry();
         if (!g?.codeView || !(event.target as Element).closest?.('.cv-code-thumb')) return;
         event.preventDefault();

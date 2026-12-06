@@ -1923,28 +1923,42 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
         };
         const { x, y, w, h } = p.g.code;
         const center = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(p.svg.getScreenCTM()!);
-        const makeTouch = (id: number, cx: number, cy: number) =>
-          new Touch({ identifier: id, target: p.svg, clientX: cx, clientY: cy });
+        const makeTouch = (id: number, cx: number, cy: number) => {
+          try {
+            return new Touch({ identifier: id, target: p.svg, clientX: cx, clientY: cy });
+          } catch {
+            return { identifier: id, target: p.svg, clientX: cx, clientY: cy } as unknown as Touch;
+          }
+        };
+        const makeTouchEvent = (type: string, touches: Touch[], changed: Touch[]) => {
+          try {
+            return new TouchEvent(type, {
+              touches, targetTouches: touches, changedTouches: changed, bubbles: true, cancelable: true,
+            });
+          } catch {
+            const ev = new Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperties(ev, {
+              touches: { value: touches },
+              targetTouches: { value: touches },
+              changedTouches: { value: changed },
+            });
+            return ev;
+          }
+        };
         let cy = startAtTop ? center.y - 10 : center.y;
         const t0 = makeTouch(1, center.x, cy);
         const startTouches = twoFingers ? [t0, makeTouch(2, center.x + 20, cy)] : [t0];
-        p.svg.dispatchEvent(new TouchEvent('touchstart', {
-          touches: startTouches, targetTouches: startTouches, changedTouches: startTouches, bubbles: true, cancelable: true,
-        }));
+        p.svg.dispatchEvent(makeTouchEvent('touchstart', startTouches, startTouches));
         const prevented: boolean[] = [];
         for (const dy of deltas) {
           cy += dy;
           const tm = makeTouch(1, center.x, cy);
           const moveTouches = twoFingers ? [tm, makeTouch(2, center.x + 20, cy)] : [tm];
-          const ev = new TouchEvent('touchmove', {
-            touches: moveTouches, targetTouches: moveTouches, changedTouches: moveTouches, bubbles: true, cancelable: true,
-          });
+          const ev = makeTouchEvent('touchmove', moveTouches, moveTouches);
           p.svg.dispatchEvent(ev);
           prevented.push(ev.defaultPrevented);
         }
-        p.svg.dispatchEvent(new TouchEvent('touchend', {
-          touches: [], targetTouches: [], changedTouches: [makeTouch(1, center.x, cy)], bubbles: true, cancelable: true,
-        }));
+        p.svg.dispatchEvent(makeTouchEvent('touchend', [], [makeTouch(1, center.x, cy)]));
         return { prevented, offset: p.stage.scroll.offset, index: p.index };
       }, { deltas, startAtTop, twoFingers });
 
