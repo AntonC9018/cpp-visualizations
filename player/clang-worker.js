@@ -984,7 +984,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   const RAW_INCLUDE_LINE = /^[ \t]*(?:#|%:)[ \t]*include[ \t]*(?:<[^<>\r\n]+>|"[^"\r\n]+")[ \t]*(?:\/\/[^\r\n]*)?$/;
   function wrapRawSnippet(source) {
-    const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));
+    const hasMain = /\b(?:int|auto|signed)\s+main\s*\(/.test(stripCommentsAndStrings(source));
     const headers = HEADERS + arrayHeader(source);
     if (hasMain) return `${headers}
 ${source}

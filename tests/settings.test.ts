@@ -268,32 +268,27 @@ describe('SettingsReachEveryEntryPoint', () => {
       assert.equal(unsupData.reason, 'unsupported');
       assert.match(unsupData.diagnostic, /at most 5 variables/);
 
-      // C++14 digit separators in a program with `main()` must not hide `main` in raw compile fallback.
-      const digitSepPath = join(directory, 'digit-sep.cpp');
-      writeFileSync(digitSepPath, "int n = 1'000;\nint main() {\n    int caf\u00e9 = 2'000;\n    return n + caf\u00e9;\n}\n");
-      const digitSep = run(['trace', '--source', digitSepPath, '--decoy', '--unsupported']);
-      assert.equal(digitSep.status, 0, digitSep.stderr);
-      const digitSepData = JSON.parse(digitSep.stdout) as { kind: string; reason?: string };
-      assert.equal(digitSepData.kind, 'decoy');
-      assert.equal(digitSepData.reason, 'unsupported');
-
+      // Valid C++ that SourceFile rejects goes through the raw compile fallback, which must wrap
+      // fragments in a fallback `main()` and leave whole programs alone.
+      const expectUnsupportedDecoy = (name: string, source: string): void => {
+        const path = join(directory, `${name}.cpp`);
+        writeFileSync(path, source);
+        const result = run(['trace', '--source', path, '--decoy', '--unsupported']);
+        assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+        const data = JSON.parse(result.stdout) as { kind: string; reason?: string };
+        assert.equal(data.kind, 'decoy', name);
+        assert.equal(data.reason, 'unsupported', name);
+      };
+      // C++14 digit separators must not hide `main`.
+      expectUnsupportedDecoy('digit-sep', "int n = 1'000;\nint main() {\n    int caf\u00e9 = 2'000;\n    return n + caf\u00e9;\n}\n");
+      // `signed main()` is an existing entry point.
+      expectUnsupportedDecoy('signed-main', 'signed main() {\n    int caf\u00e9 = 2;\n    return caf\u00e9;\n}\n');
       // `auto main(` inside a comment must not prevent wrapping a valid fragment.
-      const commentMainPath = join(directory, 'comment-main.cpp');
-      writeFileSync(commentMainPath, '// auto main(\nint x = 1;\\\nx = 2;\n');
-      const commentMain = run(['trace', '--source', commentMainPath, '--decoy', '--unsupported']);
-      assert.equal(commentMain.status, 0, commentMain.stderr);
-      const commentMainData = JSON.parse(commentMain.stdout) as { kind: string; reason?: string };
-      assert.equal(commentMainData.kind, 'decoy');
-      assert.equal(commentMainData.reason, 'unsupported');
-
-      // `#include` directives in a fragment rejected by SourceFile must be hoisted out of `main()`.
-      const includeMacroPath = join(directory, 'include-macro.cpp');
-      writeFileSync(includeMacroPath, '#include <vector>\n#define N 3\nstd::vector<int> v(N);\n');
-      const includeMacro = run(['trace', '--source', includeMacroPath, '--decoy', '--unsupported']);
-      assert.equal(includeMacro.status, 0, includeMacro.stderr);
-      const includeMacroData = JSON.parse(includeMacro.stdout) as { kind: string; reason?: string };
-      assert.equal(includeMacroData.kind, 'decoy');
-      assert.equal(includeMacroData.reason, 'unsupported');
+      expectUnsupportedDecoy('comment-main', '// auto main(\nint x = 1;\\\nx = 2;\n');
+      // `main(` inside a raw string, even past a `)"` that does not close it, is no entry point.
+      expectUnsupportedDecoy('raw-string-main', 'const char* s = R"x( )" int main( )x";\nint caf\u00e9 = 2;\n');
+      // `#include` directives in a fragment must be hoisted out of `main()`.
+      expectUnsupportedDecoy('include-macro', '#include <vector>\n#define N 3\nstd::vector<int> v(N);\n');
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

@@ -487,8 +487,8 @@ test('framed geometry fits byte width within budget, draws slivers on wrapped ro
   });
   const wraps = (g: ReturnType<typeof geometry>) => g.codeRows.flat().length - g.codeRows.length;
   assert.ok(
-    wraps(gStackedFrames) <= wraps(gNoFloor),
-    `codeFloorPx should pick <= wraps (${wraps(gStackedFrames)} vs ${wraps(gNoFloor)})`
+    wraps(gStackedFrames) < wraps(gNoFloor),
+    `codeFloorPx should pick fewer wraps (${wraps(gStackedFrames)} vs ${wraps(gNoFloor)})`
   );
   const callee = gStackedFrames.frames.find(f => f.depth > 0)!;
   assert.ok(callee.sliver && callee.sliver.w > 0 && callee.sliver.h > 0, 'callee keeps its bookkeeping sliver');

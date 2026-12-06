@@ -144,7 +144,7 @@ const RAW_INCLUDE_LINE = /^[ \t]*(?:#|%:)[ \t]*include[ \t]*(?:<[^<>\r\n]+>|"[^"
 
 /** Wrap a raw snippet with convenience headers and a fallback `main()` for direct compile checks. */
 export function wrapRawSnippet(source: string): string {
-  const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(stripCommentsAndStrings(source));
+  const hasMain = /\b(?:int|auto|signed)\s+main\s*\(/.test(stripCommentsAndStrings(source));
   const headers = HEADERS + arrayHeader(source);
   if (hasMain) return `${headers}\n${source}\n`;
   const hoisted: string[] = [];
