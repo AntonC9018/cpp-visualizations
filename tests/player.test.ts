@@ -1862,7 +1862,8 @@ test('the wheel scrolls long code until an end, then leaves it to the page, and 
         stage: { scroll: { offset: number } };
       };
       const { x, y, w, h } = p.g.code;
-      const at = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(p.svg.getScreenCTM()!);
+      const ctm = p.svg.getScreenCTM() ?? new DOMMatrix();
+      const at = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(ctm);
       const event = new WheelEvent('wheel', { deltaY: dy, clientX: at.x, clientY: at.y, cancelable: true, bubbles: true });
       p.svg.dispatchEvent(event);
       return { prevented: event.defaultPrevented, offset: p.stage.scroll.offset };
@@ -2071,9 +2072,121 @@ test('touch drag on code panel and thumb scrolls long code on phone and hands of
       assert.ok(afterNative.offset > 0, `native touch drag scrolled code, got offset=${afterNative.offset}`);
       assert.equal(afterNative.scrollY, beforeNative.scrollY, 'native touch drag inside code kept page scrollY pinned');
       assert.equal(afterNative.index, beforeNative.index, 'releasing touch drag did not jump to a line');
+
+      // Real finger drag on the scrollbar thumb itself must scroll code without panning the page.
+      const thumbStart = await mobile.evaluate(() => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          g: Geometry;
+          svg: SVGSVGElement;
+          stage: { scroll: { offset: number } };
+        };
+        const at = new DOMPoint(p.g.code.x + p.g.code.w / 2, p.g.code.y + p.g.code.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+        p.svg.dispatchEvent(new WheelEvent('wheel', { deltaY: -1e6, clientX: at.x, clientY: at.y, cancelable: true }));
+        return { scrollY: window.scrollY };
+      });
+      await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+      const thumbPos = await mobile.evaluate(() => {
+        const bar = document.querySelector('.cv-code-thumb-bar')!;
+        const box = bar.getBoundingClientRect();
+        return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+      });
+      const cdpThumb = await ctx.newCDPSession(mobile);
+      try {
+        await cdpThumb.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: thumbPos.x, y: thumbPos.y, id: 2 }],
+        });
+        for (const dy of [15, 35, 60, 80]) {
+          await cdpThumb.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ x: thumbPos.x, y: thumbPos.y + dy, id: 2 }],
+          });
+        }
+        await cdpThumb.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } finally {
+        await cdpThumb.detach();
+      }
+      await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+      const afterThumb = await mobile.evaluate(() => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          stage: { scroll: { offset: number } };
+        };
+        return { scrollY: window.scrollY, offset: p.stage.scroll.offset };
+      });
+      assert.ok(afterThumb.offset > 80, `native finger drag on thumb scrolled code deeply, got offset=${afterThumb.offset}`);
+      assert.equal(afterThumb.scrollY, thumbStart.scrollY, 'native finger drag on thumb kept page scrollY pinned');
+
+      // Real finger drag starting on the left gutter (recreated by scene.innerHTML) completes smoothly.
+      const gutterPos = await mobile.evaluate(() => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          g: Geometry;
+          svg: SVGSVGElement;
+          stage: { scroll: { offset: number } };
+        };
+        const at = new DOMPoint(p.g.code.x + 8, p.g.code.y + p.g.code.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+        return { x: Math.round(at.x), y: Math.round(at.y), offset: p.stage.scroll.offset, scrollY: window.scrollY };
+      });
+      const cdpGutter = await ctx.newCDPSession(mobile);
+      try {
+        await cdpGutter.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: gutterPos.x, y: gutterPos.y, id: 3 }],
+        });
+        for (const dy of [12, 30, 55, 80]) {
+          await cdpGutter.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ x: gutterPos.x, y: gutterPos.y + dy, id: 3 }],
+          });
+        }
+        await cdpGutter.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } finally {
+        await cdpGutter.detach();
+      }
+      await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+      const afterGutter = await mobile.evaluate(() => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          stage: { scroll: { offset: number } };
+        };
+        return { scrollY: window.scrollY, offset: p.stage.scroll.offset };
+      });
+      assert.ok(afterGutter.offset < gutterPos.offset, 'gutter-started finger drag scrolled code without stalling on redraw');
+      assert.equal(afterGutter.scrollY, gutterPos.scrollY, 'gutter-started finger drag kept page scrollY pinned');
     }
   } finally {
     await ctx.close();
+  }
+});
+
+test('pruning a detached host removes its player DOM so reattaching and rescanning mounts a single working player', async () => {
+  const fresh = await browser!.newPage({ viewport: { width: 900, height: 700 } });
+  try {
+    await fresh.setContent(callsPage('calls-add'));
+    await fresh.evaluate(() => window.CourseVisualization!.scan());
+    await fresh.waitForSelector('.cv-player svg');
+    const report = await fresh.evaluate(async () => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      const parent = host.parentElement!;
+      host.remove();
+      // Theme toggle triggers restyle() -> pruneDisconnected().
+      const prevTheme = document.documentElement.dataset.theme ?? 'dark';
+      document.documentElement.dataset.theme = prevTheme === 'dark' ? 'light' : 'dark';
+      await new Promise(r => setTimeout(r, 0));
+      const rootsWhileDetached = host.querySelectorAll('.cv-player').length;
+      parent.append(host);
+      window.CourseVisualization!.scan();
+      const rootsAfterReattach = host.querySelectorAll('.cv-player').length;
+      const svgsAfterReattach = host.querySelectorAll('svg.cv-stage').length;
+      const nextBtn = host.querySelector<HTMLButtonElement>('[data-action="next"]');
+      nextBtn?.click();
+      const indexAfterClick = host.cvPlayer.index;
+      return { rootsWhileDetached, rootsAfterReattach, svgsAfterReattach, indexAfterClick };
+    });
+    assert.equal(report.rootsWhileDetached, 0, 'disconnect removed stale player root');
+    assert.equal(report.rootsAfterReattach, 1, 'rescanning mounted exactly one player root');
+    assert.equal(report.svgsAfterReattach, 1, 'rescanning mounted exactly one stage svg');
+    assert.equal(report.indexAfterClick, 1, 'reattached player controls work');
+  } finally {
+    await fresh.close();
   }
 });
 

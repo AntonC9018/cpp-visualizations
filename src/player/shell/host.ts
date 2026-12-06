@@ -73,5 +73,6 @@ export class Host {
       window.removeEventListener('resize', this.onWindowResize);
       this.onWindowResize = null;
     }
+    this.root.remove();
   }
 }

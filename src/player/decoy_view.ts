@@ -25,7 +25,6 @@ export class Decoy {
 
   disconnect(): void {
     this.hostShell.disconnect();
-    this.root.remove();
   }
 
   refresh(): void {
