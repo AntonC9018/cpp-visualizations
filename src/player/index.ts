@@ -100,9 +100,16 @@ function setupCourseVisualization(): void {
   );
 
   const restyle = (): void => {
-    for (const player of players) {
-      if (closedAncestor(player.host)) player.stale = true;
-      else player.refresh();
+    for (let i = players.length - 1; i >= 0; i--) {
+      const player = players[i];
+      if (!player.host.isConnected) {
+        player.disconnect();
+        players.splice(i, 1);
+      } else if (closedAncestor(player.host)) {
+        player.stale = true;
+      } else {
+        player.refresh();
+      }
     }
   };
 

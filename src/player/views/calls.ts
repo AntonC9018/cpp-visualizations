@@ -12,7 +12,7 @@ import { arrows } from '../parts/links.ts';
 import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
 import { type CopyFlight, colored, exprBackground, pane, replaceSpan } from '../parts/pane.ts';
-import { animateAttr, animated, fade, format, hide, rect, round, show, text } from '../svg.ts';
+import { animateAttr, animated, esc, fade, format, hide, rect, round, show, text } from '../svg.ts';
 import { describe as describeStep } from './default.ts';
 import type { TraceView } from './index.ts';
 
@@ -274,7 +274,7 @@ function ghosts(c: SceneContext): string {
     const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
     return markup +
       `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
-      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${value}</text>`;
+      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
   };
   let out = '';
   for (const leaf of g.leaves) {
@@ -389,17 +389,18 @@ function cells(raw: SceneContext): string {
 
 /** Highlight newly created parameter cells and struct parameters for their frame during `alloc`. */
 function paramHighlights(c: SceneContext): string {
-  const { g, op } = c;
+  const { m, g, op } = c;
   if (op?.kind !== 'alloc') return '';
+  const frameParams = params(m);
   let out = '';
   for (const leaf of g.leaves) {
-    if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+    if (frameOfKey(leaf.name) !== op.frame || leaf.group || !frameParams.has(leaf.name)) continue;
     out +=
       `<rect x="${round(leaf.x + 2)}" y="${round(leaf.y + 2)}" width="${round(leaf.w - 4)}" height="${round(leaf.h - 4)}" fill="${leaf.color}" opacity="0.22"/>` +
       `<rect x="${round(leaf.x + 1.5)}" y="${round(leaf.y + 1.5)}" width="${round(leaf.w - 3)}" height="${round(leaf.h - 3)}" fill="none" stroke="${leaf.color}" stroke-width="3"/>`;
   }
   for (const group of g.groups) {
-    if (frameOfKey(group.name) !== op.frame || group.parent) continue;
+    if (frameOfKey(group.name) !== op.frame || group.parent || !frameParams.has(group.name)) continue;
     out +=
       `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="${group.color}" opacity="0.16"/>` +
       `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="none" stroke="${group.color}" stroke-width="3"/>`;
@@ -511,17 +512,24 @@ function beams(c: SceneContext): string {
   // A box on each row the parameters wrap onto; the beams leave the last one's end.
   const boxes = spanBoxes(g, frame.line, span);
   if (!boxes.length) return '';
-  let out = boxes
+  const paramBoxes = boxes
     .map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`)
     .join('');
+  let out = c.scroll ? `<g clip-path="url(#${c.scroll.clip})">${paramBoxes}</g>` : paramBoxes;
   const [bx, by, bw, bh] = boxes.at(-1)!;
+  const offWindow = c.scroll !== undefined && (by + bh < g.code.y || by > g.code.y + g.code.h);
+  const startX = offWindow ? g.code.x + g.code.w : bx + bw + 1;
+  const startY = offWindow
+    ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2))
+    : by + bh / 2;
+  const frameParams = params(m);
   for (const leaf of g.leaves) {
-    if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
-    out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+    if (frameOfKey(leaf.name) !== op.frame || leaf.group || !frameParams.has(leaf.name)) continue;
+    out += `<path d="M ${round(startX)} ${round(startY)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
   }
   for (const group of g.groups) {
-    if (frameOfKey(group.name) !== op.frame || group.parent) continue;
-    out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+    if (frameOfKey(group.name) !== op.frame || group.parent || !frameParams.has(group.name)) continue;
+    out += `<path d="M ${round(startX)} ${round(startY)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
   }
   return `<g opacity="0">${fade(0, 1, 0.25, 0.28)}${fade(1, 0, 0.35, T.alloc - 0.1)}${out}</g>`;
 }
@@ -597,7 +605,7 @@ function implicitReturn(c: SceneContext): string {
   const pill =
     `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" ` +
     `fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/>` +
-    `<text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
+    `<text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${esc(label)}</text>`;
   return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill}</g>` : pill;
 }
 
@@ -712,8 +720,9 @@ function stackTethers(c: SceneContext): string {
     .map((s, k) => {
       const at = slot(g, stack.length, k);
       const mid = at.y + at.h / 2;
-      const x = round(right + 14 + 4 * k);
-      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      const x = round(right + (g.stacked ? 12 + 3 * k : 14 + 4 * k));
+      const destX = g.stacked ? at.x + at.w : at.x;
+      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(destX)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
     })
     .join('');
 }

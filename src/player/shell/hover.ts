@@ -26,6 +26,13 @@ export class Hover {
     this.m = m;
     this.getGeometry = getGeometry;
     const track = (event: PointerEvent | null): void => {
+      if (event && event.pointerType === 'touch') {
+        this.pointer = null;
+        if (event.type === 'pointerdown') {
+          this.handle({ clientX: event.clientX, clientY: event.clientY });
+        }
+        return;
+      }
       this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
       this.handle(this.pointer);
     };
