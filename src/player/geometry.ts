@@ -123,7 +123,7 @@ export interface LayoutConfig {
   layout?: LayoutMode;
   /** Maximum CSS height for the whole player (stage + controls). `null` or `0` disables height capping. */
   maxHeight?: number | null;
-  /** Fraction of `window.innerHeight` used as default `maxHeight` (default 0.76). */
+  /** Fraction of the viewport height (toolbars shown) used as default `maxHeight` (default 0.76). */
   maxViewportHeightFraction?: number;
   /** Maximum SVG scale (CSS px per SVG unit). Overrides the view's default scale cap. */
   maxScale?: number;

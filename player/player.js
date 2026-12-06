@@ -6433,7 +6433,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (typeof cfg.maxHeight === "number" && cfg.maxHeight > 0) {
         maxPlayerHeight = cfg.maxHeight;
       } else if (typeof window !== "undefined" && window.innerHeight > 0) {
-        const vh = window.innerHeight;
+        const vh = stableViewportHeight();
         const vw = window.innerWidth || width;
         const isNarrowPortrait = width > 0 && width < NARROW_STACK_BELOW && vh > vw * 1.15;
         const defaultFraction = isNarrowPortrait ? 0.8 : DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION;
@@ -6588,6 +6588,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg.pauseAnimations();
       this.svg.setCurrentTime(seconds);
     }
+  }
+  function stableViewportHeight() {
+    const rootHeight = document.documentElement.clientHeight;
+    return rootHeight > 0 ? Math.min(window.innerHeight, rootHeight) : window.innerHeight;
   }
   function transportMarkup(S, stepCount, byteOrder, littleEndian) {
     const button = (action, label, iconName, extra = "") => `<button type="button" class="cv-button${extra}" data-action="${action}" aria-label="${esc(label)}" title="${esc(label)}">${icon(iconName)}<span class="cv-label">${esc(label)}</span></button>`;
