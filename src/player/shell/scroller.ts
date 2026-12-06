@@ -68,7 +68,9 @@ export class CodeScroller {
   /** Removes the scroller's own listeners on dispose, and a drag/touch gesture's as it ends. */
   private readonly listening = new AbortController();
   private drag: AbortController | null = null;
+  private touchListening: AbortController | null = null;
   private touchGesture: AbortController | null = null;
+  private readonly handledTouchEvents = new WeakSet<Event>();
   /** Where the code is scrolled, whether the reader put it there, and for which step. */
   private state = { offset: 0, manual: false, index: -1 };
   private touchScroll: TouchScrollState | null = null;
@@ -91,6 +93,7 @@ export class CodeScroller {
   scrollFor(index: number, line: number, animate: boolean): SceneContext['scroll'] {
     const g = this.getGeometry();
     const lines = this.svg.querySelector('.cv-lines');
+    this.syncTouchListeners(Boolean(g?.codeView));
     if (!g?.codeView) {
       this.state = { offset: 0, manual: false, index };
       lines?.removeAttribute('clip-path');
@@ -116,6 +119,8 @@ export class CodeScroller {
   dispose(): void {
     this.listening.abort();
     this.drag?.abort();
+    this.touchListening?.abort();
+    this.touchListening = null;
     this.touchGesture?.abort();
     this.touchGesture = null;
     this.touchScroll = null;
@@ -161,101 +166,92 @@ export class CodeScroller {
     return true;
   }
 
-  /** Wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
-  private attachListeners(): void {
-    const { signal } = this.listening;
+  private readonly endTouch = (event?: Event): void => {
+    if (event) {
+      if (this.handledTouchEvents.has(event)) return;
+      this.handledTouchEvents.add(event);
+    }
+    if (this.touchScroll?.moved) {
+      this.suppressClickUntil = performance.now() + 400;
+    }
+    this.touchGesture?.abort();
+    this.touchGesture = null;
+    this.touchScroll = null;
+  };
 
-    // Suppress trailing clicks generated after a touch-scroll or thumb drag so lines are not jumped to.
-    this.svg.addEventListener(
-      'click',
-      event => {
-        if (performance.now() < this.suppressClickUntil) {
-          this.suppressClickUntil = 0;
-          event.stopPropagation();
-          event.preventDefault();
-        }
-      },
-      { capture: true, signal }
-    );
+  private readonly onTouchMove = (event: TouchEvent): void => {
+    if (this.handledTouchEvents.has(event)) return;
+    this.handledTouchEvents.add(event);
+    const state = this.touchScroll;
+    const view = this.getGeometry()?.codeView;
+    if (!state || !view || event.touches.length !== 1) {
+      this.endTouch();
+      return;
+    }
+    const touch = Array.from(event.touches).find(t => t.identifier === state.id);
+    if (!touch) return;
+    const stepDy = touch.clientY - state.lastY;
+    state.lastY = touch.clientY;
+    if (state.locked === 'page') return;
 
-    this.svg.addEventListener(
-      'wheel',
-      event => {
-        const g = this.getGeometry();
-        if (!g?.codeView || !this.inCodePanel(this.point(event))) return;
-        const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
-        // At either end the page scrolls on.
-        if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-          event.preventDefault();
-        }
-      },
-      { passive: false, signal }
-    );
+    if (state.locked === 'thumb') {
+      const dy = touch.clientY - state.startY;
+      if (Math.abs(dy) >= 2) state.moved = true;
+      this.scrollTo(state.startOffset + dy * state.thumbScale);
+      if (event.cancelable) event.preventDefault();
+      return;
+    }
 
-    const endTouch = (): void => {
-      if (this.touchScroll?.moved) {
-        this.suppressClickUntil = performance.now() + 400;
+    if (state.locked === null) {
+      const dx = touch.clientX - state.startX;
+      const dy = touch.clientY - state.startY;
+      // Decide on the first real move (>= 2px) so iOS Safari honors preventDefault() on the
+      // first touchmove, while keeping click suppression gated on >= 5px of travel.
+      const dist = Math.hypot(dx, dy);
+      if (dist < 2) return;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        state.locked = 'page';
+        return;
       }
+      // At either end, let the page scroll instead of trapping the reader.
+      const atTop = dy > 0 && this.state.offset <= 0.5;
+      const atBottom = dy < 0 && this.state.offset >= view.maxScroll - 0.5;
+      if (atTop || atBottom) {
+        state.locked = 'page';
+        return;
+      }
+      state.locked = 'code';
+      if (dist >= 5) state.moved = true;
+      this.scrollTo(this.state.offset - dy * this.unitsPerPixel());
+      if (event.cancelable) event.preventDefault();
+      return;
+    }
+
+    if (Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY) >= 5) {
+      state.moved = true;
+    }
+    this.scrollTo(this.state.offset - stepDy * this.unitsPerPixel());
+    if (event.cancelable) event.preventDefault();
+  };
+
+  /**
+   * Attach non-passive touch listeners only while a scrollable code window exists, so non-scrolling
+   * visualizations never block page swipes, while iOS WebKit sees a permanent non-passive touchmove
+   * region before touchstart arrives.
+   */
+  private syncTouchListeners(enabled: boolean): void {
+    if (!enabled) {
+      this.touchListening?.abort();
+      this.touchListening = null;
       this.touchGesture?.abort();
       this.touchGesture = null;
       this.touchScroll = null;
-    };
+      return;
+    }
+    if (this.touchListening || this.listening.signal.aborted) return;
+    const ctrl = (this.touchListening = new AbortController());
+    const { signal } = ctrl;
 
-    const onTouchMove = (event: TouchEvent): void => {
-      const state = this.touchScroll;
-      const view = this.getGeometry()?.codeView;
-      if (!state || !view || event.touches.length !== 1) {
-        endTouch();
-        return;
-      }
-      const touch = Array.from(event.touches).find(t => t.identifier === state.id);
-      if (!touch) return;
-      const stepDy = touch.clientY - state.lastY;
-      state.lastY = touch.clientY;
-      if (state.locked === 'page') return;
-
-      if (state.locked === 'thumb') {
-        const dy = touch.clientY - state.startY;
-        if (Math.abs(dy) >= 2) state.moved = true;
-        this.scrollTo(state.startOffset + dy * state.thumbScale);
-        if (event.cancelable) event.preventDefault();
-        return;
-      }
-
-      if (state.locked === null) {
-        const dx = touch.clientX - state.startX;
-        const dy = touch.clientY - state.startY;
-        // Decide on the first real move (>= 2px) so iOS Safari honors preventDefault() on the
-        // first touchmove, while keeping click suppression gated on >= 5px of travel.
-        const dist = Math.hypot(dx, dy);
-        if (dist < 2) return;
-        if (Math.abs(dx) > Math.abs(dy)) {
-          state.locked = 'page';
-          return;
-        }
-        // At either end, let the page scroll instead of trapping the reader.
-        const atTop = dy > 0 && this.state.offset <= 0.5;
-        const atBottom = dy < 0 && this.state.offset >= view.maxScroll - 0.5;
-        if (atTop || atBottom) {
-          state.locked = 'page';
-          return;
-        }
-        state.locked = 'code';
-        if (dist >= 5) state.moved = true;
-        this.scrollTo(this.state.offset - dy * this.unitsPerPixel());
-        if (event.cancelable) event.preventDefault();
-        return;
-      }
-
-      if (Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY) >= 5) {
-        state.moved = true;
-      }
-      this.scrollTo(this.state.offset - stepDy * this.unitsPerPixel());
-      if (event.cancelable) event.preventDefault();
-    };
-
-    // Direct touch scrolling on the code area and scrollbar thumb. Per-gesture listeners attach
-    // to the original touch target so WebKit keeps delivering moves even if scene redraws detach it.
     this.svg.addEventListener(
       'touchstart',
       event => {
@@ -305,11 +301,53 @@ export class CodeScroller {
             thumbScale: 0,
           };
         }
-        const gesture = (this.touchGesture = new AbortController());
+        // Also bind on the original touch target when it is a child element so WebKit keeps
+        // delivering moves even if scene.innerHTML detaches that node mid-drag.
         const target = event.target instanceof EventTarget ? event.target : this.svg;
-        target.addEventListener('touchmove', onTouchMove as EventListener, { passive: false, signal: gesture.signal });
-        target.addEventListener('touchend', endTouch, { passive: true, signal: gesture.signal });
-        target.addEventListener('touchcancel', endTouch, { passive: true, signal: gesture.signal });
+        if (target !== this.svg) {
+          const gesture = (this.touchGesture = new AbortController());
+          target.addEventListener('touchmove', this.onTouchMove as EventListener, {
+            passive: false,
+            signal: gesture.signal,
+          });
+          target.addEventListener('touchend', this.endTouch, { passive: true, signal: gesture.signal });
+          target.addEventListener('touchcancel', this.endTouch, { passive: true, signal: gesture.signal });
+        }
+      },
+      { passive: false, signal }
+    );
+    this.svg.addEventListener('touchmove', this.onTouchMove, { passive: false, signal });
+    this.svg.addEventListener('touchend', this.endTouch, { passive: true, signal });
+    this.svg.addEventListener('touchcancel', this.endTouch, { passive: true, signal });
+  }
+
+  /** Wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
+  private attachListeners(): void {
+    const { signal } = this.listening;
+
+    // Suppress trailing clicks generated after a touch-scroll or thumb drag so lines are not jumped to.
+    this.svg.addEventListener(
+      'click',
+      event => {
+        if (performance.now() < this.suppressClickUntil) {
+          this.suppressClickUntil = 0;
+          event.stopPropagation();
+          event.preventDefault();
+        }
+      },
+      { capture: true, signal }
+    );
+
+    this.svg.addEventListener(
+      'wheel',
+      event => {
+        const g = this.getGeometry();
+        if (!g?.codeView || !this.inCodePanel(this.point(event))) return;
+        const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
+        // At either end the page scrolls on.
+        if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
+          event.preventDefault();
+        }
       },
       { passive: false, signal }
     );

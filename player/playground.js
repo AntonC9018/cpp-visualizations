@@ -1630,18 +1630,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "getGeometry");
       /** Where the pointer last was over the stage, while it is. */
       __publicField(this, "pointer", null);
-      __publicField(this, "suppressTouchClickUntil", 0);
+      __publicField(this, "suppressNextTouchClick", false);
+      __publicField(this, "listening", new AbortController());
       this.svg = svg;
       this.typeBox = typeBox;
       this.m = m;
       this.getGeometry = getGeometry;
+      const { signal } = this.listening;
       const track = (event) => {
-        if ((event == null ? void 0 : event.type) === "pointerdown") this.suppressTouchClickUntil = 0;
+        if ((event == null ? void 0 : event.type) === "pointerdown") this.suppressNextTouchClick = false;
         if (event && event.pointerType === "touch") {
           this.pointer = null;
           if (event.type === "pointerdown") {
             this.handle({ clientX: event.clientX, clientY: event.clientY });
-            if (this.shownType) this.suppressTouchClickUntil = performance.now() + 400;
+            if (this.shownType) this.suppressNextTouchClick = true;
           }
           return;
         }
@@ -1651,17 +1653,37 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       svg.addEventListener(
         "click",
         (event) => {
-          if (performance.now() < this.suppressTouchClickUntil) {
-            this.suppressTouchClickUntil = 0;
+          if (this.suppressNextTouchClick) {
+            this.suppressNextTouchClick = false;
             event.stopPropagation();
             event.preventDefault();
           }
         },
-        { capture: true }
+        { capture: true, signal }
       );
-      svg.addEventListener("pointermove", track);
-      svg.addEventListener("pointerdown", track);
-      svg.addEventListener("pointerleave", () => track(null));
+      svg.addEventListener("pointermove", track, { signal });
+      svg.addEventListener("pointerdown", track, { signal });
+      svg.addEventListener(
+        "pointerleave",
+        (event) => {
+          if (event.pointerType !== "touch") track(null);
+        },
+        { signal }
+      );
+      document.addEventListener(
+        "pointerdown",
+        (event) => {
+          if (this.shownType && !this.svg.contains(event.target)) {
+            this.clear();
+          }
+        },
+        { passive: true, signal }
+      );
+    }
+    dispose() {
+      this.listening.abort();
+      this.suppressNextTouchClick = false;
+      this.clear();
     }
     /** Reads what is under a still pointer again, after a redraw changed what the stage shows. */
     refresh() {
@@ -1696,11 +1718,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const field = g.field(token);
           return field ? `<span style="color:${field.fieldColor}">${esc(token)}</span>` : KEYWORDS.has(token) ? `<span class="cv-type-keyword">${esc(token)}</span>` : esc(token);
         }).join("")) + "</pre>";
-        this.typeBox.hidden = false;
+        const box = this.typeBox;
+        box.style.left = "0px";
+        box.style.top = "0px";
+        box.hidden = false;
         const view = this.typeBox.parentElement.getBoundingClientRect();
         const stage = this.svg.getBoundingClientRect();
         const scale = stage.width / g.width;
-        const box = this.typeBox;
         const left = stage.left - view.left + (hit.x + hit.w / 2) * scale - box.offsetWidth / 2;
         const top = stage.top - view.top + hit.y * scale - box.offsetHeight - 6;
         box.style.left = `${Math.max(4, Math.min(view.width - box.offsetWidth - 4, left))}px`;
@@ -6056,133 +6080,35 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       /** Removes the scroller's own listeners on dispose, and a drag/touch gesture's as it ends. */
       __publicField(this, "listening", new AbortController());
       __publicField(this, "drag", null);
+      __publicField(this, "touchListening", null);
       __publicField(this, "touchGesture", null);
+      __publicField(this, "handledTouchEvents", /* @__PURE__ */ new WeakSet());
       /** Where the code is scrolled, whether the reader put it there, and for which step. */
       __publicField(this, "state", { offset: 0, manual: false, index: -1 });
       __publicField(this, "touchScroll", null);
       __publicField(this, "suppressClickUntil", 0);
       __publicField(this, "frame", 0);
-      this.svg = opts.svg;
-      this.lineScroll = opts.lineScroll;
-      this.getGeometry = opts.getGeometry;
-      this.onScroll = opts.onScroll;
-      this.attachListeners();
-    }
-    get scroll() {
-      return this.state;
-    }
-    /** The step's code scroll: following its line unless the reader scrolled during it. */
-    scrollFor(index, line, animate) {
-      const g = this.getGeometry();
-      const lines = this.svg.querySelector(".cv-lines");
-      if (!(g == null ? void 0 : g.codeView)) {
-        this.state = { offset: 0, manual: false, index };
-        lines == null ? void 0 : lines.removeAttribute("clip-path");
-        return void 0;
-      }
-      lines == null ? void 0 : lines.setAttribute("clip-path", `url(#${this.clipId})`);
-      const from = this.state.offset;
-      if (index !== this.state.index) this.state.manual = false;
-      if (!this.state.manual) this.state.offset = follow(g, line, from);
-      this.state.offset = Math.max(0, Math.min(this.state.offset, g.codeView.maxScroll));
-      this.state.index = index;
-      const to = this.state.offset;
-      return { from: animate && !this.state.manual ? from : to, to, clip: this.clipId };
-    }
-    /** Line targets glide with the code as it follows the step, so each stays over its line. */
-    glideLines(scroll) {
-      var _a;
-      (_a = this.lineScroll.querySelector(":scope > animateTransform")) == null ? void 0 : _a.remove();
-      const shift = scroll ? scroll.to - scroll.from : 0;
-      if (shift) this.lineScroll.insertAdjacentHTML("beforeend", scrollGlide(shift));
-    }
-    dispose() {
-      var _a, _b;
-      this.listening.abort();
-      (_a = this.drag) == null ? void 0 : _a.abort();
-      (_b = this.touchGesture) == null ? void 0 : _b.abort();
-      this.touchGesture = null;
-      this.touchScroll = null;
-      this.suppressClickUntil = 0;
-      if (this.frame) cancelAnimationFrame(this.frame);
-      this.frame = 0;
-    }
-    /** The point under a pointer or touch event, in the stage's units. */
-    point(event) {
-      const matrix = this.svg.getScreenCTM();
-      return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
-    }
-    /** Stage units per CSS pixel. */
-    unitsPerPixel() {
-      const g = this.getGeometry();
-      const width = this.svg.getBoundingClientRect().width;
-      return width > 0 && g ? g.width / width : 1;
-    }
-    inCodePanel(p) {
-      const g = this.getGeometry();
-      if (!(g == null ? void 0 : g.codeView) || !p) return false;
-      const { x, y, w, h } = g.code;
-      return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
-    }
-    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
-    scrollTo(offset) {
-      var _a;
-      const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
-      if (!view) return false;
-      const next = Math.max(0, Math.min(view.maxScroll, offset));
-      if (next === this.state.offset) return false;
-      this.state.offset = next;
-      this.state.manual = true;
-      if (!this.frame) {
-        this.frame = requestAnimationFrame(() => {
-          this.frame = 0;
-          this.onScroll();
-        });
-      }
-      return true;
-    }
-    /** Wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
-    attachListeners() {
-      var _a;
-      const { signal } = this.listening;
-      this.svg.addEventListener(
-        "click",
-        (event) => {
-          if (performance.now() < this.suppressClickUntil) {
-            this.suppressClickUntil = 0;
-            event.stopPropagation();
-            event.preventDefault();
-          }
-        },
-        { capture: true, signal }
-      );
-      this.svg.addEventListener(
-        "wheel",
-        (event) => {
-          const g = this.getGeometry();
-          if (!(g == null ? void 0 : g.codeView) || !this.inCodePanel(this.point(event))) return;
-          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
-          if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-            event.preventDefault();
-          }
-        },
-        { passive: false, signal }
-      );
-      const endTouch = () => {
-        var _a2, _b;
-        if ((_a2 = this.touchScroll) == null ? void 0 : _a2.moved) {
+      __publicField(this, "endTouch", (event) => {
+        var _a, _b;
+        if (event) {
+          if (this.handledTouchEvents.has(event)) return;
+          this.handledTouchEvents.add(event);
+        }
+        if ((_a = this.touchScroll) == null ? void 0 : _a.moved) {
           this.suppressClickUntil = performance.now() + 400;
         }
         (_b = this.touchGesture) == null ? void 0 : _b.abort();
         this.touchGesture = null;
         this.touchScroll = null;
-      };
-      const onTouchMove = (event) => {
-        var _a2;
+      });
+      __publicField(this, "onTouchMove", (event) => {
+        var _a;
+        if (this.handledTouchEvents.has(event)) return;
+        this.handledTouchEvents.add(event);
         const state = this.touchScroll;
-        const view = (_a2 = this.getGeometry()) == null ? void 0 : _a2.codeView;
+        const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
         if (!state || !view || event.touches.length !== 1) {
-          endTouch();
+          this.endTouch();
           return;
         }
         const touch = Array.from(event.touches).find((t) => t.identifier === state.id);
@@ -6223,15 +6149,115 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
         this.scrollTo(this.state.offset - stepDy * this.unitsPerPixel());
         if (event.cancelable) event.preventDefault();
-      };
+      });
+      this.svg = opts.svg;
+      this.lineScroll = opts.lineScroll;
+      this.getGeometry = opts.getGeometry;
+      this.onScroll = opts.onScroll;
+      this.attachListeners();
+    }
+    get scroll() {
+      return this.state;
+    }
+    /** The step's code scroll: following its line unless the reader scrolled during it. */
+    scrollFor(index, line, animate) {
+      const g = this.getGeometry();
+      const lines = this.svg.querySelector(".cv-lines");
+      this.syncTouchListeners(Boolean(g == null ? void 0 : g.codeView));
+      if (!(g == null ? void 0 : g.codeView)) {
+        this.state = { offset: 0, manual: false, index };
+        lines == null ? void 0 : lines.removeAttribute("clip-path");
+        return void 0;
+      }
+      lines == null ? void 0 : lines.setAttribute("clip-path", `url(#${this.clipId})`);
+      const from = this.state.offset;
+      if (index !== this.state.index) this.state.manual = false;
+      if (!this.state.manual) this.state.offset = follow(g, line, from);
+      this.state.offset = Math.max(0, Math.min(this.state.offset, g.codeView.maxScroll));
+      this.state.index = index;
+      const to = this.state.offset;
+      return { from: animate && !this.state.manual ? from : to, to, clip: this.clipId };
+    }
+    /** Line targets glide with the code as it follows the step, so each stays over its line. */
+    glideLines(scroll) {
+      var _a;
+      (_a = this.lineScroll.querySelector(":scope > animateTransform")) == null ? void 0 : _a.remove();
+      const shift = scroll ? scroll.to - scroll.from : 0;
+      if (shift) this.lineScroll.insertAdjacentHTML("beforeend", scrollGlide(shift));
+    }
+    dispose() {
+      var _a, _b, _c;
+      this.listening.abort();
+      (_a = this.drag) == null ? void 0 : _a.abort();
+      (_b = this.touchListening) == null ? void 0 : _b.abort();
+      this.touchListening = null;
+      (_c = this.touchGesture) == null ? void 0 : _c.abort();
+      this.touchGesture = null;
+      this.touchScroll = null;
+      this.suppressClickUntil = 0;
+      if (this.frame) cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+    /** The point under a pointer or touch event, in the stage's units. */
+    point(event) {
+      const matrix = this.svg.getScreenCTM();
+      return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
+    }
+    /** Stage units per CSS pixel. */
+    unitsPerPixel() {
+      const g = this.getGeometry();
+      const width = this.svg.getBoundingClientRect().width;
+      return width > 0 && g ? g.width / width : 1;
+    }
+    inCodePanel(p) {
+      const g = this.getGeometry();
+      if (!(g == null ? void 0 : g.codeView) || !p) return false;
+      const { x, y, w, h } = g.code;
+      return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+    }
+    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
+    scrollTo(offset) {
+      var _a;
+      const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
+      if (!view) return false;
+      const next = Math.max(0, Math.min(view.maxScroll, offset));
+      if (next === this.state.offset) return false;
+      this.state.offset = next;
+      this.state.manual = true;
+      if (!this.frame) {
+        this.frame = requestAnimationFrame(() => {
+          this.frame = 0;
+          this.onScroll();
+        });
+      }
+      return true;
+    }
+    /**
+     * Attach non-passive touch listeners only while a scrollable code window exists, so non-scrolling
+     * visualizations never block page swipes, while iOS WebKit sees a permanent non-passive touchmove
+     * region before touchstart arrives.
+     */
+    syncTouchListeners(enabled) {
+      var _a, _b;
+      if (!enabled) {
+        (_a = this.touchListening) == null ? void 0 : _a.abort();
+        this.touchListening = null;
+        (_b = this.touchGesture) == null ? void 0 : _b.abort();
+        this.touchGesture = null;
+        this.touchScroll = null;
+        return;
+      }
+      if (this.touchListening || this.listening.signal.aborted) return;
+      const ctrl = this.touchListening = new AbortController();
+      const { signal } = ctrl;
       this.svg.addEventListener(
         "touchstart",
         (event) => {
-          var _a2, _b, _c, _d;
+          var _a2, _b2, _c, _d;
           this.suppressClickUntil = 0;
           (_a2 = this.drag) == null ? void 0 : _a2.abort();
           this.drag = null;
-          (_b = this.touchGesture) == null ? void 0 : _b.abort();
+          (_b2 = this.touchGesture) == null ? void 0 : _b2.abort();
           this.touchGesture = null;
           const g = this.getGeometry();
           if (event.touches.length !== 1 || !(g == null ? void 0 : g.codeView)) {
@@ -6273,11 +6299,47 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
               thumbScale: 0
             };
           }
-          const gesture = this.touchGesture = new AbortController();
           const target = event.target instanceof EventTarget ? event.target : this.svg;
-          target.addEventListener("touchmove", onTouchMove, { passive: false, signal: gesture.signal });
-          target.addEventListener("touchend", endTouch, { passive: true, signal: gesture.signal });
-          target.addEventListener("touchcancel", endTouch, { passive: true, signal: gesture.signal });
+          if (target !== this.svg) {
+            const gesture = this.touchGesture = new AbortController();
+            target.addEventListener("touchmove", this.onTouchMove, {
+              passive: false,
+              signal: gesture.signal
+            });
+            target.addEventListener("touchend", this.endTouch, { passive: true, signal: gesture.signal });
+            target.addEventListener("touchcancel", this.endTouch, { passive: true, signal: gesture.signal });
+          }
+        },
+        { passive: false, signal }
+      );
+      this.svg.addEventListener("touchmove", this.onTouchMove, { passive: false, signal });
+      this.svg.addEventListener("touchend", this.endTouch, { passive: true, signal });
+      this.svg.addEventListener("touchcancel", this.endTouch, { passive: true, signal });
+    }
+    /** Wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
+    attachListeners() {
+      var _a;
+      const { signal } = this.listening;
+      this.svg.addEventListener(
+        "click",
+        (event) => {
+          if (performance.now() < this.suppressClickUntil) {
+            this.suppressClickUntil = 0;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        },
+        { capture: true, signal }
+      );
+      this.svg.addEventListener(
+        "wheel",
+        (event) => {
+          const g = this.getGeometry();
+          if (!(g == null ? void 0 : g.codeView) || !this.inCodePanel(this.point(event))) return;
+          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
+          if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
+            event.preventDefault();
+          }
         },
         { passive: false, signal }
       );
@@ -6986,6 +7048,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.clock.pause();
     }
     disconnect() {
+      this.hover.dispose();
       this.stage.dispose();
       this.pause();
       this.hostShell.disconnect();

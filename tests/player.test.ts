@@ -2807,3 +2807,89 @@ test('static layout re-arranges field labels when font size changes at the same 
     });
   }
 });
+
+test('touch tap on a type target keeps its tooltip open after release, measures at full width, and dismisses on outside tap', async () => {
+  if (browser?.browserType().name() !== 'chromium') return;
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true });
+  const mobile = await ctx.newPage();
+  try {
+    const structTrace = traceSource(
+      'struct Record { int first_value; int second_value; };\nRecord a{ 1, 2 };\nRecord b{ a };\n'
+    );
+    const html = PAGE.replace(
+      `<div class="course-visualization"><script type="application/json">${trace}</script></div>`,
+      `<div id="outside" style="height:40px">outside</div><div class="course-visualization"><script type="application/json">${JSON.stringify(structTrace).replace(/</g, '\\u003c')}</script></div>`
+    );
+    await mobile.setContent(html);
+    await mobile.evaluate(() => window.CourseVisualization!.scan());
+    await mobile.waitForSelector('.cv-player svg');
+
+    const target = await mobile.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        g: Geometry;
+        svg: SVGSVGElement;
+        index: number;
+        stage: { shown: Geometry | null };
+        typeBox: HTMLDivElement;
+      };
+      // Pre-place typeBox near the right edge to verify measurement resets left before measuring.
+      p.typeBox.style.left = '320px';
+      const g = p.stage.shown ?? p.g;
+      // Pick the last underlined type target (on line 2: `Record b{ a };`, distinct from initial line 1).
+      const underlined = g.typeTargets.filter(tt => tt.underline);
+      const t = underlined[underlined.length - 1] ?? g.typeTargets[0]!;
+      const at = new DOMPoint(t.x + t.w / 2, t.y + t.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+      return { x: Math.round(at.x), y: Math.round(at.y), index: p.index };
+    });
+
+    const cdp = await ctx.newCDPSession(mobile);
+    try {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: target.x, y: target.y, id: 1 }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await cdp.detach();
+    }
+    await mobile.evaluate(() => new Promise(r => setTimeout(r, 30)));
+
+    const afterTap = await mobile.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        index: number;
+        typeBox: HTMLDivElement;
+      };
+      const rect = p.typeBox.getBoundingClientRect();
+      return { hidden: p.typeBox.hidden, width: rect.width, index: p.index };
+    });
+    assert.equal(afterTap.hidden, false, 'touch tooltip stays visible after touchEnd / pointerleave');
+    assert.ok(afterTap.width > 120, `tooltip was measured without right-edge squeeze, got width=${afterTap.width}`);
+    assert.equal(afterTap.index, target.index, 'tapping a type target does not jump lines');
+
+    // Tapping outside the SVG dismisses the tooltip.
+    const outsideBox = await mobile.locator('#outside').boundingBox();
+    const cdpOut = await ctx.newCDPSession(mobile);
+    try {
+      const ox = Math.round(outsideBox!.x + 10);
+      const oy = Math.round(outsideBox!.y + 10);
+      await cdpOut.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: ox, y: oy, id: 2 }],
+      });
+      await cdpOut.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await cdpOut.detach();
+    }
+    const hiddenAfterOutside = await mobile.evaluate(
+      () =>
+        (
+          (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+            typeBox: HTMLDivElement;
+          }
+        ).typeBox.hidden
+    );
+    assert.equal(hiddenAfterOutside, true, 'tapping outside SVG dismisses touch tooltip');
+  } finally {
+    await ctx.close();
+  }
+});
