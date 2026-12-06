@@ -37,13 +37,17 @@ interface PlayerElement extends HTMLElement {
 let browser: Browser | undefined;
 let page: Page;
 before(async () => {
-  const kind = process.env.BROWSER ?? 'chromium';
+  const explicit = process.env.PLAYWRIGHT_BROWSER;
+  const legacy = process.env.BROWSER;
+  const kind =
+    explicit ??
+    (legacy === 'chromium' || legacy === 'webkit' ? legacy : 'chromium');
   if (kind === 'webkit') {
     browser = await webkit.launch();
   } else if (kind === 'chromium') {
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
   } else {
-    throw new Error(`Unsupported BROWSER=${kind}; expected "chromium" or "webkit"`);
+    throw new Error(`Unsupported PLAYWRIGHT_BROWSER=${kind}; expected "chromium" or "webkit"`);
   }
 });
 after(() => browser?.close());
@@ -1878,4 +1882,167 @@ test('the wheel scrolls long code until an end, then leaves it to the page, and 
     (document.querySelector('.course-visualization') as PlayerElement & { cvPlayer: { disconnect(): void } }).cvPlayer.disconnect()
   );
   assert.equal((await wheel(-100)).prevented, false, 'a disconnected player no longer takes the wheel');
+});
+
+test('touch drag on code panel and thumb scrolls long code on phone and hands off at boundaries', async () => {
+  const ctx = await browser!.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true });
+  const mobile = await ctx.newPage();
+  try {
+    const html = callsPage('calls-reuse').replace(
+      '<div class="course-visualization">',
+      '<div style="height:200px"></div><div class="course-visualization">'
+    ) + '<div style="height:600px"></div>';
+    await mobile.setContent(html);
+    await mobile.evaluate(() => window.CourseVisualization!.scan());
+    await mobile.waitForSelector('.cv-player svg');
+
+    const setup = await mobile.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        g: Geometry;
+        svg: SVGSVGElement;
+        stage: { scroll: { offset: number } };
+      };
+      const thumb = p.svg.querySelector('.cv-code-thumb') as SVGGElement | null;
+      return {
+        stacked: p.g.stacked,
+        maxScroll: p.g.codeView?.maxScroll ?? 0,
+        thumbTouchAction: thumb ? getComputedStyle(thumb).touchAction : '',
+      };
+    });
+    assert.equal(setup.stacked, true, 'phone viewport uses stacked layout');
+    assert.ok(setup.maxScroll > 0, 'long calls code scrolls on phone');
+    assert.equal(setup.thumbTouchAction, 'none', 'thumb disables native pan so touch drag works');
+
+    const swipe = (deltas: number[], startAtTop = false, twoFingers = false) =>
+      mobile.evaluate(({ deltas, startAtTop, twoFingers }) => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          g: Geometry;
+          svg: SVGSVGElement;
+          index: number;
+          stage: { scroll: { offset: number } };
+        };
+        const { x, y, w, h } = p.g.code;
+        const center = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(p.svg.getScreenCTM()!);
+        const makeTouch = (id: number, cx: number, cy: number) =>
+          new Touch({ identifier: id, target: p.svg, clientX: cx, clientY: cy });
+        let cy = startAtTop ? center.y - 10 : center.y;
+        const t0 = makeTouch(1, center.x, cy);
+        const startTouches = twoFingers ? [t0, makeTouch(2, center.x + 20, cy)] : [t0];
+        p.svg.dispatchEvent(new TouchEvent('touchstart', {
+          touches: startTouches, targetTouches: startTouches, changedTouches: startTouches, bubbles: true, cancelable: true,
+        }));
+        const prevented: boolean[] = [];
+        for (const dy of deltas) {
+          cy += dy;
+          const tm = makeTouch(1, center.x, cy);
+          const moveTouches = twoFingers ? [tm, makeTouch(2, center.x + 20, cy)] : [tm];
+          const ev = new TouchEvent('touchmove', {
+            touches: moveTouches, targetTouches: moveTouches, changedTouches: moveTouches, bubbles: true, cancelable: true,
+          });
+          p.svg.dispatchEvent(ev);
+          prevented.push(ev.defaultPrevented);
+        }
+        p.svg.dispatchEvent(new TouchEvent('touchend', {
+          touches: [], targetTouches: [], changedTouches: [makeTouch(1, center.x, cy)], bubbles: true, cancelable: true,
+        }));
+        return { prevented, offset: p.stage.scroll.offset, index: p.index };
+      }, { deltas, startAtTop, twoFingers });
+
+    // Start at top (step 0 is line 10, so scroll to top first via wheel).
+    await mobile.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        g: Geometry;
+        svg: SVGSVGElement;
+      };
+      const at = new DOMPoint(p.g.code.x + p.g.code.w / 2, p.g.code.y + p.g.code.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+      p.svg.dispatchEvent(new WheelEvent('wheel', { deltaY: -1e6, clientX: at.x, clientY: at.y, cancelable: true }));
+    });
+    await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+
+    // At top, pulling finger down lets the page scroll (not trapped).
+    const atTopDown = await swipe([12, 20], true);
+    assert.deepEqual(atTopDown.prevented, [false, false], 'at top, downward drag hands off to page');
+    assert.equal(atTopDown.offset, 0);
+
+    // Dragging finger UP scrolls code down and prevents page scroll.
+    const scrollDown = await swipe([-15, -35, -35]);
+    assert.equal(scrollDown.prevented.every(Boolean), true, 'vertical drag inside code prevents page scroll');
+    assert.ok(scrollDown.offset > 0, `expected code to scroll down, got offset=${scrollDown.offset}`);
+
+    // Dragging finger DOWN scrolls code back up.
+    const scrollUp = await swipe([20, 20]);
+    assert.equal(scrollUp.prevented.every(Boolean), true);
+    assert.ok(scrollUp.offset < scrollDown.offset, 'downward drag scrolls code back up');
+
+    // Pinch-zoom (2 fingers) is never prevented.
+    const pinch = await swipe([-20, -20], false, true);
+    assert.deepEqual(pinch.prevented, [false, false], 'multi-touch pinch is never hijacked');
+
+    // Scroll to bottom, then dragging finger UP hands off to page.
+    await mobile.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        g: Geometry;
+        svg: SVGSVGElement;
+      };
+      const at = new DOMPoint(p.g.code.x + p.g.code.w / 2, p.g.code.y + p.g.code.h / 2).matrixTransform(p.svg.getScreenCTM()!);
+      p.svg.dispatchEvent(new WheelEvent('wheel', { deltaY: 1e6, clientX: at.x, clientY: at.y, cancelable: true }));
+    });
+    await mobile.evaluate(() => new Promise(r => requestAnimationFrame(() => r(undefined))));
+    const atBottomUp = await swipe([-15, -25]);
+    assert.deepEqual(atBottomUp.prevented, [false, false], 'at bottom, upward drag hands off to page');
+
+    // Dragging the scrollbar thumb moves scroll offset cleanly.
+    const thumbDrag = await mobile.evaluate(() => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        svg: SVGSVGElement;
+        stage: { scroll: { offset: number } };
+      };
+      const before = p.stage.scroll.offset;
+      const hit = p.svg.querySelector('.cv-code-thumb-hit')!;
+      const box = hit.getBoundingClientRect();
+      const cx = box.left + box.width / 2;
+      const cy = box.top + box.height / 2;
+      hit.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, pointerType: 'touch', clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
+      p.svg.dispatchEvent(new PointerEvent('pointermove', { pointerId: 7, pointerType: 'touch', clientX: cx, clientY: cy - 40, bubbles: true }));
+      p.svg.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, pointerType: 'touch', clientX: cx, clientY: cy - 40, bubbles: true }));
+      return { before, after: p.stage.scroll.offset };
+    });
+    assert.ok(thumbDrag.after < thumbDrag.before, 'dragging thumb upward scrolls code upward');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('stacked calls stackTethers attach to right edge of suspended pane and stale locals are not highlighted as params', async () => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await showCalls('calls-add');
+  const enterStep = firstOp('calls-add', 'enter');
+  const tetherReport = await page.evaluate(s => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    p.settle(s);
+    const suspended = p.g.suspended[0]!;
+    const paths = [...p.svg.querySelectorAll('path[stroke-width="1.4"]')].map(el => el.getAttribute('d') ?? '');
+    return { stacked: p.g.stacked, rightEdge: suspended.x + suspended.w, leftEdge: suspended.x, paths };
+  }, enterStep);
+  assert.equal(tetherReport.stacked, true);
+  assert.equal(tetherReport.paths.length, 1);
+  const endMatch = /H\s+([\d.]+)$/.exec(tetherReport.paths[0]!);
+  assert.ok(endMatch, `expected tether path ending with H <x>, got ${tetherReport.paths[0]}`);
+  assert.ok(
+    Math.abs(Number(endMatch[1]) - tetherReport.rightEdge) < 1,
+    `expected stacked tether to connect to right edge ${tetherReport.rightEdge}, got ${endMatch[1]}`
+  );
+
+  // In calls-reuse, peek() has no parameters; its stale local must not get a parameter highlight on alloc.
+  await showCalls('calls-reuse');
+  const peekAlloc = (JSON.parse(read('fixtures/calls-reuse.json')) as ExecutionTrace).steps.findIndex(
+    s => s.op?.kind === 'alloc' && s.op.frame === 'peek#1'
+  );
+  const staleHighlighted = await page.evaluate(s => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    p.inspect(s, 0.7);
+    // paramHighlights draws a rect with opacity="0.22" over newly allocated params.
+    return p.svg.querySelectorAll('rect[opacity="0.22"]').length;
+  }, peekAlloc);
+  assert.equal(staleHighlighted, 0, 'stale local variable must not receive parameter highlight during alloc');
 });

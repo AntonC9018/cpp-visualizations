@@ -299,11 +299,20 @@ test(
       assert.match(layoutText, /struct Packet/);
       assert.match(layoutText, /padding 6 B/);
 
-      // Edit code with Ctrl+Enter to test live error reporting, then fix it.
+      // Edit code with Ctrl+Enter to test live error reporting (localized), then fix it.
       await page.fill('#pg-source', 'struct Bad { double x; };');
       await page.locator('#pg-source').press('Control+Enter');
       await page.waitForSelector('.pg-error-box:not([hidden])');
-      assert.match((await page.locator('.pg-error-box').textContent()) ?? '', /Unsupported/);
+      assert.match(
+        (await page.locator('.pg-error-box').textContent()) ?? '',
+        /This example is not supported by the tracer: .*double/
+      );
+      await page.click('.pg-lang-btn');
+      assert.match(
+        (await page.locator('.pg-error-box').textContent()) ?? '',
+        /Этот пример не поддерживается трассировщиком: .*double/
+      );
+      await page.click('.pg-lang-btn');
 
       // Toggle theme and language on layout view.
       await page.fill('#pg-source', 'struct Ok { uint8_t a; int b; };');

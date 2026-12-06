@@ -79,8 +79,10 @@ jobs:
 
       - name: Player tests (WebKit)
         env:
-          BROWSER: webkit
+          PLAYWRIGHT_BROWSER: webkit
         run: npm run test:player
 
       - name: SMIL parity tests (Chromium vs WebKit)
+        env:
+          REQUIRE_WEBKIT: '1'
         run: node --test tests/engine_parity.test.ts

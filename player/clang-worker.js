@@ -6060,6 +6060,19 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
   }
   const UNSUPPORTED_REQUIRES_VALID_CPP = "decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples";
+  function compileRaw(source, frontend) {
+    const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(source);
+    const headers = HEADERS + arrayHeader(source);
+    const raw = hasMain ? `${headers}
+${source}
+` : `${headers}
+using namespace std;
+int main() {
+${source}
+}
+`;
+    frontend.astDump(raw, "main");
+  }
   function assertCompiles(source, frontend) {
     try {
       const file = new SourceFile(source, frontend);
@@ -6071,28 +6084,24 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       }
       if (!(error instanceof Unsupported)) throw error;
     }
-    const hasMain = /\bint\s+main\s*\(/.test(source);
-    const raw = hasMain ? `${HEADERS}
-${source}
-` : `${HEADERS}
-using namespace std;
-int main() {
-${source}
-}
-`;
     try {
-      frontend.astDump(raw, "main");
+      compileRaw(source, frontend);
     } catch (error) {
       if (error instanceof IllFormed) {
         throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
       }
+      throw error;
     }
   }
-  function traceDecoy(source, frontend, { unsupported = false } = {}) {
+  function traceDecoy(source, frontend, {
+    unsupported = false,
+    accept
+  } = {}) {
     if (unsupported) {
       assertCompiles(source, frontend);
       try {
-        traceWithFrontend(source, { frontend });
+        const traced = traceWithFrontend(source, { frontend, accept });
+        accept == null ? void 0 : accept(traced);
       } catch (error) {
         if (error instanceof IllFormed || error instanceof NeedsFlag && error.causeName === "IllFormed") {
           throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
@@ -6111,7 +6120,7 @@ ${source}
       }
       throw new Unsupported("decoy unsupported is only for examples the tracer does not support");
     }
-    let file;
+    let file = null;
     try {
       file = new SourceFile(source, frontend);
     } catch (error) {
@@ -6120,10 +6129,14 @@ ${source}
         validate(result);
         return result;
       }
-      throw error;
+      if (!(error instanceof Unsupported)) throw error;
     }
     try {
-      mainAst(frontend, file.program);
+      if (file) {
+        mainAst(frontend, file.program);
+      } else {
+        compileRaw(source, frontend);
+      }
     } catch (error) {
       if (error instanceof IllFormed) {
         const result = { format: FORMAT, kind: "decoy", reason: "ill-formed", diagnostic: error.message };
@@ -6138,7 +6151,10 @@ ${source}
     const { template, flags } = checkSettings(settings);
     const traces = {
       layout: () => traceLayout(source, context.frontend),
-      "expression-timeline": () => flags.decoy ? traceDecoy(source, context.frontend, { unsupported: Boolean(flags.unsupported) }) : traceWithFrontend(source, { ...context, ...flags })
+      "expression-timeline": () => flags.decoy ? traceDecoy(source, context.frontend, {
+        unsupported: Boolean(flags.unsupported),
+        accept: context.accept
+      }) : traceWithFrontend(source, { ...context, ...flags })
     };
     return traces[template]();
   }

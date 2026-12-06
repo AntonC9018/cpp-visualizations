@@ -266,10 +266,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const message = document.createElement("p");
       message.className = "cv-decoy-message";
       message.textContent = this.trace.reason === "unsupported" ? s.decoyUnsupported : s.decoy;
-      const diagnostic = document.createElement("pre");
-      diagnostic.className = "cv-decoy-diagnostic";
-      diagnostic.textContent = this.trace.diagnostic;
-      this.root.replaceChildren(message, diagnostic);
+      if (this.trace.diagnostic) {
+        const diagnostic = document.createElement("pre");
+        diagnostic.className = "cv-decoy-diagnostic";
+        diagnostic.textContent = this.trace.diagnostic;
+        this.root.replaceChildren(message, diagnostic);
+      } else {
+        this.root.replaceChildren(message);
+      }
     }
   }
   const STANDARD = [0.4, 0, 0.2, 1];
@@ -1428,7 +1432,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.frame = 0;
       if (!this.running) return;
       const rate = this.animated ? this.rate : 1;
-      this.elapsed = Math.min(this.duration, this.elapsed + (now - this.last) / 1e3 * rate);
+      const dt = Math.max(0, now - this.last);
+      this.elapsed = Math.min(this.duration, this.elapsed + dt / 1e3 * rate);
       this.last = now;
       if (this.animated) this.hooks.onSeek(this.elapsed);
       if (this.elapsed < this.duration) {
@@ -1506,6 +1511,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.m = m;
       this.getGeometry = getGeometry;
       const track = (event) => {
+        if (event && event.pointerType === "touch") {
+          this.pointer = null;
+          if (event.type === "pointerdown") {
+            this.handle({ clientX: event.clientX, clientY: event.clientY });
+          }
+          return;
+        }
         this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
         this.handle(this.pointer);
       };
@@ -2996,15 +3008,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const shift = scroll.to - scroll.from;
     const moving = shift ? `<g transform="translate(0 ${round(shift)})">${scrollGlide(shift)}${content}</g>` : content;
     const thumb = codeThumb(g, scroll.to);
-    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/>`;
+    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><g class="cv-code-thumb"><rect class="cv-code-thumb-hit" x="${round(x + w - 26)}" y="${round(Math.max(y, thumb.y - 8))}" width="26" height="${round(Math.min(h, thumb.h + 16))}" fill="transparent"/><rect class="cv-code-thumb-bar" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/></g>`;
   }
   const scrollGlide = (shift) => animateTransform({ type: "translate", from: `0 ${round(shift)}`, to: "0 0", dur: 0.45 });
   const TRACK_INSET = 4;
   function codeThumb(g, offset) {
     const view = g.codeView;
     if (!view) return null;
-    const track = g.code.h - 2 * TRACK_INSET;
-    const h = Math.max(28, track * view.h / view.contentH);
+    const track = Math.max(1, g.code.h - 2 * TRACK_INSET);
+    const h = Math.min(track, Math.max(28, track * view.h / view.contentH));
     const travel = Math.max(1, track - h);
     return { y: g.code.y + TRACK_INSET + travel * offset / view.maxScroll, h, scrollPerUnit: view.maxScroll / travel };
   }
@@ -3026,10 +3038,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     ).join("");
   }
   function placeLineTargets(g, targets) {
+    const rightInset = g.codeView ? 26 : 12;
+    const targetWidth = Math.max(0, round(g.code.w - 12 - rightInset));
     targets.forEach((target, i) => {
       target.setAttribute("x", String(g.code.x + 12));
       target.setAttribute("y", String(g.lineY(i) - 34));
-      target.setAttribute("width", String(round(g.code.w - 24)));
+      target.setAttribute("width", String(targetWidth));
       target.setAttribute("height", String(48 + g.codeRows[i].at(-1).y - g.lineY(i)));
     });
   }
@@ -4271,7 +4285,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
       }
       const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
-      return markup + `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${value}</text>`;
+      return markup + `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
     };
     let out = "";
     for (const leaf of g.leaves) {
@@ -4348,15 +4362,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return gaps(c, CELL) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` + paramHighlights(c) + undefinedRead(c);
   }
   function paramHighlights(c) {
-    const { g, op } = c;
+    const { m, g, op } = c;
     if ((op == null ? void 0 : op.kind) !== "alloc") return "";
+    const frameParams = params(m);
     let out = "";
     for (const leaf of g.leaves) {
-      if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+      if (frameOfKey(leaf.name) !== op.frame || leaf.group || !frameParams.has(leaf.name)) continue;
       out += `<rect x="${round(leaf.x + 2)}" y="${round(leaf.y + 2)}" width="${round(leaf.w - 4)}" height="${round(leaf.h - 4)}" fill="${leaf.color}" opacity="0.22"/><rect x="${round(leaf.x + 1.5)}" y="${round(leaf.y + 1.5)}" width="${round(leaf.w - 3)}" height="${round(leaf.h - 3)}" fill="none" stroke="${leaf.color}" stroke-width="3"/>`;
     }
     for (const group of g.groups) {
-      if (frameOfKey(group.name) !== op.frame || group.parent) continue;
+      if (frameOfKey(group.name) !== op.frame || group.parent || !frameParams.has(group.name)) continue;
       out += `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="${group.color}" opacity="0.16"/><rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="none" stroke="${group.color}" stroke-width="3"/>`;
     }
     if (!out) return "";
@@ -4447,15 +4462,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!span) return "";
     const boxes = spanBoxes(g, frame.line, span);
     if (!boxes.length) return "";
-    let out = boxes.map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`).join("");
+    const paramBoxes = boxes.map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`).join("");
+    let out = c.scroll ? `<g clip-path="url(#${c.scroll.clip})">${paramBoxes}</g>` : paramBoxes;
     const [bx, by, bw, bh] = boxes.at(-1);
+    const offWindow = c.scroll !== void 0 && (by + bh < g.code.y || by > g.code.y + g.code.h);
+    const startX = offWindow ? g.code.x + g.code.w : bx + bw + 1;
+    const startY = offWindow ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2)) : by + bh / 2;
+    const frameParams = params(m);
     for (const leaf of g.leaves) {
-      if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
-      out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+      if (frameOfKey(leaf.name) !== op.frame || leaf.group || !frameParams.has(leaf.name)) continue;
+      out += `<path d="M ${round(startX)} ${round(startY)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
     }
     for (const group of g.groups) {
-      if (frameOfKey(group.name) !== op.frame || group.parent) continue;
-      out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+      if (frameOfKey(group.name) !== op.frame || group.parent || !frameParams.has(group.name)) continue;
+      out += `<path d="M ${round(startX)} ${round(startY)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
     }
     return `<g opacity="0">${fade(0, 1, 0.25, 0.28)}${fade(1, 0, 0.35, T.alloc - 0.1)}${out}</g>`;
   }
@@ -4503,7 +4523,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!pillGeom) return "";
     const { m, P } = c;
     const { x, y, w, size, label } = pillGeom;
-    const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
+    const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${esc(label)}</text>`;
     return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill2}</g>` : pill2;
   }
   function suspendedPane(c, s, at) {
@@ -4573,8 +4593,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return stack.map((s, k) => {
       const at = slot(g, stack.length, k);
       const mid = at.y + at.h / 2;
-      const x = round(right + 14 + 4 * k);
-      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      const x = round(right + (g.stacked ? 12 + 3 * k : 14 + 4 * k));
+      const destX = g.stacked ? at.x + at.w : at.x;
+      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(destX)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
     }).join("");
   }
   function callFlights(c) {
@@ -5996,6 +6017,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       /** Removes the stage's own listeners on dispose, and a thumb drag's as it ends. */
       __publicField(this, "listening", new AbortController());
       __publicField(this, "drag", null);
+      __publicField(this, "touchScroll", null);
+      __publicField(this, "suppressClickUntil", 0);
       __publicField(this, "frame", 0);
       __publicField(this, "layoutWidth");
       __publicField(this, "layoutStageHeight");
@@ -6042,19 +6065,34 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       return true;
     }
-    /** The wheel over the code, a dragged thumb, and focus on a hidden line scroll the code. */
+    /** The wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
     listenToScroll() {
       var _a;
       const { signal } = this.listening;
+      const inCodePanel = (p) => {
+        const g = this.g;
+        if (!(g == null ? void 0 : g.codeView) || !p) return false;
+        const { x, y, w, h } = g.code;
+        return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+      };
+      this.svg.addEventListener(
+        "click",
+        (event) => {
+          if (performance.now() < this.suppressClickUntil) {
+            this.suppressClickUntil = 0;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        },
+        { capture: true, signal }
+      );
       this.svg.addEventListener(
         "wheel",
         (event) => {
           const g = this.g;
           const p = this.point(event);
-          if (!(g == null ? void 0 : g.codeView) || !p) return;
-          const { x, y, w, h } = g.code;
-          if (p.x < x || p.x > x + w || p.y < y || p.y > y + h) return;
-          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? h : 1;
+          if (!(g == null ? void 0 : g.codeView) || !inCodePanel(p)) return;
+          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
           if (this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
             event.preventDefault();
           }
@@ -6062,26 +6100,122 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         { passive: false, signal }
       );
       this.svg.addEventListener(
+        "touchstart",
+        (event) => {
+          var _a2, _b, _c;
+          if (event.touches.length !== 1 || !((_a2 = this.g) == null ? void 0 : _a2.codeView)) {
+            this.touchScroll = null;
+            return;
+          }
+          if ((_c = (_b = event.target) == null ? void 0 : _b.closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb")) {
+            this.touchScroll = null;
+            return;
+          }
+          const touch = event.touches[0];
+          if (!inCodePanel(this.point(touch))) {
+            this.touchScroll = null;
+            return;
+          }
+          this.touchScroll = {
+            id: touch.identifier,
+            startX: touch.clientX,
+            startY: touch.clientY,
+            lastY: touch.clientY,
+            locked: null,
+            moved: false
+          };
+        },
+        { passive: true, signal }
+      );
+      this.svg.addEventListener(
+        "touchmove",
+        (event) => {
+          var _a2;
+          const state = this.touchScroll;
+          const view = (_a2 = this.g) == null ? void 0 : _a2.codeView;
+          if (!state || !view || event.touches.length !== 1) {
+            this.touchScroll = null;
+            return;
+          }
+          const touch = Array.from(event.touches).find((t) => t.identifier === state.id);
+          if (!touch) return;
+          const stepDy = touch.clientY - state.lastY;
+          state.lastY = touch.clientY;
+          if (state.locked === "page") return;
+          if (state.locked === null) {
+            const dx = touch.clientX - state.startX;
+            const dy = touch.clientY - state.startY;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 2) return;
+            if (Math.abs(dx) > Math.abs(dy)) {
+              state.locked = "page";
+              return;
+            }
+            const atTop = dy > 0 && this.scroll.offset <= 0.5;
+            const atBottom = dy < 0 && this.scroll.offset >= view.maxScroll - 0.5;
+            if (atTop || atBottom) {
+              state.locked = "page";
+              return;
+            }
+            state.locked = "code";
+            if (dist >= 5) state.moved = true;
+            this.scrollTo(this.scroll.offset - dy * this.unitsPerPixel());
+            if (event.cancelable) event.preventDefault();
+            return;
+          }
+          if (Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY) >= 5) {
+            state.moved = true;
+          }
+          this.scrollTo(this.scroll.offset - stepDy * this.unitsPerPixel());
+          if (event.cancelable) event.preventDefault();
+        },
+        { passive: false, signal }
+      );
+      const endTouch = () => {
+        var _a2;
+        if ((_a2 = this.touchScroll) == null ? void 0 : _a2.moved) {
+          this.suppressClickUntil = performance.now() + 400;
+        }
+        this.touchScroll = null;
+      };
+      this.svg.addEventListener("touchend", endTouch, { passive: true, signal });
+      this.svg.addEventListener("touchcancel", endTouch, { passive: true, signal });
+      this.svg.addEventListener(
         "pointerdown",
         (event) => {
           var _a2, _b, _c, _d;
           if (!((_a2 = this.g) == null ? void 0 : _a2.codeView) || !((_c = (_b = event.target).closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"))) return;
           event.preventDefault();
+          event.stopPropagation();
           const start = { y: event.clientY, offset: this.scroll.offset };
           const scale = codeThumb(this.g, start.offset).scrollPerUnit * this.unitsPerPixel();
+          let moved = false;
           (_d = this.drag) == null ? void 0 : _d.abort();
           const drag = this.drag = new AbortController();
           const own = (e) => e.pointerId === event.pointerId;
-          this.svg.setPointerCapture(event.pointerId);
+          try {
+            this.svg.setPointerCapture(event.pointerId);
+          } catch {
+          }
           this.svg.addEventListener(
             "pointermove",
             (e) => {
-              if (own(e)) this.scrollTo(start.offset + (e.clientY - start.y) * scale);
+              if (!own(e)) return;
+              if (Math.abs(e.clientY - start.y) >= 3) moved = true;
+              this.scrollTo(start.offset + (e.clientY - start.y) * scale);
             },
             { signal: drag.signal }
           );
           for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
-            this.svg.addEventListener(end, (e) => own(e) && drag.abort(), { signal: drag.signal });
+            this.svg.addEventListener(
+              end,
+              (e) => {
+                if (!own(e)) return;
+                if (moved) this.suppressClickUntil = performance.now() + 400;
+                drag.abort();
+              },
+              { signal: drag.signal }
+            );
           }
         },
         { signal }
@@ -6101,6 +6235,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       var _a;
       this.listening.abort();
       (_a = this.drag) == null ? void 0 : _a.abort();
+      this.touchScroll = null;
+      this.suppressClickUntil = 0;
       this.onScroll = null;
       if (this.frame) cancelAnimationFrame(this.frame);
       this.frame = 0;
@@ -6125,7 +6261,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const from = this.scroll.offset;
       if (index !== this.scroll.index) this.scroll.manual = false;
       if (!this.scroll.manual) this.scroll.offset = follow(g, line, from);
-      this.scroll.offset = Math.min(this.scroll.offset, g.codeView.maxScroll);
+      this.scroll.offset = Math.max(0, Math.min(this.scroll.offset, g.codeView.maxScroll));
       this.scroll.index = index;
       const to = this.scroll.offset;
       return { from: animate && !this.scroll.manual ? from : to, to, clip: this.clipId };
@@ -6764,9 +6900,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       true
     );
     const restyle = () => {
-      for (const player of players) {
-        if (closedAncestor(player.host)) player.stale = true;
-        else player.refresh();
+      for (let i = players.length - 1; i >= 0; i--) {
+        const player = players[i];
+        if (!player.host.isConnected) {
+          player.disconnect();
+          players.splice(i, 1);
+        } else if (closedAncestor(player.host)) {
+          player.stale = true;
+        } else {
+          player.refresh();
+        }
       }
     };
     new MutationObserver(restyle).observe(document.documentElement, {

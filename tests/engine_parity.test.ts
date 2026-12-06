@@ -3,7 +3,7 @@
 // --bits and --punning traces and verifies geometry, CTM, stroke-dashoffset,
 // opacity, SMIL timing, and reverse-seek parity between both engines.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { type Browser, type Page, chromium, webkit } from 'playwright';
 
@@ -244,12 +244,15 @@ const sampleTraceOnPage = async (page: Page, traceJson: string): Promise<StepRep
   });
 };
 
+const HAS_WEBKIT = existsSync(webkit.executablePath()) || Boolean(process.env.REQUIRE_WEBKIT);
+
 let chromiumBrowser: Browser | undefined;
 let webkitBrowser: Browser | undefined;
 let chromiumPage: Page;
 let webkitPage: Page;
 
 before(async () => {
+  if (!HAS_WEBKIT) return;
   chromiumBrowser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
   });
@@ -267,7 +270,7 @@ after(async () => {
 const traces = collectTraces();
 
 for (const { name, json } of traces) {
-  test(`Chromium vs WebKit SMIL parity: ${name}`, async () => {
+  test(`Chromium vs WebKit SMIL parity: ${name}`, { skip: !HAS_WEBKIT && 'WebKit browser not installed' }, async () => {
     const [crSteps, wkSteps] = await Promise.all([
       sampleTraceOnPage(chromiumPage, json),
       sampleTraceOnPage(webkitPage, json),
