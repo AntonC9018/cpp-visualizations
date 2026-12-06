@@ -40,6 +40,78 @@ describe('LayoutEligibilityTests', () => {
     applicable(changed({ p: 64, b: 80, a: 76 }));
   });
 
+  test('upward_alignment_padding_fits_alone_and_inside_a_call_frame', () => {
+    // Smaller variable before a wider one: int (4B at 64) + 4B padding + int* (8B at 72).
+    const upward = tracing.trace('int a = 1;\nint* p = &a;\n*p = 2;');
+    applicable(upward);
+
+    // Same upward padding inside a callee frame: uint8_t (1B) -> int (4B) -> int* (8B).
+    const framed = tracing.trace(`#include <cstdint>
+void f(int* p) {
+    uint8_t tag = 1;
+    int val = 2;
+    int* q = p;
+    *q = val + tag;
+}
+int main() {
+    int x = 0;
+    f(&x);
+}`);
+    applicable(framed);
+
+    // A gap >= max(lower.size, higher.size) is still rejected as noncontiguous.
+    const wideGap = structuredClone(upward);
+    const ptr = wideGap.variables.find(v => v.kind === 'ptr')!;
+    const scalar = wideGap.variables.find(v => v.kind === 'int')!;
+    scalar.address = 64;
+    ptr.address = 76; // 8B gap between 4B and 8B >= max(4, 8)
+    assert.throws(
+      () => applicable(wideGap),
+      (err: unknown) => err instanceof Unsupported && /noncontiguous/.test(err.message)
+    );
+  });
+
+  test('per_frame_variable_limit_and_contiguity_for_call_traces', () => {
+    // calls_add has 6 variables total (3 in main, 3 in add#1) separated by a 16B bookkeeping gap.
+    const calls = fixtures.calls_add();
+    assert.ok(calls.variables.length > generate.MAX_VARIABLES);
+    applicable(calls);
+
+    // Exceeding MAX_VARIABLES inside a single frame is still rejected.
+    const crowdedFrame = structuredClone(calls);
+    const nextAddr = Math.max(...crowdedFrame.variables.filter(v => v.frame === 'add#1').map(v => v.address + v.size));
+    crowdedFrame.variables.push(
+      { name: 'c', address: nextAddr, size: 4, kind: 'int', color: 0, frame: 'add#1' },
+      { name: 'd', address: nextAddr + 4, size: 4, kind: 'int', color: 1, frame: 'add#1' },
+      { name: 'e', address: nextAddr + 8, size: 4, kind: 'int', color: 2, frame: 'add#1' }
+    );
+    assert.throws(
+      () => applicable(crowdedFrame),
+      (err: unknown) => err instanceof Unsupported && /at most 5 variables/.test(err.message)
+    );
+
+    // A non-contiguous gap within a single call frame is still rejected.
+    const brokenFrame = structuredClone(calls);
+    const sum = brokenFrame.variables.find(v => v.name === 'sum' && v.frame === 'add#1')!;
+    sum.address += 16;
+    assert.throws(
+      () => applicable(brokenFrame),
+      (err: unknown) => err instanceof Unsupported && /noncontiguous/.test(err.message)
+    );
+  });
+
+  test('call_traces_bypass_lone_cell_and_lone_literal_heuristics', () => {
+    // A single literal-initialized variable with no reads is rejected without a call...
+    const plain = tracing.trace('int x = 1;');
+    assert.throws(
+      () => applicable(plain),
+      (err: unknown) => err instanceof Unsupported && /lone/.test(err.message)
+    );
+    // ...but passes when a function call is the point of the example.
+    const withCall = tracing.trace('void f() {\n}\nint main() {\n    int x = 1;\n    f();\n}');
+    applicable(withCall);
+  });
+
   test('address_gaps_cannot_be_drawn_as_adjacent_cells', () => {
     const cases: Array<Record<string, number>> = [{ b: 72, p: 80 }, { p: 80 }];
     for (const addresses of cases) {

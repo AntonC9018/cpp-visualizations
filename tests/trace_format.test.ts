@@ -83,6 +83,29 @@ describe('FixtureTests', () => {
     assert.deepEqual(copied.targets, { 's1.pa': 's1.a', 's2.pa': 's1.a' });
     assert.equal(trace.steps[1].values['s1.pa'], 0);
   });
+
+  test('calls_reuse_steps_through_both_reused_and_fresh_uninitialized_reads', () => {
+    const trace = fixtures.calls_reuse();
+    const line6 = trace.steps.filter(step => step.line === 6);
+    assert.deepEqual(
+      line6.map(step => step.op?.kind ?? '-'),
+      ['enter', 'read', 'eval', 'write']
+    );
+    const reusedRead = line6[1];
+    assert.ok(reusedRead.op?.kind === 'read');
+    assert.equal(reusedRead.op.name, 'reused@peek#1');
+    assert.equal(reusedRead.op.value, '42');
+    assert.equal(reusedRead.op.indeterminate, true);
+    assert.equal(reusedRead.values['reused@peek#1'], '?');
+    assert.equal(line6[3].values['a@peek#1'], 43);
+
+    const line7 = trace.steps.filter(step => step.line === 7);
+    const freshRead = line7.find(step => step.op?.kind === 'read')!;
+    assert.ok(freshRead.op?.kind === 'read');
+    assert.equal(freshRead.op.name, 'fresh@peek#1');
+    assert.equal(freshRead.op.value, '?');
+    assert.equal(freshRead.op.indeterminate, true);
+  });
 });
 
 describe('ValidationTests', () => {
@@ -783,6 +806,44 @@ describe('FrameValidationTests', () => {
     rejects(trace, 'a frame operation belongs to a frames trace', t => {
       t.steps[1].op = { kind: 'alloc', frame: 'add#1' };
     });
+  });
+
+  test('rejects_cross_frame_overlap_between_live_frames_and_invalid_indeterminate_reads', () => {
+    const trace = fixtures.calls_add();
+    // Moving a callee variable to overlap a still-live variable in main must be rejected at alloc.
+    rejects(trace, 'overlap', t => {
+      t.variables.find((v: Record<string, any>) => v.name === 'a' && v.frame === 'add#1').address = 64;
+    });
+
+    // Indeterminate read requires the stored cell before the read to be "?".
+    const readIndex = trace.steps.findIndex(
+      step => step.op?.kind === 'read' && step.op.name === 'x'
+    );
+    rejects(trace, 'x holds 1 before the read', t => {
+      t.steps[readIndex].op.indeterminate = true;
+    });
+
+    // A call span with whitespace before '(' validates cleanly; a wrong name prefix does not.
+    const spaced = structuredClone(trace);
+    const callIdx = spaced.steps.findIndex(step => step.op?.kind === 'call');
+    for (let i = 4; i <= callIdx; i++) {
+      if (spaced.steps[i].pane.includes('add(')) {
+        spaced.steps[i].pane = spaced.steps[i].pane.replace('add(', 'add (');
+        if (spaced.steps[i].expr) spaced.steps[i].expr = [spaced.steps[i].expr![0], spaced.steps[i].expr![1] + 1];
+        const op = spaced.steps[i].op as Record<string, any> | null;
+        if (op && 'span' in op && op.span[0] >= 12) op.span = [op.span[0] + 1, op.span[1] + 1];
+      }
+    }
+    if (spaced.steps[callIdx].op?.kind === 'call') {
+      spaced.steps[callIdx].op.span = [8, 18];
+    }
+    for (let i = callIdx; i < spaced.steps.length; i++) {
+      if (spaced.steps[i].stack?.[0]) {
+        spaced.steps[i].stack![0].pane = 'int s = add (1, 6)';
+        spaced.steps[i].stack![0].call = [8, 18];
+      }
+    }
+    validate(spaced);
   });
 });
 

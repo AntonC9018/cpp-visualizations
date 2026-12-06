@@ -469,6 +469,45 @@ int main() {
     `;
     const trace = tracing.trace(code);
     validate(trace);
-    assert.equal(trace.steps.at(-1)!.stdout, '4\n');
+    const last = trace.steps.at(-1)!;
+    assert.equal(last.values['v2.x'], 4);
+    assert.equal(last.values['v2.y'], 6);
+    assert.equal(last.stdout, '4\n');
+    const ret = trace.steps.find(step => step.op?.kind === 'return')!;
+    assert.deepEqual(ret.op, { kind: 'return', frame: 'multiply#1', value: 'Vector{4, 6}' });
+    const writeV2 = trace.steps.find(step => step.op?.kind === 'write' && step.op.name === 'v2')!;
+    assert.ok(writeV2.op?.kind === 'write' && writeV2.op.value === 'Vector{4, 6}');
+  });
+
+  test('twelve_live_variables_across_frames_passes_while_uninitialized_edge_cases_behave_safely', () => {
+    // Exactly 12 live variables across main + empty callee passes (13 is rejected above).
+    const twelve = tracing.trace(
+      'void f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l) {}\n' +
+        'int main() { int x = 1; f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11); }'
+    );
+    validate(twelve);
+    assert.equal(twelve.variables.length, 12);
+
+    // An uninitialized local read with no prior frame leaving a value yields "?" with indeterminate: true.
+    const fresh = tracing.trace(`#include <iostream>
+void f() {
+    int a;
+    std::cout << a << std::endl;
+}
+int main() {
+    f();
+}`);
+    validate(fresh);
+    const read = fresh.steps.find(step => step.op?.kind === 'read' && step.op.name === 'a@f#1')!;
+    assert.ok(read.op?.kind === 'read');
+    assert.equal(read.op.value, '?');
+    assert.equal(read.op.indeterminate, true);
+    assert.equal(read.values['a@f#1'], '?');
+
+    // Reading an uninitialized pointer local in a function is still rejected.
+    assert.throws(
+      () => tracing.trace('void f() {\n    int* p;\n    int* q = p;\n}\nint main() {\n    f();\n}'),
+      (err: unknown) => err instanceof Unsupported
+    );
   });
 });
