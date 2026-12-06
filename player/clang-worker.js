@@ -976,6 +976,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function arrayHeader(source) {
     return /\barray\b/.test(source) ? "#include <array>\n" : "";
   }
+  function wrapRawSnippet(source) {
+    const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(source);
+    const headers = HEADERS + arrayHeader(source);
+    return hasMain ? `${headers}
+${source}
+` : `${headers}
+${USING_STD}int main() {
+${source}
+}
+`;
+  }
   const USING_STD = "using namespace std;\n";
   const INCLUDE_LINE = new RegExp("(?<![^\\r\\n])[ \\t]*(?:#|%:)[ \\t]*include[ \\t]*<([^<>\\r\\n]+)>[ \\t]*(?:\\/\\/[^\\r\\n]*)?(?![^\\r\\n])", "g");
   function blank(text, spans) {
@@ -2231,6 +2242,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return false;
   }
+  function checkPassTarget(op, step, storage, where, addressError) {
+    check(
+      typeof op.target === "string" && Object.hasOwn(storage.addresses, op.target),
+      `${where}.target`,
+      `unknown variable ${pyRepr(op.target)}`
+    );
+    check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
+    check(
+      step.values[op.name] === storage.addresses[op.target],
+      `${where}.value`,
+      addressError
+    );
+  }
   function frameRanges(variables, frame) {
     const ranges = [];
     for (const variable of variables) {
@@ -2299,33 +2323,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       check(step.pane.slice(span[0], span[1]) === op.value, `${where}.span`, "does not cover the value");
       if (variable.ref === true) {
         check(Object.hasOwn(op, "target"), `${where}.target`, "a reference parameter passes its target");
-        check(
-          typeof op.target === "string" && Object.hasOwn(storage.addresses, op.target),
-          `${where}.target`,
-          `unknown variable ${pyRepr(op.target)}`
-        );
+        checkPassTarget(op, step, storage, where, `does not hold the address of ${op.target}`);
         check(op.value === codeName(op.target), `${where}.value`, `is not ${pyRepr(codeName(op.target))}`);
-        check(
-          step.values[op.name] === storage.addresses[op.target],
-          `${where}.value`,
-          `does not hold the address of ${op.target}`
-        );
-        check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
         return;
       }
       if (Object.hasOwn(op, "target")) {
         check(variable.kind === "ptr", `${where}.target`, "only a pointer parameter has a target");
-        check(
-          typeof op.target === "string" && Object.hasOwn(storage.addresses, op.target),
-          `${where}.target`,
-          `unknown variable ${pyRepr(op.target)}`
-        );
-        check(step.targets[op.name] === op.target, `${where}.target`, `does not point to ${op.target}`);
-        check(
-          step.values[op.name] === storage.addresses[op.target],
-          `${where}.value`,
-          `is not the address of ${op.target}`
-        );
+        checkPassTarget(op, step, storage, where, `is not the address of ${op.target}`);
       } else {
         check(
           !Object.hasOwn(step.targets, op.name),
@@ -2540,24 +2544,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
       }
     }
-    if (op.kind === "alloc") {
-      for (const cell of storage.paramCells(op.frame)) {
-        check(
-          previous.values[cell] === null && step.values[cell] === UNKNOWN,
-          `${where}.values.${cell}`,
-          'an allocated frame’s parameters go from null to "?"'
-        );
+    if (op.kind === "alloc" || op.kind === "enter") {
+      const cells = op.kind === "alloc" ? storage.paramCells(op.frame) : storage.localCells(op.frame);
+      const reason = op.kind === "alloc" ? 'an allocated frame’s parameters go from null to "?"' : 'a called frame’s locals go from null to "?"';
+      for (const cell of cells) {
+        check(previous.values[cell] === null && step.values[cell] === UNKNOWN, `${where}.values.${cell}`, reason);
       }
-      written = new Set(storage.paramCells(op.frame));
-    } else if (op.kind === "enter") {
-      for (const cell of storage.localCells(op.frame)) {
-        check(
-          previous.values[cell] === null && step.values[cell] === UNKNOWN,
-          `${where}.values.${cell}`,
-          'a called frame’s locals go from null to "?"'
-        );
-      }
-      written = new Set(storage.localCells(op.frame));
+      written = new Set(cells);
     } else if (op.kind === "pass") {
       written = new Set(storage.cellsOf(op.name));
     } else if (op.kind === "return") {
@@ -3055,9 +3048,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     validate(result);
     return result;
   }
+  const EXECUTION_TRACE_LABEL = {
+    en: "Execution trace",
+    ru: "Выполнение по шагам"
+  };
   const TEMPLATES = {
     "expression-timeline": {
-      label: { en: "Execution trace", ru: "Трассировка выполнения" }
+      label: EXECUTION_TRACE_LABEL
     },
     layout: {
       label: { en: "Struct layout", ru: "Раскладка структур" }
@@ -5853,17 +5850,6 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       this.add(line, pane, mismatch.value, state, op);
     }
   }
-  function tracesWithTypes(source, options, error) {
-    var _a;
-    if (!MISMATCHES.some(({ pattern }) => pattern.test(error.message))) return false;
-    try {
-      const traced = traceWithFrontend(source, { ...options, types: true });
-      (_a = options.accept) == null ? void 0 : _a.call(options, traced);
-      return true;
-    } catch {
-      return false;
-    }
-  }
   const PUNNING_RECOVERABLE = [
     /^unsupported expression: CXXReinterpretCastExpr\b/,
     /^unsupported expression: CStyleCastExpr\b/,
@@ -5871,11 +5857,11 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     /^reading uninitialized variable /,
     /^Clang could not evaluate the trace:/
   ];
-  function tracesWithPunning(source, options, error) {
+  function tracesWithFlag(source, options, flag, patterns, message) {
     var _a;
-    if (!PUNNING_RECOVERABLE.some((pattern) => pattern.test(error.message))) return false;
+    if (!patterns.some((pattern) => pattern.test(message))) return false;
     try {
-      const traced = traceWithFrontend(source, { ...options, punning: true });
+      const traced = traceWithFrontend(source, { ...options, [flag]: true });
       (_a = options.accept) == null ? void 0 : _a.call(options, traced);
       return true;
     } catch {
@@ -5916,7 +5902,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       } catch (error) {
         if (!(error instanceof IllFormed)) throw error;
         if (!types) {
-          throw tracesWithTypes(source, options, error) ? new NeedsFlag(error.message, "types", error.offset) : error;
+          const mismatchPatterns = MISMATCHES.map(({ pattern }) => pattern);
+          throw tracesWithFlag(source, options, "types", mismatchPatterns, error.message) ? new NeedsFlag(error.message, "types", error.offset) : error;
         }
         let selfAssigned;
         [file, mismatch, selfAssigned] = cutMismatch(file, error, frontend);
@@ -5935,7 +5922,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         verifyReplay(frontend, file.replayPreamble, replaySteps(statements, predicted));
       }
     } catch (error) {
-      if (!punning && !bits && error instanceof Unsupported && !(error instanceof IllFormed) && !(error instanceof NeedsFlag) && tracesWithPunning(source, options, error)) {
+      if (!punning && !bits && error instanceof Unsupported && !(error instanceof IllFormed) && !(error instanceof NeedsFlag) && tracesWithFlag(source, options, "punning", PUNNING_RECOVERABLE, error.message)) {
         throw new NeedsFlag(error.message, "punning", null, "Unsupported");
       }
       throw error;
@@ -6060,36 +6047,25 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
   }
   const UNSUPPORTED_REQUIRES_VALID_CPP = "decoy unsupported is for valid C++ that compiles; drop unsupported for non-compiling examples";
-  function compileRaw(source, frontend) {
-    const hasMain = /\b(?:int|auto)\s+main\s*\(/.test(source);
-    const headers = HEADERS + arrayHeader(source);
-    const raw = hasMain ? `${headers}
-${source}
-` : `${headers}
-using namespace std;
-int main() {
-${source}
-}
-`;
-    frontend.astDump(raw, "main");
+  function buildDecoy(reason, diagnostic) {
+    const result = { format: FORMAT, kind: "decoy", reason, diagnostic };
+    validate(result);
+    return result;
   }
-  function assertCompiles(source, frontend) {
+  function compileCheck(source, frontend) {
     try {
       const file = new SourceFile(source, frontend);
       mainAst(frontend, file.program);
-      return;
+      return null;
     } catch (error) {
-      if (error instanceof IllFormed) {
-        throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
-      }
+      if (error instanceof IllFormed) return error;
       if (!(error instanceof Unsupported)) throw error;
     }
     try {
-      compileRaw(source, frontend);
+      frontend.astDump(wrapRawSnippet(source), "main");
+      return null;
     } catch (error) {
-      if (error instanceof IllFormed) {
-        throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
-      }
+      if (error instanceof IllFormed) return error;
       throw error;
     }
   }
@@ -6097,8 +6073,9 @@ ${source}
     unsupported = false,
     accept
   } = {}) {
+    const compileError = compileCheck(source, frontend);
     if (unsupported) {
-      assertCompiles(source, frontend);
+      if (compileError) throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
       try {
         const traced = traceWithFrontend(source, { frontend, accept });
         accept == null ? void 0 : accept(traced);
@@ -6106,45 +6083,12 @@ ${source}
         if (error instanceof IllFormed || error instanceof NeedsFlag && error.causeName === "IllFormed") {
           throw new Unsupported(UNSUPPORTED_REQUIRES_VALID_CPP);
         }
-        if (error instanceof Unsupported) {
-          const result = {
-            format: FORMAT,
-            kind: "decoy",
-            reason: "unsupported",
-            diagnostic: error.message
-          };
-          validate(result);
-          return result;
-        }
+        if (error instanceof Unsupported) return buildDecoy("unsupported", error.message);
         throw error;
       }
       throw new Unsupported("decoy unsupported is only for examples the tracer does not support");
     }
-    let file = null;
-    try {
-      file = new SourceFile(source, frontend);
-    } catch (error) {
-      if (error instanceof IllFormed) {
-        const result = { format: FORMAT, kind: "decoy", reason: "ill-formed", diagnostic: error.message };
-        validate(result);
-        return result;
-      }
-      if (!(error instanceof Unsupported)) throw error;
-    }
-    try {
-      if (file) {
-        mainAst(frontend, file.program);
-      } else {
-        compileRaw(source, frontend);
-      }
-    } catch (error) {
-      if (error instanceof IllFormed) {
-        const result = { format: FORMAT, kind: "decoy", reason: "ill-formed", diagnostic: error.message };
-        validate(result);
-        return result;
-      }
-      throw error;
-    }
+    if (compileError) return buildDecoy("ill-formed", compileError.message);
     throw new Unsupported("decoy is only for examples that do not compile");
   }
   function traceSnippet(source, settings, context) {
