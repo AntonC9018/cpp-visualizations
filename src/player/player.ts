@@ -298,6 +298,7 @@ export class Player {
   }
 
   disconnect(): void {
+    this.hover.dispose();
     this.stage.dispose();
     this.pause();
     this.hostShell.disconnect();

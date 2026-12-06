@@ -46,28 +46,21 @@ export function applicable(traceData: ExecutionTrace, snippet: string, frontend?
     throw new Unsupported('the trace would collapse spacing inside a statement');
   }
   const { variables, steps, source } = traceData;
-  if (traceData.frames) {
-    const byFrame = new Map<string, TraceVariable[]>();
-    for (const v of variables) {
-      const frame = v.frame ?? 'main';
-      const list = byFrame.get(frame) ?? [];
-      list.push(v);
-      byFrame.set(frame, list);
-    }
-    for (const frameVars of byFrame.values()) {
-      if (frameVars.length > MAX_VARIABLES) {
-        throw new Unsupported(`the memory row holds at most ${MAX_VARIABLES} variables`);
-      }
-      if (!traceData.punning) {
-        checkContiguousStorage(frameVars);
-      }
-    }
-  } else {
-    if (variables.length > MAX_VARIABLES) {
+  const variableGroups: TraceVariable[][] = traceData.frames
+    ? [...variables.reduce((byFrame, v) => {
+        const frame = v.frame ?? 'main';
+        const list = byFrame.get(frame) ?? [];
+        list.push(v);
+        byFrame.set(frame, list);
+        return byFrame;
+      }, new Map<string, TraceVariable[]>()).values()]
+    : [variables];
+  for (const group of variableGroups) {
+    if (group.length > MAX_VARIABLES) {
       throw new Unsupported(`the memory row holds at most ${MAX_VARIABLES} variables`);
     }
     if (!traceData.punning) {
-      checkContiguousStorage(variables);
+      checkContiguousStorage(group);
     }
   }
   const ops = steps.filter(s => s.op !== null && s.op !== undefined).map(s => s.op!);

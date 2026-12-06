@@ -64,13 +64,21 @@ function setupCourseVisualization(): void {
     }
   }
 
-  function scan(root: ParentNode = document): void {
+  function pruneDisconnected(): void {
     for (let i = players.length - 1; i >= 0; i--) {
       if (!players[i].host.isConnected) {
-        players[i].disconnect();
+        const player = players[i];
+        const host = player.host as VisualizationHost;
+        player.disconnect();
+        delete host.dataset.cvState;
+        delete host.cvPlayer;
         players.splice(i, 1);
       }
     }
+  }
+
+  function scan(root: ParentNode = document): void {
+    pruneDisconnected();
     for (const host of root.querySelectorAll<VisualizationHost>('div.course-visualization')) {
       if (!host.dataset.cvState) host.dataset.cvState = 'waiting';
       if (host.dataset.cvState === 'waiting' && !closedAncestor(host)) initialize(host);
@@ -100,9 +108,13 @@ function setupCourseVisualization(): void {
   );
 
   const restyle = (): void => {
+    pruneDisconnected();
     for (const player of players) {
-      if (closedAncestor(player.host)) player.stale = true;
-      else player.refresh();
+      if (closedAncestor(player.host)) {
+        player.stale = true;
+      } else {
+        player.refresh();
+      }
     }
   };
 

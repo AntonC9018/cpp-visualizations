@@ -95,7 +95,8 @@ export class Clock {
     if (!this.running) return;
     // The rate speeds animations; a settled step's hold is wall-clock time.
     const rate = this.animated ? this.rate : 1;
-    this.elapsed = Math.min(this.duration, this.elapsed + ((now - this.last) / 1000) * rate);
+    const dt = Math.max(0, now - this.last);
+    this.elapsed = Math.min(this.duration, this.elapsed + (dt / 1000) * rate);
     this.last = now;
     if (this.animated) this.hooks.onSeek(this.elapsed);
     if (this.elapsed < this.duration) {

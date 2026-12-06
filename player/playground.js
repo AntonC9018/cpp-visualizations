@@ -34,9 +34,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.causeName = causeName;
     }
   }
+  const EXECUTION_TRACE_LABEL = {
+    en: "Execution trace",
+    ru: "Выполнение по шагам"
+  };
   const TEMPLATES = {
     "expression-timeline": {
-      label: { en: "Execution trace", ru: "Трассировка выполнения" }
+      label: EXECUTION_TRACE_LABEL
     },
     layout: {
       label: { en: "Struct layout", ru: "Раскладка структур" }
@@ -273,14 +277,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     replay: '<path d="M15.5 10a5.5 5.5 0 1 1-1.8-4.1" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.8 2.6v4.6h-4.6z"/>',
     reset: '<path d="M4 4h2.2v12H4zM16 4v12l-8.5-6z"/>'
   };
+  function langName() {
+    return (document.documentElement.lang || "").toLowerCase().split("-")[0] === "ru" ? "ru" : "en";
+  }
   function themeName() {
     const theme = document.documentElement.dataset.theme;
     if (theme === "light" || theme === "dark") return theme;
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
   function strings() {
-    const lang = (document.documentElement.lang || "en").toLowerCase().split("-")[0];
-    return STRINGS[lang] || STRINGS.en;
+    return STRINGS[langName()];
   }
   function icon(name) {
     return `<svg class="cv-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false" fill="currentColor">${ICONS[name]}</svg>`;
@@ -340,6 +346,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         window.removeEventListener("resize", this.onWindowResize);
         this.onWindowResize = null;
       }
+      this.root.remove();
     }
   }
   class Decoy {
@@ -362,7 +369,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     disconnect() {
       this.hostShell.disconnect();
-      this.root.remove();
     }
     refresh() {
       this.hostShell.applyTheme();
@@ -370,10 +376,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const message = document.createElement("p");
       message.className = "cv-decoy-message";
       message.textContent = this.trace.reason === "unsupported" ? s.decoyUnsupported : s.decoy;
-      const diagnostic = document.createElement("pre");
-      diagnostic.className = "cv-decoy-diagnostic";
-      diagnostic.textContent = this.trace.diagnostic;
-      this.root.replaceChildren(message, diagnostic);
+      if (this.trace.diagnostic) {
+        const diagnostic = document.createElement("pre");
+        diagnostic.className = "cv-decoy-diagnostic";
+        diagnostic.textContent = this.trace.diagnostic;
+        this.root.replaceChildren(message, diagnostic);
+      } else {
+        this.root.replaceChildren(message);
+      }
     }
   }
   const STANDARD = [0.4, 0, 0.2, 1];
@@ -619,6 +629,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const settle = (markup, from, begin) => from ? `<g transform="translate(${round(from)} 0)">` + animateTransform({ type: "translate", from: `${round(from)} 0`, to: "0 0", begin, dur: 0.3 }) + `${markup}</g>` : markup;
   const glide = (markup, dx, begin, dur) => dx ? `<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} 0`, begin, dur }) + `${markup}</g>` : markup;
   const scaleAbout = (markup, x, y, from, to, begin, dur) => `<g transform="translate(${round(x)} ${round(y)})"><g transform="scale(${from})">` + animateTransform({ type: "scale", from, to, begin, dur }) + `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
+  const pulseAbout = (cx, cy, markup, begin) => `<g transform="translate(${round(cx)} ${round(cy)})"><g>${pulse(Math.max(0, begin))}<g transform="translate(${round(-cx)} ${round(-cy)})">${markup}</g></g></g>`;
+  const swapAt = (at, before, after, animate = true) => {
+    if (!animate) return after;
+    return (before ? `<g>${hide(at)}${before}</g>` : "") + `<g opacity="0">${show(at)}${after}</g>`;
+  };
+  const arrowhead = (tipX, tipY, deg, color, length = 10, halfWidth = 5) => `<path d="M ${-length} ${-halfWidth} L 0 0 L ${-length} ${halfWidth} Z" fill="${color}" transform="translate(${round(tipX)} ${round(tipY)})${deg ? ` rotate(${round(deg)})` : ""}"/>`;
+  function hatchPattern(id, size, stroke, strokeWidth, opts = {}) {
+    const half = size / 2;
+    const strokeOp = opts.strokeOpacity !== void 0 ? ` stroke-opacity="${opts.strokeOpacity}"` : "";
+    return `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` + (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : "") + (opts.tint ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== void 0 ? ` fill-opacity="${opts.tintOpacity}"` : ""}/>` : "") + `<line x1="${half}" y1="0" x2="${half}" y2="${size}" stroke="${stroke}"${strokeOp} stroke-width="${strokeWidth}"/></pattern>`;
+  }
   const PADDING = "pad";
   const WIDEST = "widest";
   const WHOLE = "all";
@@ -1069,6 +1090,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       (t) => !t.slot && t.type === op.from && t.span[0] >= op.span[0] && t.span[1] <= op.span[1]
     );
     return integerLiteral(previous.pane.slice(...(part == null ? void 0 : part.span) ?? op.span).replace(/^\((.*)\)$/, "$1"));
+  }
+  function escapeRegExp(string) {
+    return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
   const CHAIN_STEP = 0.7;
   const CHAIN_LEAD = 0.35;
@@ -1532,7 +1556,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.frame = 0;
       if (!this.running) return;
       const rate = this.animated ? this.rate : 1;
-      this.elapsed = Math.min(this.duration, this.elapsed + (now - this.last) / 1e3 * rate);
+      const dt = Math.max(0, now - this.last);
+      this.elapsed = Math.min(this.duration, this.elapsed + dt / 1e3 * rate);
       this.last = now;
       if (this.animated) this.hooks.onSeek(this.elapsed);
       if (this.elapsed < this.duration) {
@@ -1605,17 +1630,60 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "getGeometry");
       /** Where the pointer last was over the stage, while it is. */
       __publicField(this, "pointer", null);
+      __publicField(this, "suppressNextTouchClick", false);
+      __publicField(this, "listening", new AbortController());
       this.svg = svg;
       this.typeBox = typeBox;
       this.m = m;
       this.getGeometry = getGeometry;
+      const { signal } = this.listening;
       const track = (event) => {
+        if ((event == null ? void 0 : event.type) === "pointerdown") this.suppressNextTouchClick = false;
+        if (event && event.pointerType === "touch") {
+          this.pointer = null;
+          if (event.type === "pointerdown") {
+            this.handle({ clientX: event.clientX, clientY: event.clientY });
+            if (this.shownType) this.suppressNextTouchClick = true;
+          }
+          return;
+        }
         this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
         this.handle(this.pointer);
       };
-      svg.addEventListener("pointermove", track);
-      svg.addEventListener("pointerdown", track);
-      svg.addEventListener("pointerleave", () => track(null));
+      svg.addEventListener(
+        "click",
+        (event) => {
+          if (this.suppressNextTouchClick) {
+            this.suppressNextTouchClick = false;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        },
+        { capture: true, signal }
+      );
+      svg.addEventListener("pointermove", track, { signal });
+      svg.addEventListener("pointerdown", track, { signal });
+      svg.addEventListener(
+        "pointerleave",
+        (event) => {
+          if (event.pointerType !== "touch") track(null);
+        },
+        { signal }
+      );
+      document.addEventListener(
+        "pointerdown",
+        (event) => {
+          if (this.shownType && !this.svg.contains(event.target)) {
+            this.clear();
+          }
+        },
+        { passive: true, signal }
+      );
+    }
+    dispose() {
+      this.listening.abort();
+      this.suppressNextTouchClick = false;
+      this.clear();
     }
     /** Reads what is under a still pointer again, after a redraw changed what the stage shows. */
     refresh() {
@@ -1650,11 +1718,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const field = g.field(token);
           return field ? `<span style="color:${field.fieldColor}">${esc(token)}</span>` : KEYWORDS.has(token) ? `<span class="cv-type-keyword">${esc(token)}</span>` : esc(token);
         }).join("")) + "</pre>";
-        this.typeBox.hidden = false;
+        const box = this.typeBox;
+        box.style.left = "0px";
+        box.style.top = "0px";
+        box.hidden = false;
         const view = this.typeBox.parentElement.getBoundingClientRect();
         const stage = this.svg.getBoundingClientRect();
         const scale = stage.width / g.width;
-        const box = this.typeBox;
         const left = stage.left - view.left + (hit.x + hit.w / 2) * scale - box.offsetWidth / 2;
         const top = stage.top - view.top + hit.y * scale - box.offsetHeight - 6;
         box.style.left = `${Math.max(4, Math.min(view.width - box.offsetWidth - 4, left))}px`;
@@ -2345,19 +2415,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       options.maxCellHeight,
       Math.max(baseCellH, Math.round(baseCellH + (chosen.byte - FLUSH_BASE_BYTE) * 0.25))
     ) : baseCellH;
-    const atLeaf = (memX2, memY2, c, rowOffset) => {
-      const span = placed.spans.get(c.name);
-      return {
-        ...c,
-        x: memX2 + span[0],
-        y: memY2 + rowOffset(c.name),
-        w: span[1],
-        h: cellH,
-        color: "",
-        fieldColor: null
-      };
-    };
-    const atGroup = (memX2, memY2, c, rowOffset) => {
+    const placeBox = (memX2, memY2, c, rowOffset) => {
       const span = placed.spans.get(c.name);
       return {
         ...c,
@@ -2370,8 +2428,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       };
     };
     const probeRowY = (name) => (rowOf.get(name.split(".")[0]) ?? 0) * pitch;
-    const probeLeaves = m.leaves.map((l) => atLeaf(0, 0, l, probeRowY));
-    const probeGroups = m.groups.map((s) => atGroup(0, 0, s, probeRowY));
+    const probeLeaves = m.leaves.map((l) => placeBox(0, 0, l, probeRowY));
+    const probeGroups = m.groups.map((s) => placeBox(0, 0, s, probeRowY));
     const probe = {
       memY: 0,
       rise,
@@ -2409,14 +2467,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         maxCrossUpFromRow.set(r, Math.max(maxCrossUpFromRow.get(r) ?? 0, count));
       }
     }
+    const flushRowOverhead = (r, sameBase) => {
+      const same = sameRowMaxLevel.get(r) ?? -1;
+      const sameRoom = same >= 0 ? sameBase + same * 30 : 0;
+      const toRoom = (maxCrossToRow.get(r) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
+      const upFromRoom = (maxCrossUpFromRow.get(r) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
+      return Math.max(sameRoom, toRoom, upFromRoom);
+    };
     const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + frameTop;
     let room;
     if (flush && extraRows > 0) {
-      const row0Same = sameRowMaxLevel.get(0) ?? -1;
-      const row0SameRoom = row0Same >= 0 ? 88 + row0Same * 30 : 0;
-      const row0ToRoom = (maxCrossToRow.get(0) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
-      const row0UpFromRoom = (maxCrossUpFromRow.get(0) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
-      room = Math.max(baseRoom, row0SameRoom, row0ToRoom, row0UpFromRoom);
+      room = Math.max(baseRoom, flushRowOverhead(0, 88));
     } else if (flush && level >= 0) {
       room = Math.max(baseRoom, 88 + level * 30);
     } else {
@@ -2438,11 +2499,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     for (let r = 1; r <= extraRows; r++) {
       if (flush) {
         const baseGap = rowExtraBottom(r - 1) > 0 ? 32 : 34;
-        const rSame = sameRowMaxLevel.get(r) ?? -1;
-        const sameGap = rSame >= 0 ? 86 + rSame * 30 : 0;
-        const rTo = (maxCrossToRow.get(r) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
-        const rUpFrom = (maxCrossUpFromRow.get(r) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
-        rowOffsets.push(rowOffsets[r - 1] + rowFoot(r - 1) + Math.max(baseGap, sameGap, rTo, rUpFrom));
+        rowOffsets.push(rowOffsets[r - 1] + rowFoot(r - 1) + Math.max(baseGap, flushRowOverhead(r, 86)));
       } else {
         rowOffsets.push(r * pitch);
       }
@@ -2516,12 +2573,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }));
     const colour2 = (list, i, count) => list[i % count];
     const leaves = m.leaves.map((l) => ({
-      ...atLeaf(memX, memY, l, rowY),
+      ...placeBox(memX, memY, l, rowY),
       color: colour2(P.vars, l.color, VARIABLE_COLOURS),
       fieldColor: l.group ? colour2(P.fields, l.fieldColor ?? 0, FIELD_COLOURS) : null
     }));
     const groups = m.groups.map((s) => ({
-      ...atGroup(memX, memY, s, rowY),
+      ...placeBox(memX, memY, s, rowY),
       color: colour2(P.vars, s.color, VARIABLE_COLOURS),
       fieldColor: s.parent ? colour2(P.fields, s.fieldColor ?? 0, FIELD_COLOURS) : null,
       drop: tagged.drop.get(s.name)
@@ -2608,6 +2665,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function inContext(step, span) {
     return Boolean(step.expr) && (span[1] <= step.expr[0] || span[0] >= step.expr[1]);
   }
+  function previousLine(c) {
+    return c.animate && c.prev !== null && c.prev.line !== c.step.line ? c.prev.line : null;
+  }
+  function weakMemo(compute) {
+    const cache = /* @__PURE__ */ new WeakMap();
+    return (key) => {
+      let value = cache.get(key);
+      if (value === void 0) {
+        value = compute(key);
+        cache.set(key, value);
+      }
+      return value;
+    };
+  }
   function dim(c, name, markup) {
     const { focus } = c;
     const on = focus.now.has(name);
@@ -2665,7 +2736,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       markup += text(t.cx, t.y, t.name, t.style.size, t.color, "middle");
       if (op && op.kind === "bind" && op.name === t.name) {
-        markup = `<g opacity="0">${show(at)}<g transform="translate(${round(t.cx)} ${round(middle)})"><g>${pulse(at - 0.05)}<g transform="translate(${round(-t.cx)} ${round(-middle)})">${markup}</g></g></g></g>`;
+        markup = `<g opacity="0">${show(at)}${pulseAbout(t.cx, middle, markup, at - 0.05)}</g>`;
       }
       out += dim(c, t.name, markup);
     }
@@ -2751,8 +2822,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const before = prev ? prev.values[cell.name] : null;
         const after = step.values[cell.name];
         if (changing && !Object.is(before, after)) {
-          if (before != null) markup += `<g>${hide(at)}${shown(before)}</g>`;
-          markup += `<g opacity="0">${show(at)}${shown(after)}</g>`;
+          markup += swapAt(at, before != null ? shown(before) : "", shown(after));
         } else {
           markup += shown(changing ? after : values[cell.name]);
         }
@@ -2873,7 +2943,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       let mark = typeLabel(c, label.cx, top, label.type, label.size, typeColour(c, label.type));
       const current = c.animate && step === c.step && label === value;
       if (current && (op == null ? void 0 : op.kind) === "convert") {
-        mark = `<g transform="translate(${round(label.cx)} ${round(middle)})"><g>${pulse(arrival(op) + 0.2)}<g transform="translate(${round(-label.cx)} ${round(-middle)})">${mark}</g></g></g>`;
+        mark = pulseAbout(label.cx, middle, mark, arrival(op) + 0.2);
       }
       if (current && clash && slot2) {
         mark = `<g>` + animateMotion({
@@ -2978,8 +3048,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ""
       );
       out += `<g opacity="0">${fade(0, 1, 0.15)}${hide(at)}${markBox(tx + s * c.g.paneChar, ty, (e - s) * c.g.paneChar, P.read, P.readFill)}</g><g opacity="0">${show(at)}${fade(1, 0, 0.3, at + 0.3)}${markBox(tx + left * c.g.paneChar, ty, op.value.length * c.g.paneChar, P.read, P.readFill)}</g>`;
-      out += `<g>${hide(at)}${paneText(c, tx, ty, prev.pane, 0, prev.pane.length, prev.expr)}</g>`;
-      out += `<g opacity="0">${show(at)}${paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr)}</g>`;
+      out += swapAt(
+        at,
+        paneText(c, tx, ty, prev.pane, 0, prev.pane.length, prev.expr),
+        paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr)
+      );
       return out;
     }
     if (op && prev && (op.kind === "read" || op.kind === "addr" || op.kind === "deref" || op.kind === "eval" || op.kind === "alias" || op.kind === "convert")) {
@@ -3100,15 +3173,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const shift = scroll.to - scroll.from;
     const moving = shift ? `<g transform="translate(0 ${round(shift)})">${scrollGlide(shift)}${content}</g>` : content;
     const thumb = codeThumb(g, scroll.to);
-    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><rect class="cv-code-thumb" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/>`;
+    return `<defs><clipPath id="${scroll.clip}"><rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="8"/></clipPath></defs><g class="cv-code-scroll" clip-path="url(#${scroll.clip})">${moving}</g><g class="cv-code-thumb"><rect class="cv-code-thumb-hit" x="${round(x + w - 26)}" y="${round(Math.max(y, thumb.y - 8))}" width="26" height="${round(Math.min(h, thumb.h + 16))}" fill="transparent"/><rect class="cv-code-thumb-bar" x="${round(x + w - 9)}" y="${round(thumb.y)}" width="6" height="${round(thumb.h)}" rx="3" fill="${P.muted}" opacity="0.55"/></g>`;
   }
   const scrollGlide = (shift) => animateTransform({ type: "translate", from: `0 ${round(shift)}`, to: "0 0", dur: 0.45 });
   const TRACK_INSET = 4;
   function codeThumb(g, offset) {
     const view = g.codeView;
     if (!view) return null;
-    const track = g.code.h - 2 * TRACK_INSET;
-    const h = Math.max(28, track * view.h / view.contentH);
+    const track = Math.max(1, g.code.h - 2 * TRACK_INSET);
+    const h = Math.min(track, Math.max(28, track * view.h / view.contentH));
     const travel = Math.max(1, track - h);
     return { y: g.code.y + TRACK_INSET + travel * offset / view.maxScroll, h, scrollPerUnit: view.maxScroll / travel };
   }
@@ -3130,10 +3203,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     ).join("");
   }
   function placeLineTargets(g, targets) {
+    const rightInset = g.codeView ? 26 : 12;
+    const targetWidth = Math.max(0, round(g.code.w - 12 - rightInset));
     targets.forEach((target, i) => {
       target.setAttribute("x", String(g.code.x + 12));
       target.setAttribute("y", String(g.lineY(i) - 34));
-      target.setAttribute("width", String(round(g.code.w - 24)));
+      target.setAttribute("width", String(targetWidth));
       target.setAttribute("height", String(48 + g.codeRows[i].at(-1).y - g.lineY(i)));
     });
   }
@@ -3170,11 +3245,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const uid = ++patternSeq;
     const padId = `cv-pad-hatch-${uid}`;
     const ubId = `cv-ub-hatch-${uid}`;
-    const defs = `<defs><pattern id="${padId}" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="${P.deadFill}"/><line x1="5" y1="0" x2="5" y2="10" stroke="${P.gapStroke}" stroke-width="2.2"/></pattern><pattern id="${ubId}" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="${P.panel}"/><rect width="10" height="10" fill="${P.error}" fill-opacity="0.13"/><line x1="5" y1="0" x2="5" y2="10" stroke="${P.error}" stroke-opacity="0.34" stroke-width="2.6"/></pattern></defs>`;
+    const defs = "<defs>" + hatchPattern(padId, 10, P.gapStroke, 2.2, { fill: P.deadFill }) + hatchPattern(ubId, 10, P.error, 2.6, {
+      fill: P.panel,
+      tint: P.error,
+      tintOpacity: 0.13,
+      strokeOpacity: 0.34
+    }) + "</defs>";
     return { defs, padId, ubId };
-  }
-  function scaledAt(cx, cy, inner, begin) {
-    return `<g transform="translate(${round(cx)} ${round(cy)})"><g>${pulse(Math.max(0, begin))}<g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g>`;
   }
   function poisonText(x, y, str, size, color, errorColor, anchor = "start") {
     if (!str.includes("?")) return text(x, y, str, size, color, anchor);
@@ -3194,11 +3271,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     );
   }
+  function transientHighlight(x, y, w, h, color, fadeInAt, fadeOutDur, fadeOutAt, washOpacity) {
+    return `<g opacity="0">${fade(0, 1, 0.15, fadeInAt)}${fade(1, 0, fadeOutDur, fadeOutAt)}<g opacity="${washOpacity}">${rect(x + 2, y + 2, w - 4, h - 4, color, "none", 0)}</g>` + rect(x + 2, y + 2, w - 4, h - 4, "none", color, 0, 2.8) + "</g>";
+  }
   function transientWriteHighlight(x, y, w, h, color, at) {
-    return `<g opacity="0">${fade(0, 1, 0.15, Math.max(0, at - 0.25))}${fade(1, 0, 0.3, at + 0.35)}<g opacity="0.2">${rect(x + 2, y + 2, w - 4, h - 4, color, "none", 0)}</g>` + rect(x + 2, y + 2, w - 4, h - 4, "none", color, 0, 2.8) + "</g>";
+    return transientHighlight(x, y, w, h, color, Math.max(0, at - 0.25), 0.3, at + 0.35, 0.2);
   }
   function transientReadHighlight(x, y, w, h, color, at) {
-    return `<g opacity="0">${fade(0, 1, 0.15, 0)}${fade(1, 0, 0.25, at)}<g opacity="0.18">${rect(x + 2, y + 2, w - 4, h - 4, color, "none", 0)}</g>` + rect(x + 2, y + 2, w - 4, h - 4, "none", color, 0, 2.8) + "</g>";
+    return transientHighlight(x, y, w, h, color, 0, 0.25, at, 0.18);
   }
   function byteOrderArrow(vx, vw, byteW, gridY, cellH, littleEndian, on, P) {
     const ay = gridY + cellH + 10;
@@ -3206,7 +3286,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const xLow = vx + (littleEndian ? byteW / 2 : vw - byteW / 2);
     const xHigh = vx + (littleEndian ? vw - byteW / 2 : byteW / 2);
     const arrowCol = on ? P.grey : P.deadStroke;
-    return `<g opacity="${on ? "0.75" : "0.45"}"><line x1="${round(xLow)}" y1="${ay}" x2="${round(xHigh - 6 * dir)}" y2="${ay}" stroke="${arrowCol}" stroke-width="1.5" stroke-linecap="round"/><path d="M -8 -4 L 0 0 L -8 4 Z" fill="${arrowCol}" transform="translate(${round(xHigh)} ${ay}) rotate(${littleEndian ? 0 : 180})"/></g>`;
+    return `<g opacity="${on ? "0.75" : "0.45"}"><line x1="${round(xLow)}" y1="${ay}" x2="${round(xHigh - 6 * dir)}" y2="${ay}" stroke="${arrowCol}" stroke-width="1.5" stroke-linecap="round"/>` + arrowhead(xHigh, ay, littleEndian ? 0 : 180, arrowCol, 8, 4) + "</g>";
   }
   function normalizeHeader(h) {
     if (h === null) return null;
@@ -3299,6 +3379,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         );
       }
     }
+    const hexBadgeBg = (bx, hexY) => rect(
+      bx + byteW / 2 - metrics.hexBadgeW / 2,
+      hexY - metrics.hexBadgeTopOff,
+      metrics.hexBadgeW,
+      metrics.hexBadgeH,
+      P.panel,
+      "none",
+      3
+    );
     const splitPaddingRuns = paddingRuns(g.leaves, opts.minEndAddress).flatMap(
       (run) => flushAddressSegments(g, run.start, run.size)
     );
@@ -3320,23 +3409,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           if ((padState == null ? void 0 : padState.corrupted) && opts.ubId) {
             const makeHazard = (val) => {
               const hexText = typeof val === "number" ? hexByte(val) : "??";
-              const badgeBg = rect(
-                bx + byteW / 2 - metrics.hexBadgeW / 2,
-                hexY - metrics.hexBadgeTopOff,
-                metrics.hexBadgeW,
-                metrics.hexBadgeH,
-                P.panel,
-                "none",
-                3
-              );
-              return rect(bx + 1.5, ry + 1.5, byteW - 3, cellH - 3, `url(#${opts.ubId})`, P.error, 0, 1.6) + badgeBg + text(bx + byteW / 2, hexY, hexText, hexSize, P.error, "middle");
+              return rect(bx + 1.5, ry + 1.5, byteW - 3, cellH - 3, `url(#${opts.ubId})`, P.error, 0, 1.6) + hexBadgeBg(bx, hexY) + text(bx + byteW / 2, hexY, hexText, hexSize, P.error, "middle");
             };
             const hazard = makeHazard(padState.value);
             if (animate && padState.corruptedNow) {
               const rev = padState.revealAt ?? at;
               const beforeMarkup = padState.corruptedBefore ? makeHazard(padState.beforeValue ?? "?") : text(bx + byteW / 2, hexY, "??", unknownHexSize, P.grey, "middle");
               const changed = !padState.corruptedBefore || padState.beforeValue !== padState.value;
-              out += `<g>${hide(rev)}${beforeMarkup}</g><g opacity="0">${show(rev)}${changed ? scaledAt(bx + byteW / 2, ry + metrics.hexCenterY, hazard, rev - 0.1) : hazard}</g>`;
+              out += swapAt(
+                rev,
+                beforeMarkup,
+                changed ? pulseAbout(bx + byteW / 2, ry + metrics.hexCenterY, hazard, rev - 0.1) : hazard
+              );
             } else {
               out += hazard;
             }
@@ -3390,7 +3474,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         markup += `<line x1="${round(lx)}" y1="${splitY}" x2="${round(lx)}" y2="${vy + vh - 2}" stroke="${divCol}" stroke-width="1.2"/>`;
       }
       if (animate && st.corruptedNow) {
-        markup += `<g>${hide(at)}${rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, "none", col, 0, 2.8)}</g><g opacity="0">${show(at)}${rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, "none", P.error, 0, 3.2)}</g>`;
+        markup += swapAt(
+          at,
+          rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, "none", col, 0, 2.8),
+          rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, "none", P.error, 0, 3.2)
+        );
       } else {
         const borderCol = isCorrupted ? P.error : on ? col : P.deadStroke;
         markup += rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, "none", borderCol, 0, isCorrupted ? 3.2 : 2.8);
@@ -3407,11 +3495,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         return bg + (h.poisoned ? poisonText(headCx, vy + metrics.headerY, h.text, round(decSize), decCol, P.error, "middle") : text(headCx, vy + metrics.headerY, h.text, round(decSize), decCol, "middle"));
       };
       const headerChanged = animate && st.changing && (beforeH == null ? void 0 : beforeH.text) !== (afterH == null ? void 0 : afterH.text);
-      if (headerChanged) {
-        const swapped = (beforeH !== null ? `<g>${hide(at)}${renderHeader(beforeH, true)}</g>` : "") + `<g opacity="0">${show(at)}${renderHeader(afterH, false)}</g>`;
-        markup += scaledAt(headCx, vy + metrics.headerCenterY, swapped, at - 0.15);
-      } else if (animate && st.corruptedNow) {
-        markup += (beforeH !== null ? `<g>${hide(at)}${renderHeader(beforeH, true)}</g>` : "") + `<g opacity="0">${show(at)}${renderHeader(afterH, false)}</g>`;
+      if (headerChanged || animate && st.corruptedNow) {
+        const swapped = swapAt(at, renderHeader(beforeH, true), renderHeader(afterH, false));
+        markup += headerChanged ? pulseAbout(headCx, vy + metrics.headerCenterY, swapped, at - 0.15) : swapped;
       } else {
         markup += renderHeader(afterH, false);
       }
@@ -3426,40 +3512,21 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           if (bval === null) return "";
           if (bval === "?") {
             if (bs.poisoned && !useBefore) {
-              const badgeBg = rect(
-                bx + byteW / 2 - metrics.hexBadgeW / 2,
-                hexY - metrics.hexBadgeTopOff,
-                metrics.hexBadgeW,
-                metrics.hexBadgeH,
-                P.panel,
-                "none",
-                3
-              );
-              return badgeBg + text(bx + byteW / 2, hexY, "??", hexSize, P.error, "middle");
+              return hexBadgeBg(bx, hexY) + text(bx + byteW / 2, hexY, "??", hexSize, P.error, "middle");
             }
             return text(bx + byteW / 2, hexY, "??", unknownHexSize, P.grey, "middle");
           }
           const errNow = Boolean(bs.corrupted && !useBefore);
-          const bg = errNow ? rect(
-            bx + byteW / 2 - metrics.hexBadgeW / 2,
-            hexY - metrics.hexBadgeTopOff,
-            metrics.hexBadgeW,
-            metrics.hexBadgeH,
-            P.panel,
-            "none",
-            3
-          ) : "";
+          const bg = errNow ? hexBadgeBg(bx, hexY) : "";
           const byteInk = errNow ? P.error : leaf.kind === "ptr" ? P.muted : P.fg;
           const size = !errNow && leaf.kind === "ptr" ? ptrHexSize : hexSize;
           const glyph = text(bx + byteW / 2, hexY, hexByte(bval), size, byteInk, "middle");
           return bg + (!errNow && leaf.kind === "ptr" ? `<g opacity="0.65">${glyph}</g>` : glyph);
         };
         const byteChanged = animate && st.changing && bs.before !== bs.after;
-        if (byteChanged) {
-          const swapped = (bs.before !== null ? `<g>${hide(rev)}${renderByte(bs.before, true)}</g>` : "") + `<g opacity="0">${show(rev)}${renderByte(bs.after, false)}</g>`;
-          hexGroup += scaledAt(bx + byteW / 2, vy + metrics.hexCenterY, swapped, rev - 0.15);
-        } else if (animate && bs.corruptedNow) {
-          hexGroup += (bs.before !== null ? `<g>${hide(rev)}${renderByte(bs.before, true)}</g>` : "") + `<g opacity="0">${show(rev)}${renderByte(bs.after, false)}</g>`;
+        if (byteChanged || animate && bs.corruptedNow) {
+          const swapped = swapAt(rev, renderByte(bs.before, true), renderByte(bs.after, false));
+          hexGroup += byteChanged ? pulseAbout(bx + byteW / 2, vy + metrics.hexCenterY, swapped, rev - 0.15) : swapped;
         } else {
           hexGroup += renderByte(bs.after, false);
         }
@@ -3477,7 +3544,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       const nameY = vy + vh + 34;
       if (animate && st.corruptedNow) {
-        markup += `<g>${hide(at)}${text(vx + vw / 2, nameY, leaf.label, g.nameSize, col, "middle")}</g><g opacity="0">${show(at)}${text(vx + vw / 2, nameY, leaf.label, g.nameSize, P.error, "middle")}</g>`;
+        markup += swapAt(
+          at,
+          text(vx + vw / 2, nameY, leaf.label, g.nameSize, col, "middle"),
+          text(vx + vw / 2, nameY, leaf.label, g.nameSize, P.error, "middle")
+        );
       } else {
         const nameCol = isCorrupted ? P.error : on ? col : P.grey;
         markup += text(vx + vw / 2, nameY, leaf.label, g.nameSize, nameCol, "middle");
@@ -3610,7 +3681,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function linkMarkup(c, l, { grow = null, fadeOut = null } = {}) {
     const [x, y] = l.head;
     const color = l.from.color;
-    const head = `<path d="M -11 -6.5 L 0 0 L -11 6.5 Z" fill="${color}" transform="translate(${round(x)} ${y}) rotate(90)"/>`;
+    const head = arrowhead(x, y, 90, color, 11, 6.5);
     const growing = grow !== null ? ` data-grow="${round(grow)}"` : "";
     const dash = "ref" in l.from && l.from.ref && grow === null ? ' stroke-dasharray="9 6"' : "";
     return dim(
@@ -3702,7 +3773,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const col = l.from.color;
       const { d, hx, hy } = arcGeom(l, isPun, crossTrack);
       const grow = arcOpts.grow != null ? ` data-grow="${round(arcOpts.grow)}"` : "";
-      const head = `<path d="M -10 -6 L 0 0 L -10 6 Z" fill="${col}" transform="translate(${round(hx)} ${round(hy)}) rotate(90)"/>`;
+      const head = arrowhead(hx, hy, 90, col, 10, 6);
       const body = "<g>" + (arcOpts.fadeOut != null ? fade(1, 0, 0.3, arcOpts.fadeOut) : "") + `<path d="${d}" fill="none" stroke="${P.bg}" stroke-width="9"${grow}/><path d="${d}" fill="none" stroke="${col}" stroke-width="2.6"${grow}/>` + (arcOpts.grow != null ? `<g opacity="0">${fade(0, 1, 0.15, arcOpts.grow + 0.47)}${head}</g>` : head) + "</g>";
       return arcOpts.keepBright ? body : dim(c, l.from.name, body);
     };
@@ -3918,10 +3989,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const ARC_RISE = 9;
   const BASE_CARD_OFFSET = 24;
   const ARC_CARD_OFFSET = 35;
-  const extents = /* @__PURE__ */ new WeakMap();
-  function workbenchExtent(m) {
-    let extent = extents.get(m);
-    if (extent) return extent;
+  const workbenchExtent = weakMemo((m) => {
     const sizes = m.leaves.map((l) => l.size);
     let labelChars = 0;
     let arcs = 0;
@@ -3941,10 +4009,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     const cardOffset = arcs > 0 ? ARC_CARD_OFFSET + (arcs - 1) * ARC_RISE : BASE_CARD_OFFSET;
-    extent = { bytes: Math.max(1, ...sizes), labelChars, cardOffset };
-    extents.set(m, extent);
-    return extent;
-  }
+    return { bytes: Math.max(1, ...sizes), labelChars, cardOffset };
+  });
   const bitCx = (b, x, i) => x + (i < 4 ? 0 : b.nibble + b.nibbleGap) + (i % 4 + 0.5) * b.step;
   function drawByte(b, x, yBits, yHex, byte, ink) {
     const bits = byte.toString(2).padStart(8, "0");
@@ -3966,8 +4032,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return rect(bitCx(b, x, 0) - b.step / 2 - 3, yBits - BOX_TOP, b.step + 6, BOX_TOP + 6, fill, stroke, 4, 1.8);
   }
   function arrowheadAt(tipX, tipY, dx, dy, color) {
-    const deg = round(Math.atan2(dy, dx) * 180 / Math.PI);
-    return `<path d="M -10 -5 L 0 0 L -10 5 Z" fill="${color}" transform="translate(${round(tipX)} ${round(tipY)}) rotate(${deg})"/>`;
+    return arrowhead(tipX, tipY, Math.atan2(dy, dx) * 180 / Math.PI, color);
   }
   function workbench(c) {
     const inner = workbenchInner(c);
@@ -3995,7 +4060,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const slotX = (bytesFromLSB) => rightAnchor - (bytesFromLSB + 1) * wb.byte - bytesFromLSB * wb.byteGap;
     const card = () => rect(cardX, cardTop, cardW, CARD_HEIGHT, P.panel, P.gapStroke, 8, 1.5);
     const reveal = (at2, markup) => animate && at2 > 0 ? `<g opacity="0">${fade(0, 1, 0.22, at2)}${markup}</g>` : markup;
-    const swap = (at2, before, after) => animate ? `<g>${hide(at2)}${before}</g><g opacity="0">${show(at2)}${after}</g>` : after;
+    const swap = (at2, before, after) => swapAt(at2, before, after, animate);
     const result = (at2, textLabel, color) => reveal(at2, text(rightAnchor + RESULT_GAP, yRes, textLabel, RESULT_FONT, color));
     const plainValue = (value, info, hexInk) => {
       const bytes = toBytesMSB(value, info.size);
@@ -4080,7 +4145,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
         const lit = signFrame(wb, bx, yBits, ext.stroke, ext.fill) + drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol, msb: ext.stroke });
         const plain = drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
-        out += animate ? swap(litAt2, plain, scaledAt(msbX, yBits - 8, lit, litAt2)) : lit;
+        out += animate ? swap(litAt2, plain, pulseAbout(msbX, yBits - 8, lit, litAt2)) : lit;
       });
       const extCount = toBytes.length - fromBytes.length;
       const doneAt = at + (extCount - 1) * STAGGER + TRAVEL;
@@ -4116,7 +4181,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           hideAt: land + 0.04,
           token: `<circle r="10" fill="${ext.fill}" stroke="${ext.stroke}" stroke-width="1.6"/>` + text(0, 5, String(act.signBit), 15, ext.stroke, "middle")
         });
-        out += `<g opacity="0">${show(land)}${scaledAt(tipX, yBits, copy, land)}</g>`;
+        out += `<g opacity="0">${show(land)}${pulseAbout(tipX, yBits, copy, land)}</g>`;
       }
       if (arcs) out += `<g>${fade(1, 0, 0.32, doneAt + 0.35)}${arcs}</g>`;
       return out + result(doneAt, label, toCol);
@@ -4125,10 +4190,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return out + result(at + 0.12, label, toCol);
   }
   function bitsScene(c) {
-    const { step, prev, animate, P } = c;
+    const { animate, P } = c;
     const { defs, padId } = hatchDefs(P);
-    const lineChanged = animate && prev !== null && prev.line !== step.line;
-    const oldLine = lineChanged && prev ? prev.line : null;
+    const oldLine = previousLine(c);
     return defs + code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory(c, padId) + pane(c, animate && copies(c.m.steps, c.index)) + workbench(c) + output(c) + transfers(c);
   }
   const BITS_VIEW = {
@@ -4156,10 +4220,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     stepSeconds: bitStepSeconds
   };
   function scene$1(c) {
-    const { step, prev, animate } = c;
-    const lineChanged = animate && prev !== null && prev.line !== step.line;
-    const copying = animate && copies(c.m.steps, c.index);
-    const oldLine = lineChanged && prev ? prev.line : null;
+    const copying = c.animate && copies(c.m.steps, c.index);
+    const oldLine = previousLine(c);
     return code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory$1(c) + pane(c, copying) + output(c) + transfers(c);
   }
   function describe$1(c) {
@@ -4189,10 +4251,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   };
   const JUMP = { begin: 0.05, end: 0.05 + T.jump };
   const frameOfKey = (name) => frameOfName({ name });
-  const shownCache = /* @__PURE__ */ new WeakMap();
-  function activations(m) {
-    const cached = shownCache.get(m);
-    if (cached) return cached;
+  const activations = weakMemo((m) => {
     const depth = new Map(m.frames.map((frame) => [frame.id, frame.depth]));
     const occupant = ["main"];
     const live = /* @__PURE__ */ new Set(["main"]);
@@ -4233,18 +4292,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       for (const id of occupant) if (id) frames2.set(id, live.has(id) ? "live" : "dead");
       out.push({ frames: frames2, entered: new Set(entered), ghosts: ghosts2, stale });
     }
-    shownCache.set(m, out);
     return out;
-  }
-  const paramsCache = /* @__PURE__ */ new WeakMap();
-  function params(m) {
-    let set = paramsCache.get(m);
-    if (!set) {
-      set = new Set(m.trace.variables.filter((v) => v.param).map((v) => scoped(v.name, v.frame)));
-      paramsCache.set(m, set);
-    }
-    return set;
-  }
+  });
+  const params = weakMemo(
+    (m) => new Set(m.trace.variables.filter((v) => v.param).map((v) => scoped(v.name, v.frame)))
+  );
   function visible(m, shown, name) {
     const frame = frameOfKey(name);
     if (!shown.frames.has(frame)) return false;
@@ -4375,7 +4427,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
       }
       const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
-      return markup + `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${value}</text>`;
+      return markup + `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
     };
     let out = "";
     for (const leaf of g.leaves) {
@@ -4392,14 +4444,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return out;
   }
   let idSeq = 0;
-  const ids = /* @__PURE__ */ new WeakMap();
-  const sceneId = (c, kind) => {
-    let id = ids.get(c.m);
-    if (!id) ids.set(c.m, id = `cv-calls-${++idSeq}`);
-    return `${id}-${kind}`;
-  };
+  const modelId = weakMemo(() => `cv-calls-${++idSeq}`);
+  const sceneId = (c, kind) => `${modelId(c.m)}-${kind}`;
   const hatchId = (c) => sceneId(c, "stale");
-  const hatch = (c) => `<defs><pattern id="${hatchId(c)}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="4.5" y1="0" x2="4.5" y2="9" stroke="${c.P.deadStroke}" stroke-width="2"/></pattern></defs>`;
+  const hatch = (c) => `<defs>${hatchPattern(hatchId(c), 9, c.P.deadStroke, 2)}</defs>`;
   function unghosted(c) {
     const shown = activations(c.m)[c.index];
     const values = { ...c.step.values };
@@ -4434,8 +4482,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const before = activations(c.m)[prev.index];
     const gone = prev.g.frames.filter((f) => !shown.frames.has(f.id));
     if (!gone.length) return "";
-    const ids2 = new Set(gone.map((f) => f.id));
-    const held = unghosted({ ...prev, g: only(prev.g, (name) => ids2.has(frameOfKey(name))) });
+    const ids = new Set(gone.map((f) => f.id));
+    const held = unghosted({ ...prev, g: only(prev.g, (name) => ids.has(frameOfKey(name))) });
     return `<g>${fade(1, 0, 0.4, 0.28)}` + gone.map((f) => stackFrame(prev, f, before.frames.get(f.id), false)).join("") + memory$1(held) + ghosts(held) + "</g>";
   }
   function cells(raw) {
@@ -4451,16 +4499,22 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const begin = ((_a = c.op) == null ? void 0 : _a.kind) === "enter" ? JUMP.end - 0.2 : 0.3;
     return gaps(c, CELL) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` + paramHighlights(c) + undefinedRead(c);
   }
+  function frameParamBoxes(m, g, frame) {
+    const frameParams = params(m);
+    return {
+      leaves: g.leaves.filter((leaf) => frameOfKey(leaf.name) === frame && !leaf.group && frameParams.has(leaf.name)),
+      groups: g.groups.filter((group) => frameOfKey(group.name) === frame && !group.parent && frameParams.has(group.name))
+    };
+  }
   function paramHighlights(c) {
-    const { g, op } = c;
+    const { m, g, op } = c;
     if ((op == null ? void 0 : op.kind) !== "alloc") return "";
+    const { leaves, groups } = frameParamBoxes(m, g, op.frame);
     let out = "";
-    for (const leaf of g.leaves) {
-      if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+    for (const leaf of leaves) {
       out += `<rect x="${round(leaf.x + 2)}" y="${round(leaf.y + 2)}" width="${round(leaf.w - 4)}" height="${round(leaf.h - 4)}" fill="${leaf.color}" opacity="0.22"/><rect x="${round(leaf.x + 1.5)}" y="${round(leaf.y + 1.5)}" width="${round(leaf.w - 3)}" height="${round(leaf.h - 3)}" fill="none" stroke="${leaf.color}" stroke-width="3"/>`;
     }
-    for (const group of g.groups) {
-      if (frameOfKey(group.name) !== op.frame || group.parent) continue;
+    for (const group of groups) {
       out += `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="${group.color}" opacity="0.16"/><rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="none" stroke="${group.color}" stroke-width="3"/>`;
     }
     if (!out) return "";
@@ -4476,8 +4530,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return g.code.x + CODE_GUTTER + (row.indent + col - row.start) * CODE_CHAR;
   };
   function fnNameSpan(source, fn) {
-    const escaped = fn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const match = new RegExp(`\\b(${escaped})(?=\\s*\\()`).exec(source);
+    const match = new RegExp(`\\b(${escapeRegExp(fn)})(?=\\s*\\()`).exec(source);
     return match && match.index !== void 0 ? [match.index, match.index + fn.length] : null;
   }
   function fnHighlights(c) {
@@ -4551,15 +4604,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!span) return "";
     const boxes = spanBoxes(g, frame.line, span);
     if (!boxes.length) return "";
-    let out = boxes.map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`).join("");
+    const paramBoxes = boxes.map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`).join("");
+    let out = c.scroll ? `<g clip-path="url(#${c.scroll.clip})">${paramBoxes}</g>` : paramBoxes;
     const [bx, by, bw, bh] = boxes.at(-1);
-    for (const leaf of g.leaves) {
-      if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
-      out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
-    }
-    for (const group of g.groups) {
-      if (frameOfKey(group.name) !== op.frame || group.parent) continue;
-      out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+    const offWindow = c.scroll !== void 0 && (by + bh < g.code.y || by > g.code.y + g.code.h);
+    const startX = offWindow ? g.code.x + g.code.w : bx + bw + 1;
+    const startY = c.scroll !== void 0 ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2)) : by + bh / 2;
+    const { leaves, groups } = frameParamBoxes(m, g, op.frame);
+    for (const box of [...leaves, ...groups]) {
+      out += `<path d="M ${round(startX)} ${round(startY)} L ${round(box.x + box.w / 2)} ${round(box.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
     }
     return `<g opacity="0">${fade(0, 1, 0.25, 0.28)}${fade(1, 0, 0.35, T.alloc - 0.1)}${out}</g>`;
   }
@@ -4580,7 +4633,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const level = bend + 6;
       const d = `M ${round(x)} ${round(from)} C ${round(bend)} ${round(from)}, ${round(bend)} ${round(to)}, ${round(level)} ${round(to)} H ${round(tip - HEAD + 1)}`;
       const arc = `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>`;
-      const head = `<path d="M ${-HEAD} -4.5 L 0 0 L ${-HEAD} 4.5 Z" fill="${P.read}" transform="translate(${round(tip)} ${round(to)})"/>`;
+      const head = arrowhead(tip, to, 0, P.read, HEAD, 4.5);
       const fresh = c.animate && (op == null ? void 0 : op.kind) === "enter" && op.frame === callee.id;
       if (!fresh) {
         out += arc + head;
@@ -4607,7 +4660,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (!pillGeom) return "";
     const { m, P } = c;
     const { x, y, w, size, label } = pillGeom;
-    const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
+    const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${esc(label)}</text>`;
     return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill2}</g>` : pill2;
   }
   function suspendedPane(c, s, at) {
@@ -4677,8 +4730,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return stack.map((s, k) => {
       const at = slot(g, stack.length, k);
       const mid = at.y + at.h / 2;
-      const x = round(right + 14 + 4 * k);
-      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      const x = round(right + (g.stacked ? 12 + 3 * k : 14 + 4 * k));
+      const destX = g.stacked ? at.x + at.w : at.x;
+      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(destX)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
     }).join("");
   }
   function callFlights(c) {
@@ -4728,7 +4782,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const calling = frameContext({ ...c, op: null, prev: caller }, waiting.frame);
       const { g } = c;
       const arrived = "value" in op ? exprBackground(calling, g.tx, g.ty, c.step.expr, caller.expr, at + 0.1) + replaceSpan(calling, caller, waiting.call, at, at - 0.35) : pane({ ...c, op: null, prev: null }, false);
-      return `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g><g>${hide(landed)}${previousPane(c)}</g><g opacity="0">${show(landed)}${arrived}</g>`;
+      return `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g>` + swapAt(landed, previousPane(c), arrived);
     }
     const pill2 = copying ? implicitReturnGeom(c) : null;
     const flight2 = pill2 ? { x: pill2.x + 8, y: pill2.y + pill2.size + 1, scale: pill2.size / c.g.paneSize } : (op == null ? void 0 : op.kind) === "enter" ? { begin: JUMP.end - 0.1 } : {};
@@ -4747,9 +4801,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return { span: whole(step), oldSpan: c.animate && prev ? whole(prev) : void 0 };
   }
   function scene(c) {
-    const { step, prev, animate } = c;
-    const lineChanged = animate && prev !== null && prev.line !== step.line;
-    const oldLine = lineChanged && prev ? prev.line : null;
+    const oldLine = previousLine(c);
     return hatch(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + replaced(c) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + paneMotions(c) + output(c) + transfers(c) + callFlights(c);
   }
   const fnOf = (c, frame) => {
@@ -5562,7 +5614,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           breached = drawHudReticle(bx, by, bw, bh, opCol, P.error, splitX, openLeft, openRight);
         }
         const triggerAt = isPunRead ? dep : at;
-        inner = animate && ptr.ubTriggeredNow && (isPunWrite || isPunRead) ? `<g>${hide(triggerAt)}${calm}</g><g opacity="0">${show(triggerAt)}${breached}</g>` : breached;
+        inner = swapAt(triggerAt, calm, breached, Boolean(animate && ptr.ubTriggeredNow && (isPunWrite || isPunRead)));
       } else {
         const col = ptr.windowActive ? opCol : pCol;
         inner = drawHudReticle(bx, by, bw, bh, col, col, null, openLeft, openRight);
@@ -5579,7 +5631,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           dur: 0.46
         }) + `<g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
       } else if (isDeref) {
-        wrapped2 = scaledAt(cx, cy, inner, at - 0.18);
+        wrapped2 = pulseAbout(cx, cy, inner, at - 0.18);
       }
       out += wrapped2;
     }
@@ -5606,10 +5658,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function punningScene(c) {
     var _a, _b, _c, _d, _e, _f, _g;
     const sim = simulatePunningTrace(c.m.trace, c.index, c.littleEndian);
-    const { g, P, animate, op, step, prev } = c;
+    const { g, P, animate, op, step } = c;
     const { defs, padId, ubId } = hatchDefs(P);
-    const lineChanged = animate && prev !== null && prev.line !== step.line;
-    const oldLine = lineChanged && prev ? prev.line : null;
+    const oldLine = previousLine(c);
     const byteW = g.byteWidth;
     const cellH = ((_a = g.leaves[0]) == null ? void 0 : _a.h) ?? BYTE_CELL_HEIGHT;
     const byteRowOffset = byteCellMetrics(cellH, byteW).hexCenterY + 2;
@@ -5991,6 +6042,363 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     stepSeconds: punningStepSeconds
   };
   const viewOf = (m) => m.trace.punning ? PUNNING_VIEW : m.trace.bits ? BITS_VIEW : m.trace.frames ? CALLS_VIEW : DEFAULT_VIEW;
+  function follow(g, line, offset) {
+    const view = g.codeView;
+    if (!view) return 0;
+    const pad = 40;
+    const top = g.lineY(line) - 44 - g.code.y;
+    const bottom = g.codeRows[line].at(-1).y + 22 - g.code.y;
+    let next = offset;
+    if (top - pad < next) next = top - pad;
+    if (bottom + pad > next + view.h) next = bottom + pad - view.h;
+    return Math.max(0, Math.min(view.maxScroll, next));
+  }
+  function scrolledBy(g, offset) {
+    const top = g.code.y;
+    const bottom = g.code.y + g.code.h;
+    return {
+      ...g,
+      lineY: (i) => g.lineY(i) - offset,
+      codeRows: g.codeRows.map((rows) => rows.map((row) => ({ ...row, y: row.y - offset }))),
+      typeTargets: g.typeTargets.flatMap((t) => {
+        if (!t.underline) return [t];
+        const end = t.y - offset + t.h;
+        const y = Math.max(top, t.y - offset);
+        const h = Math.min(bottom, end) - y;
+        return h > 0 ? [{ ...t, y, h, underline: end <= bottom }] : [];
+      })
+    };
+  }
+  let clipSeq = 0;
+  class CodeScroller {
+    constructor(opts) {
+      __publicField(this, "svg");
+      __publicField(this, "lineScroll");
+      __publicField(this, "getGeometry");
+      __publicField(this, "onScroll");
+      __publicField(this, "clipId", `cv-code-clip-${++clipSeq}`);
+      /** Removes the scroller's own listeners on dispose, and a drag/touch gesture's as it ends. */
+      __publicField(this, "listening", new AbortController());
+      __publicField(this, "drag", null);
+      __publicField(this, "touchListening", null);
+      __publicField(this, "touchGesture", null);
+      __publicField(this, "handledTouchEvents", /* @__PURE__ */ new WeakSet());
+      /** Where the code is scrolled, whether the reader put it there, and for which step. */
+      __publicField(this, "state", { offset: 0, manual: false, index: -1 });
+      __publicField(this, "touchScroll", null);
+      __publicField(this, "suppressClickUntil", 0);
+      __publicField(this, "frame", 0);
+      __publicField(this, "endTouch", (event) => {
+        var _a, _b;
+        if (event) {
+          if (this.handledTouchEvents.has(event)) return;
+          this.handledTouchEvents.add(event);
+        }
+        if ((_a = this.touchScroll) == null ? void 0 : _a.moved) {
+          this.suppressClickUntil = performance.now() + 400;
+        }
+        (_b = this.touchGesture) == null ? void 0 : _b.abort();
+        this.touchGesture = null;
+        this.touchScroll = null;
+      });
+      __publicField(this, "onTouchMove", (event) => {
+        var _a;
+        if (this.handledTouchEvents.has(event)) return;
+        this.handledTouchEvents.add(event);
+        const state = this.touchScroll;
+        const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
+        if (!state || !view || event.touches.length !== 1) {
+          this.endTouch();
+          return;
+        }
+        const touch = Array.from(event.touches).find((t) => t.identifier === state.id);
+        if (!touch) return;
+        const stepDy = touch.clientY - state.lastY;
+        state.lastY = touch.clientY;
+        if (state.locked === "page") return;
+        if (state.locked === "thumb") {
+          const dy = touch.clientY - state.startY;
+          if (Math.abs(dy) >= 2) state.moved = true;
+          this.scrollTo(state.startOffset + dy * state.thumbScale);
+          if (event.cancelable) event.preventDefault();
+          return;
+        }
+        if (state.locked === null) {
+          const dx = touch.clientX - state.startX;
+          const dy = touch.clientY - state.startY;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 2) return;
+          if (Math.abs(dx) > Math.abs(dy)) {
+            state.locked = "page";
+            return;
+          }
+          const atTop = dy > 0 && this.state.offset <= 0.5;
+          const atBottom = dy < 0 && this.state.offset >= view.maxScroll - 0.5;
+          if (atTop || atBottom) {
+            state.locked = "page";
+            return;
+          }
+          state.locked = "code";
+          if (dist >= 5) state.moved = true;
+          this.scrollTo(this.state.offset - dy * this.unitsPerPixel());
+          if (event.cancelable) event.preventDefault();
+          return;
+        }
+        if (Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY) >= 5) {
+          state.moved = true;
+        }
+        this.scrollTo(this.state.offset - stepDy * this.unitsPerPixel());
+        if (event.cancelable) event.preventDefault();
+      });
+      this.svg = opts.svg;
+      this.lineScroll = opts.lineScroll;
+      this.getGeometry = opts.getGeometry;
+      this.onScroll = opts.onScroll;
+      this.attachListeners();
+    }
+    get scroll() {
+      return this.state;
+    }
+    /** The step's code scroll: following its line unless the reader scrolled during it. */
+    scrollFor(index, line, animate) {
+      const g = this.getGeometry();
+      const lines = this.svg.querySelector(".cv-lines");
+      this.syncTouchListeners(Boolean(g == null ? void 0 : g.codeView));
+      if (!(g == null ? void 0 : g.codeView)) {
+        this.state = { offset: 0, manual: false, index };
+        lines == null ? void 0 : lines.removeAttribute("clip-path");
+        return void 0;
+      }
+      lines == null ? void 0 : lines.setAttribute("clip-path", `url(#${this.clipId})`);
+      const from = this.state.offset;
+      if (index !== this.state.index) this.state.manual = false;
+      if (!this.state.manual) this.state.offset = follow(g, line, from);
+      this.state.offset = Math.max(0, Math.min(this.state.offset, g.codeView.maxScroll));
+      this.state.index = index;
+      const to = this.state.offset;
+      return { from: animate && !this.state.manual ? from : to, to, clip: this.clipId };
+    }
+    /** Line targets glide with the code as it follows the step, so each stays over its line. */
+    glideLines(scroll) {
+      var _a;
+      (_a = this.lineScroll.querySelector(":scope > animateTransform")) == null ? void 0 : _a.remove();
+      const shift = scroll ? scroll.to - scroll.from : 0;
+      if (shift) this.lineScroll.insertAdjacentHTML("beforeend", scrollGlide(shift));
+    }
+    dispose() {
+      var _a, _b, _c;
+      this.listening.abort();
+      (_a = this.drag) == null ? void 0 : _a.abort();
+      (_b = this.touchListening) == null ? void 0 : _b.abort();
+      this.touchListening = null;
+      (_c = this.touchGesture) == null ? void 0 : _c.abort();
+      this.touchGesture = null;
+      this.touchScroll = null;
+      this.suppressClickUntil = 0;
+      if (this.frame) cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+    /** The point under a pointer or touch event, in the stage's units. */
+    point(event) {
+      const matrix = this.svg.getScreenCTM();
+      return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
+    }
+    /** Stage units per CSS pixel. */
+    unitsPerPixel() {
+      const g = this.getGeometry();
+      const width = this.svg.getBoundingClientRect().width;
+      return width > 0 && g ? g.width / width : 1;
+    }
+    inCodePanel(p) {
+      const g = this.getGeometry();
+      if (!(g == null ? void 0 : g.codeView) || !p) return false;
+      const { x, y, w, h } = g.code;
+      return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+    }
+    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
+    scrollTo(offset) {
+      var _a;
+      const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
+      if (!view) return false;
+      const next = Math.max(0, Math.min(view.maxScroll, offset));
+      if (next === this.state.offset) return false;
+      this.state.offset = next;
+      this.state.manual = true;
+      if (!this.frame) {
+        this.frame = requestAnimationFrame(() => {
+          this.frame = 0;
+          this.onScroll();
+        });
+      }
+      return true;
+    }
+    /**
+     * Attach non-passive touch listeners only while a scrollable code window exists, so non-scrolling
+     * visualizations never block page swipes, while iOS WebKit sees a permanent non-passive touchmove
+     * region before touchstart arrives.
+     */
+    syncTouchListeners(enabled) {
+      var _a, _b;
+      if (!enabled) {
+        (_a = this.touchListening) == null ? void 0 : _a.abort();
+        this.touchListening = null;
+        (_b = this.touchGesture) == null ? void 0 : _b.abort();
+        this.touchGesture = null;
+        this.touchScroll = null;
+        return;
+      }
+      if (this.touchListening || this.listening.signal.aborted) return;
+      const ctrl = this.touchListening = new AbortController();
+      const { signal } = ctrl;
+      this.svg.addEventListener(
+        "touchstart",
+        (event) => {
+          var _a2, _b2, _c, _d;
+          this.suppressClickUntil = 0;
+          (_a2 = this.drag) == null ? void 0 : _a2.abort();
+          this.drag = null;
+          (_b2 = this.touchGesture) == null ? void 0 : _b2.abort();
+          this.touchGesture = null;
+          const g = this.getGeometry();
+          if (event.touches.length !== 1 || !(g == null ? void 0 : g.codeView)) {
+            this.touchScroll = null;
+            return;
+          }
+          const touch = event.touches[0];
+          const onThumb = Boolean((_d = (_c = event.target) == null ? void 0 : _c.closest) == null ? void 0 : _d.call(_c, ".cv-code-thumb"));
+          if (onThumb) {
+            const thumb = codeThumb(g, this.state.offset);
+            if (!thumb) {
+              this.touchScroll = null;
+              return;
+            }
+            if (event.cancelable) event.preventDefault();
+            this.touchScroll = {
+              id: touch.identifier,
+              startX: touch.clientX,
+              startY: touch.clientY,
+              lastY: touch.clientY,
+              locked: "thumb",
+              moved: false,
+              startOffset: this.state.offset,
+              thumbScale: thumb.scrollPerUnit * this.unitsPerPixel()
+            };
+          } else {
+            if (!this.inCodePanel(this.point(touch))) {
+              this.touchScroll = null;
+              return;
+            }
+            this.touchScroll = {
+              id: touch.identifier,
+              startX: touch.clientX,
+              startY: touch.clientY,
+              lastY: touch.clientY,
+              locked: null,
+              moved: false,
+              startOffset: this.state.offset,
+              thumbScale: 0
+            };
+          }
+          const target = event.target instanceof EventTarget ? event.target : this.svg;
+          if (target !== this.svg) {
+            const gesture = this.touchGesture = new AbortController();
+            target.addEventListener("touchmove", this.onTouchMove, {
+              passive: false,
+              signal: gesture.signal
+            });
+            target.addEventListener("touchend", this.endTouch, { passive: true, signal: gesture.signal });
+            target.addEventListener("touchcancel", this.endTouch, { passive: true, signal: gesture.signal });
+          }
+        },
+        { passive: false, signal }
+      );
+      this.svg.addEventListener("touchmove", this.onTouchMove, { passive: false, signal });
+      this.svg.addEventListener("touchend", this.endTouch, { passive: true, signal });
+      this.svg.addEventListener("touchcancel", this.endTouch, { passive: true, signal });
+    }
+    /** Wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
+    attachListeners() {
+      var _a;
+      const { signal } = this.listening;
+      this.svg.addEventListener(
+        "click",
+        (event) => {
+          if (performance.now() < this.suppressClickUntil) {
+            this.suppressClickUntil = 0;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        },
+        { capture: true, signal }
+      );
+      this.svg.addEventListener(
+        "wheel",
+        (event) => {
+          const g = this.getGeometry();
+          if (!(g == null ? void 0 : g.codeView) || !this.inCodePanel(this.point(event))) return;
+          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
+          if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
+            event.preventDefault();
+          }
+        },
+        { passive: false, signal }
+      );
+      this.svg.addEventListener(
+        "pointerdown",
+        (event) => {
+          var _a2, _b, _c;
+          this.suppressClickUntil = 0;
+          if (event.pointerType === "touch") return;
+          const g = this.getGeometry();
+          if (!(g == null ? void 0 : g.codeView) || !((_b = (_a2 = event.target).closest) == null ? void 0 : _b.call(_a2, ".cv-code-thumb"))) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const start = { y: event.clientY, offset: this.state.offset };
+          const scale = codeThumb(g, start.offset).scrollPerUnit * this.unitsPerPixel();
+          let moved = false;
+          (_c = this.drag) == null ? void 0 : _c.abort();
+          const drag = this.drag = new AbortController();
+          const own = (e) => e.pointerId === event.pointerId;
+          try {
+            this.svg.setPointerCapture(event.pointerId);
+          } catch {
+          }
+          this.svg.addEventListener(
+            "pointermove",
+            (e) => {
+              if (!own(e)) return;
+              if (Math.abs(e.clientY - start.y) >= 3) moved = true;
+              this.scrollTo(start.offset + (e.clientY - start.y) * scale);
+            },
+            { signal: drag.signal }
+          );
+          for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+            this.svg.addEventListener(
+              end,
+              (e) => {
+                if (!own(e)) return;
+                if (moved) this.suppressClickUntil = performance.now() + 400;
+                drag.abort();
+              },
+              { signal: drag.signal }
+            );
+          }
+        },
+        { signal }
+      );
+      (_a = this.svg.querySelector(".cv-lines")) == null ? void 0 : _a.addEventListener(
+        "focusin",
+        (event) => {
+          var _a2;
+          const g = this.getGeometry();
+          const line = Number((_a2 = event.target.dataset) == null ? void 0 : _a2.line);
+          if (!(g == null ? void 0 : g.codeView) || Number.isNaN(line)) return;
+          this.scrollTo(follow(g, line, this.state.offset));
+        },
+        { signal }
+      );
+    }
+  }
   const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
   const DEFAULT_MIN_CODE_PX = 12;
   const FALLBACK_CONTROLS_HEIGHT = 78;
@@ -6041,38 +6449,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (typeof window === "undefined") return {};
     return window.CourseVisualizationConfig ?? {};
   }
-  const escAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   function stageMarkup(m, S) {
-    return `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${escAttr(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines"><g class="cv-lines-scroll">${lineTargets(m, S)}</g></g></svg><div class="cv-type" aria-hidden="true" hidden></div></div>`;
+    return `<div class="cv-view"><svg class="cv-stage" role="group" aria-label="${esc(S.stage)}" xmlns="http://www.w3.org/2000/svg"><g class="cv-scene" aria-hidden="true"></g><g class="cv-lines"><g class="cv-lines-scroll">${lineTargets(m, S)}</g></g></svg><div class="cv-type" aria-hidden="true" hidden></div></div>`;
   }
-  function follow(g, line, offset) {
-    const view = g.codeView;
-    if (!view) return 0;
-    const pad = 40;
-    const top = g.lineY(line) - 44 - g.code.y;
-    const bottom = g.codeRows[line].at(-1).y + 22 - g.code.y;
-    let next = offset;
-    if (top - pad < next) next = top - pad;
-    if (bottom + pad > next + view.h) next = bottom + pad - view.h;
-    return Math.max(0, Math.min(view.maxScroll, next));
-  }
-  function scrolledBy(g, offset) {
-    const top = g.code.y;
-    const bottom = g.code.y + g.code.h;
-    return {
-      ...g,
-      lineY: (i) => g.lineY(i) - offset,
-      codeRows: g.codeRows.map((rows) => rows.map((row) => ({ ...row, y: row.y - offset }))),
-      typeTargets: g.typeTargets.flatMap((t) => {
-        if (!t.underline) return [t];
-        const end = t.y - offset + t.h;
-        const y = Math.max(top, t.y - offset);
-        const h = Math.min(bottom, end) - y;
-        return h > 0 ? [{ ...t, y, h, underline: end <= bottom }] : [];
-      })
-    };
-  }
-  let clipSeq = 0;
   class Stage {
     constructor(host, root, m, S, view, layoutConfig = {}) {
       __publicField(this, "host");
@@ -6083,8 +6462,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "svg");
       __publicField(this, "scene");
       __publicField(this, "lines");
-      /** The line targets' group, which glides with the code as it scrolls to a step's line. */
-      __publicField(this, "lineScroll");
       __publicField(this, "typeBox");
       __publicField(this, "P");
       __publicField(this, "g");
@@ -6094,13 +6471,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       __publicField(this, "layoutConfig");
       /** Redraws the current moment after the reader scrolls the code. */
       __publicField(this, "onScroll", null);
-      /** Where the code is scrolled, whether the reader put it there, and for which step. */
-      __publicField(this, "scroll", { offset: 0, manual: false, index: -1 });
-      __publicField(this, "clipId", `cv-code-clip-${++clipSeq}`);
-      /** Removes the stage's own listeners on dispose, and a thumb drag's as it ends. */
-      __publicField(this, "listening", new AbortController());
-      __publicField(this, "drag", null);
-      __publicField(this, "frame", 0);
+      __publicField(this, "scroller");
       __publicField(this, "layoutWidth");
       __publicField(this, "layoutStageHeight");
       __publicField(this, "effectiveMaxScale");
@@ -6114,125 +6485,24 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg = root.querySelector(".cv-stage");
       this.scene = root.querySelector(".cv-scene");
       this.lines = [...root.querySelectorAll(".cv-line")];
-      this.lineScroll = root.querySelector(".cv-lines-scroll");
+      const lineScroll = root.querySelector(".cv-lines-scroll");
       this.typeBox = root.querySelector(".cv-type");
-      this.listenToScroll();
+      this.scroller = new CodeScroller({
+        svg: this.svg,
+        lineScroll,
+        getGeometry: () => this.g,
+        onScroll: () => {
+          var _a;
+          return (_a = this.onScroll) == null ? void 0 : _a.call(this);
+        }
+      });
     }
-    /** The point under a pointer event, in the stage's units. */
-    point(event) {
-      const matrix = this.svg.getScreenCTM();
-      return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
-    }
-    /** Stage units per CSS pixel. */
-    unitsPerPixel() {
-      const width = this.svg.getBoundingClientRect().width;
-      return width > 0 && this.g ? this.g.width / width : 1;
-    }
-    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
-    scrollTo(offset) {
-      var _a;
-      const view = (_a = this.g) == null ? void 0 : _a.codeView;
-      if (!view) return false;
-      const next = Math.max(0, Math.min(view.maxScroll, offset));
-      if (next === this.scroll.offset) return false;
-      this.scroll.offset = next;
-      this.scroll.manual = true;
-      if (!this.frame) {
-        this.frame = requestAnimationFrame(() => {
-          var _a2;
-          this.frame = 0;
-          (_a2 = this.onScroll) == null ? void 0 : _a2.call(this);
-        });
-      }
-      return true;
-    }
-    /** The wheel over the code, a dragged thumb, and focus on a hidden line scroll the code. */
-    listenToScroll() {
-      var _a;
-      const { signal } = this.listening;
-      this.svg.addEventListener(
-        "wheel",
-        (event) => {
-          const g = this.g;
-          const p = this.point(event);
-          if (!(g == null ? void 0 : g.codeView) || !p) return;
-          const { x, y, w, h } = g.code;
-          if (p.x < x || p.x > x + w || p.y < y || p.y > y + h) return;
-          const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? h : 1;
-          if (this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-            event.preventDefault();
-          }
-        },
-        { passive: false, signal }
-      );
-      this.svg.addEventListener(
-        "pointerdown",
-        (event) => {
-          var _a2, _b, _c, _d;
-          if (!((_a2 = this.g) == null ? void 0 : _a2.codeView) || !((_c = (_b = event.target).closest) == null ? void 0 : _c.call(_b, ".cv-code-thumb"))) return;
-          event.preventDefault();
-          const start = { y: event.clientY, offset: this.scroll.offset };
-          const scale = codeThumb(this.g, start.offset).scrollPerUnit * this.unitsPerPixel();
-          (_d = this.drag) == null ? void 0 : _d.abort();
-          const drag = this.drag = new AbortController();
-          const own = (e) => e.pointerId === event.pointerId;
-          this.svg.setPointerCapture(event.pointerId);
-          this.svg.addEventListener(
-            "pointermove",
-            (e) => {
-              if (own(e)) this.scrollTo(start.offset + (e.clientY - start.y) * scale);
-            },
-            { signal: drag.signal }
-          );
-          for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
-            this.svg.addEventListener(end, (e) => own(e) && drag.abort(), { signal: drag.signal });
-          }
-        },
-        { signal }
-      );
-      (_a = this.svg.querySelector(".cv-lines")) == null ? void 0 : _a.addEventListener(
-        "focusin",
-        (event) => {
-          var _a2, _b;
-          const line = Number((_a2 = event.target.dataset) == null ? void 0 : _a2.line);
-          if (!((_b = this.g) == null ? void 0 : _b.codeView) || Number.isNaN(line)) return;
-          this.scrollTo(follow(this.g, line, this.scroll.offset));
-        },
-        { signal }
-      );
+    get scroll() {
+      return this.scroller.scroll;
     }
     dispose() {
-      var _a;
-      this.listening.abort();
-      (_a = this.drag) == null ? void 0 : _a.abort();
+      this.scroller.dispose();
       this.onScroll = null;
-      if (this.frame) cancelAnimationFrame(this.frame);
-      this.frame = 0;
-    }
-    /** Line targets glide with the code as it follows the step, so each stays over its line. */
-    glideLines(scroll) {
-      var _a;
-      (_a = this.lineScroll.querySelector(":scope > animateTransform")) == null ? void 0 : _a.remove();
-      const shift = scroll ? scroll.to - scroll.from : 0;
-      if (shift) this.lineScroll.insertAdjacentHTML("beforeend", scrollGlide(shift));
-    }
-    /** The step's code scroll: following its line unless the reader scrolled during it. */
-    scrollFor(index, line, animate) {
-      const g = this.g;
-      const lines = this.svg.querySelector(".cv-lines");
-      if (!g.codeView) {
-        this.scroll = { offset: 0, manual: false, index };
-        lines == null ? void 0 : lines.removeAttribute("clip-path");
-        return void 0;
-      }
-      lines == null ? void 0 : lines.setAttribute("clip-path", `url(#${this.clipId})`);
-      const from = this.scroll.offset;
-      if (index !== this.scroll.index) this.scroll.manual = false;
-      if (!this.scroll.manual) this.scroll.offset = follow(g, line, from);
-      this.scroll.offset = Math.min(this.scroll.offset, g.codeView.maxScroll);
-      this.scroll.index = index;
-      const to = this.scroll.offset;
-      return { from: animate && !this.scroll.manual ? from : to, to, clip: this.clipId };
     }
     readPalette() {
       const style = getComputedStyle(this.root);
@@ -6350,7 +6620,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const steps = this.m.steps;
       const step = steps[opts.index];
       const prev = opts.index ? steps[opts.index - 1] : null;
-      const scroll = this.scrollFor(opts.index, step.line, opts.animate);
+      const scroll = this.scroller.scrollFor(opts.index, step.line, opts.animate);
       const g = scroll ? scrolledBy(this.g, scroll.to) : this.g;
       const c = {
         m: this.m,
@@ -6377,7 +6647,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.svg.style.maxWidth = `min(100%, ${Math.max(1, maxWidth)}px)`;
       this.scene.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + this.view.scene(ctx);
       placeLineTargets(g, this.lines);
-      this.glideLines(scroll);
+      this.scroller.glideLines(scroll);
       this.finishPaths();
       this.seek(0);
       return { description: (this.view.describe ?? describe$1)(ctx) };
@@ -6778,6 +7048,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       this.clock.pause();
     }
     disconnect() {
+      this.hover.dispose();
       this.stage.dispose();
       this.pause();
       this.hostShell.disconnect();
@@ -7122,7 +7393,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       traceTime: (ms) => `Traced in ${ms} ms`,
       emptyPlaceholder: "Write a C++ snippet on the left and press Visualize.",
       turnOn: (flag) => `Turn on ${flag}`,
-      needsFlag: (flag, causeName) => causeName === "IllFormed" ? `; with ${flag} on, the trace shows why` : `; switch to ${flag} to trace this snippet`
+      needsFlag: (flag, causeName) => causeName === "IllFormed" ? `; with ${flag} on, the trace shows why` : `; switch to ${flag} to trace this snippet`,
+      errorPrefix: (kind) => kind === "IllFormed" ? "This example does not compile: " : "This example is not supported by the tracer: "
     },
     ru: {
       title: "Песочница памяти и раскладки C++",
@@ -7146,17 +7418,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       traceTime: (ms) => `Готово за ${ms} мс`,
       emptyPlaceholder: "Введите фрагмент C++ слева и нажмите «Визуализировать».",
       turnOn: (flag) => `Включить «${flag}»`,
-      needsFlag: (flag, causeName) => causeName === "IllFormed" ? `; если включить «${flag}», трасса покажет причину` : `; переключитесь на «${flag}», чтобы трассировать этот фрагмент`
+      needsFlag: (flag, causeName) => causeName === "IllFormed" ? `; если включить «${flag}», трасса покажет причину` : `; переключитесь на «${flag}», чтобы трассировать этот фрагмент`,
+      errorPrefix: (kind) => kind === "IllFormed" ? "Этот пример не компилируется: " : "Этот пример не поддерживается трассировщиком: "
     }
   };
-  function getLang() {
-    return (document.documentElement.lang || "").toLowerCase().startsWith("ru") ? "ru" : "en";
-  }
-  function getTheme() {
-    const theme = document.documentElement.dataset.theme;
-    if (theme === "light" || theme === "dark") return theme;
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  }
   function formatMb(bytes) {
     return (bytes / (1024 * 1024)).toFixed(1);
   }
@@ -7175,7 +7440,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (queryTheme === "light" || queryTheme === "dark") {
       document.documentElement.dataset.theme = queryTheme;
     } else if (!document.documentElement.dataset.theme) {
-      document.documentElement.dataset.theme = getTheme();
+      document.documentElement.dataset.theme = themeName();
     }
     const queryLang = params2.get("lang");
     if (queryLang === "en" || queryLang === "ru") {
@@ -7280,12 +7545,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const url = new URL(window.location.href);
       state.source = editor.value;
       writeState(url.searchParams, state);
-      url.searchParams.set("theme", getTheme());
-      url.searchParams.set("lang", getLang());
+      url.searchParams.set("theme", themeName());
+      url.searchParams.set("lang", langName());
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
     function handleProgress(progress) {
-      const copy = UI_COPY[getLang()];
+      const copy = UI_COPY[langName()];
       wasmStatusBox.dataset.state = progress.phase;
       if (progress.phase === "checking-cache") {
         wasmStatusText.textContent = copy.checkingCache;
@@ -7301,7 +7566,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     function populatePresets() {
-      const lang = getLang();
+      const lang = langName();
       const copy = UI_COPY[lang];
       const matched = matchingPreset({ source: editor.value, template: state.template });
       presetSelect.innerHTML = "";
@@ -7325,8 +7590,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       presetSelect.value = matched ? matched.id : CUSTOM_PRESET_ID;
     }
     function renderStrings() {
-      const lang = getLang();
-      const theme = getTheme();
+      const lang = langName();
+      const theme = themeName();
       const copy = UI_COPY[lang];
       titleEl.textContent = copy.title;
       subtitleEl.textContent = copy.subtitle;
@@ -7365,17 +7630,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     function renderError() {
       const err = lastError;
-      const lang = getLang();
+      const lang = langName();
+      const copy = UI_COPY[lang];
       if (err instanceof NeedsFlag && isFlag(err.flag) && takesFlag(state.template, err.flag)) {
         const flag = err.flag;
         const label = FLAGS[flag].label[lang];
-        errorBox.replaceChildren(`${err.causeName}: ${err.diagnostic}`);
+        errorBox.replaceChildren(`${copy.errorPrefix(err.causeName)}${err.diagnostic}`);
         if (errorSource !== editor.value) return;
-        errorBox.append(UI_COPY[lang].needsFlag(label, err.causeName));
+        errorBox.append(copy.needsFlag(label, err.causeName));
         const button = document.createElement("button");
         button.type = "button";
         button.className = "pg-btn pg-error-action";
-        button.textContent = UI_COPY[lang].turnOn(label);
+        button.textContent = copy.turnOn(label);
         button.addEventListener("click", () => {
           var _a;
           (_a = flagBtns.get(flag)) == null ? void 0 : _a.focus();
@@ -7384,8 +7650,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         errorBox.append(button);
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
-      const prefix = err instanceof IllFormed ? lang === "ru" ? "Этот пример не компилируется: " : "This example does not compile: " : err instanceof Unsupported ? lang === "ru" ? "Этот пример не поддерживается трассировщиком: " : "This example is not supported by the tracer: " : "";
+      const message = err instanceof NeedsFlag ? err.diagnostic : err instanceof Error ? err.message : String(err);
+      const kind = err instanceof NeedsFlag ? err.causeName : err instanceof IllFormed ? "IllFormed" : err instanceof Unsupported ? "Unsupported" : null;
+      const prefix = kind ? copy.errorPrefix(kind) : "";
       errorBox.replaceChildren(`${prefix}${message}`);
     }
     function clearVisualization() {
@@ -7477,10 +7744,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       syncUrl();
       void run();
     });
-    let activeTheme = getTheme();
-    let activeLang = getLang();
+    let activeTheme = themeName();
+    let activeLang = langName();
     function applyThemeChange() {
-      const next = getTheme();
+      const next = themeName();
       if (next === activeTheme) return;
       activeTheme = next;
       currentView == null ? void 0 : currentView.refresh();
@@ -7488,7 +7755,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       syncUrl();
     }
     function applyLangChange() {
-      const next = getLang();
+      const next = langName();
       if (next === activeLang) return;
       activeLang = next;
       renderStrings();
@@ -7508,12 +7775,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     themeBtn.addEventListener("click", () => {
-      const next = getTheme() === "dark" ? "light" : "dark";
+      const next = themeName() === "dark" ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       applyThemeChange();
     });
     langBtn.addEventListener("click", () => {
-      const next = getLang() === "en" ? "ru" : "en";
+      const next = langName() === "en" ? "ru" : "en";
       document.documentElement.lang = next;
       applyLangChange();
     });
@@ -7559,7 +7826,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const cleared = await client.clearCache();
       lastLoadMeta = null;
       wasmStatusBox.dataset.state = "idle";
-      wasmStatusText.textContent = UI_COPY[getLang()].cacheCleared;
+      wasmStatusText.textContent = UI_COPY[langName()].cacheCleared;
       return cleared;
     }
     clearCacheBtn.addEventListener("click", () => {

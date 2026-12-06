@@ -28,6 +28,24 @@ export function inContext(step: TraceStep, span: Span): boolean {
   return Boolean(step.expr) && (span[1] <= step.expr![0] || span[0] >= step.expr![1]);
 }
 
+/** The previous step's line number when this animated step moved to another line, else null. */
+export function previousLine(c: SceneContext): number | null {
+  return c.animate && c.prev !== null && c.prev.line !== c.step.line ? c.prev.line : null;
+}
+
+/** Per-object WeakMap memoizer for derived per-model view data. */
+export function weakMemo<K extends object, V>(compute: (key: K) => V): (key: K) => V {
+  const cache = new WeakMap<K, V>();
+  return key => {
+    let value = cache.get(key);
+    if (value === undefined) {
+      value = compute(key);
+      cache.set(key, value);
+    }
+    return value;
+  };
+}
+
 export function dim(c: SceneContext, name: string, markup: string): string {
   const { focus } = c;
   const on = focus.now.has(name);

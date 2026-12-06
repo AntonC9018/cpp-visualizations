@@ -1,18 +1,31 @@
 // Function execution view: stack frames, suspended callers, and the call choreography (#92).
 import { codeName } from '../../core/arrays.ts';
-import type { Span, Suspended, TraceOperation, TraceStep } from '../../core/trace_format.ts';
+import { type Span, type Suspended, type TraceOperation, type TraceStep, escapeRegExp } from '../../core/trace_format.ts';
 import { animateMotion, animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
 import { type PreparedModel, arrival, copies, fills, departure, returnTiming, scoped, stepSeconds } from '../model.ts';
 import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_panel.ts';
 import { transfers, valueToken } from '../parts/flights.ts';
-import { type SceneContext, dim } from '../parts/focus.ts';
+import { type SceneContext, dim, previousLine, weakMemo } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { gaps, memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
 import { type CopyFlight, colored, exprBackground, pane, replaceSpan } from '../parts/pane.ts';
-import { animateAttr, animated, fade, format, hide, rect, round, show, text } from '../svg.ts';
+import {
+  animateAttr,
+  animated,
+  arrowhead,
+  esc,
+  fade,
+  format,
+  hatchPattern,
+  hide,
+  rect,
+  round,
+  swapAt,
+  text,
+} from '../svg.ts';
 import { describe as describeStep } from './default.ts';
 import type { TraceView } from './index.ts';
 
@@ -38,11 +51,7 @@ interface Shown {
 
 const frameOfKey = (name: string): string => frameOfName({ name });
 
-const shownCache = new WeakMap<PreparedModel, Shown[]>();
-
-function activations(m: PreparedModel): Shown[] {
-  const cached = shownCache.get(m);
-  if (cached) return cached;
+const activations = weakMemo<PreparedModel, Shown[]>(m => {
   const depth = new Map(m.frames.map(frame => [frame.id, frame.depth]));
   const occupant: string[] = ['main'];
   const live = new Set(['main']);
@@ -84,21 +93,13 @@ function activations(m: PreparedModel): Shown[] {
     for (const id of occupant) if (id) frames.set(id, live.has(id) ? 'live' : 'dead');
     out.push({ frames, entered: new Set(entered), ghosts, stale });
   }
-  shownCache.set(m, out);
   return out;
-}
-
-const paramsCache = new WeakMap<PreparedModel, Set<string>>();
+});
 
 /** The keys of every parameter, which show from allocation, before their frame is entered. */
-function params(m: PreparedModel): Set<string> {
-  let set = paramsCache.get(m);
-  if (!set) {
-    set = new Set(m.trace.variables.filter(v => v.param).map(v => scoped(v.name, v.frame)));
-    paramsCache.set(m, set);
-  }
-  return set;
-}
+const params = weakMemo<PreparedModel, Set<string>>(
+  m => new Set(m.trace.variables.filter(v => v.param).map(v => scoped(v.name, v.frame)))
+);
 
 /** Whether a cell or group named `name` shows at `shown`. */
 function visible(m: PreparedModel, shown: Shown, name: string): boolean {
@@ -274,7 +275,7 @@ function ghosts(c: SceneContext): string {
     const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
     return markup +
       `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
-      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${value}</text>`;
+      `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
   };
   let out = '';
   for (const leaf of g.leaves) {
@@ -293,18 +294,13 @@ function ghosts(c: SceneContext): string {
 }
 
 let idSeq = 0;
-const ids = new WeakMap<SceneContext['m'], string>();
+const modelId = weakMemo<PreparedModel, string>(() => `cv-calls-${++idSeq}`);
 /** A document-unique id for this player's `kind` of definition. */
-const sceneId = (c: SceneContext, kind: string): string => {
-  let id = ids.get(c.m);
-  if (!id) ids.set(c.m, (id = `cv-calls-${++idSeq}`));
-  return `${id}-${kind}`;
-};
+const sceneId = (c: SceneContext, kind: string): string => `${modelId(c.m)}-${kind}`;
 const hatchId = (c: SceneContext): string => sceneId(c, 'stale');
 
 const hatch = (c: SceneContext): string =>
-  `<defs><pattern id="${hatchId(c)}" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
-  `<line x1="4.5" y1="0" x2="4.5" y2="9" stroke="${c.P.deadStroke}" stroke-width="2"/></pattern></defs>`;
+  `<defs>${hatchPattern(hatchId(c), 9, c.P.deadStroke, 2)}</defs>`;
 
 /** A step whose cells over stale memory show what it holds as a ghost, not `?` or nothing. */
 function unghosted(c: SceneContext): SceneContext {
@@ -387,19 +383,31 @@ function cells(raw: SceneContext): string {
   );
 }
 
+/** Top-level scalar and struct parameter boxes belonging to `frame`. */
+function frameParamBoxes(
+  m: PreparedModel,
+  g: Geometry,
+  frame: string
+): { leaves: Geometry['leaves']; groups: Geometry['groups'] } {
+  const frameParams = params(m);
+  return {
+    leaves: g.leaves.filter(leaf => frameOfKey(leaf.name) === frame && !leaf.group && frameParams.has(leaf.name)),
+    groups: g.groups.filter(group => frameOfKey(group.name) === frame && !group.parent && frameParams.has(group.name)),
+  };
+}
+
 /** Highlight newly created parameter cells and struct parameters for their frame during `alloc`. */
 function paramHighlights(c: SceneContext): string {
-  const { g, op } = c;
+  const { m, g, op } = c;
   if (op?.kind !== 'alloc') return '';
+  const { leaves, groups } = frameParamBoxes(m, g, op.frame);
   let out = '';
-  for (const leaf of g.leaves) {
-    if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
+  for (const leaf of leaves) {
     out +=
       `<rect x="${round(leaf.x + 2)}" y="${round(leaf.y + 2)}" width="${round(leaf.w - 4)}" height="${round(leaf.h - 4)}" fill="${leaf.color}" opacity="0.22"/>` +
       `<rect x="${round(leaf.x + 1.5)}" y="${round(leaf.y + 1.5)}" width="${round(leaf.w - 3)}" height="${round(leaf.h - 3)}" fill="none" stroke="${leaf.color}" stroke-width="3"/>`;
   }
-  for (const group of g.groups) {
-    if (frameOfKey(group.name) !== op.frame || group.parent) continue;
+  for (const group of groups) {
     out +=
       `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="${group.color}" opacity="0.16"/>` +
       `<rect x="${round(group.x - 4)}" y="${round(group.y - 4)}" width="${round(group.w + 8)}" height="${round(group.h + 8)}" rx="6" fill="none" stroke="${group.color}" stroke-width="3"/>`;
@@ -425,8 +433,7 @@ const codeX = (g: Geometry, line: number, col: number): number => {
 
 /** The span of a function name before `(` in a source or pane line. */
 function fnNameSpan(source: string, fn: string): Span | null {
-  const escaped = fn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`\\b(${escaped})(?=\\s*\\()`).exec(source);
+  const match = new RegExp(`\\b(${escapeRegExp(fn)})(?=\\s*\\()`).exec(source);
   return match && match.index !== undefined ? [match.index, match.index + fn.length] : null;
 }
 
@@ -511,17 +518,19 @@ function beams(c: SceneContext): string {
   // A box on each row the parameters wrap onto; the beams leave the last one's end.
   const boxes = spanBoxes(g, frame.line, span);
   if (!boxes.length) return '';
-  let out = boxes
+  const paramBoxes = boxes
     .map(([x, y, w, h]) => `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="6" fill="${P.write}" fill-opacity="0.12" stroke="${P.write}" stroke-width="2"/>`)
     .join('');
+  let out = c.scroll ? `<g clip-path="url(#${c.scroll.clip})">${paramBoxes}</g>` : paramBoxes;
   const [bx, by, bw, bh] = boxes.at(-1)!;
-  for (const leaf of g.leaves) {
-    if (frameOfKey(leaf.name) !== op.frame || leaf.group) continue;
-    out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(leaf.x + leaf.w / 2)} ${round(leaf.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
-  }
-  for (const group of g.groups) {
-    if (frameOfKey(group.name) !== op.frame || group.parent) continue;
-    out += `<path d="M ${round(bx + bw + 1)} ${round(by + bh / 2)} L ${round(group.x + group.w / 2)} ${round(group.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
+  const offWindow = c.scroll !== undefined && (by + bh < g.code.y || by > g.code.y + g.code.h);
+  const startX = offWindow ? g.code.x + g.code.w : bx + bw + 1;
+  const startY = c.scroll !== undefined
+    ? Math.max(g.code.y + 8, Math.min(g.code.y + g.code.h - 8, by + bh / 2))
+    : by + bh / 2;
+  const { leaves, groups } = frameParamBoxes(m, g, op.frame);
+  for (const box of [...leaves, ...groups]) {
+    out += `<path d="M ${round(startX)} ${round(startY)} L ${round(box.x + box.w / 2)} ${round(box.y)}" stroke="${P.write}" stroke-width="1.6" opacity="0.6" fill="none"/>`;
   }
   return `<g opacity="0">${fade(0, 1, 0.25, 0.28)}${fade(1, 0, 0.35, T.alloc - 0.1)}${out}</g>`;
 }
@@ -551,7 +560,7 @@ function jumps(c: SceneContext): string {
       `M ${round(x)} ${round(from)} C ${round(bend)} ${round(from)}, ${round(bend)} ${round(to)}, ` +
       `${round(level)} ${round(to)} H ${round(tip - HEAD + 1)}`;
     const arc = `<path d="${d}" fill="none" stroke="${P.read}" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.75"/>`;
-    const head = `<path d="M ${-HEAD} -4.5 L 0 0 L ${-HEAD} 4.5 Z" fill="${P.read}" transform="translate(${round(tip)} ${round(to)})"/>`;
+    const head = arrowhead(tip, to, 0, P.read, HEAD, 4.5);
     const fresh = c.animate && op?.kind === 'enter' && op.frame === callee.id;
     if (!fresh) {
       out += arc + head;
@@ -597,7 +606,7 @@ function implicitReturn(c: SceneContext): string {
   const pill =
     `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" ` +
     `fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/>` +
-    `<text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${label}</text>`;
+    `<text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${esc(label)}</text>`;
   return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill}</g>` : pill;
 }
 
@@ -712,8 +721,9 @@ function stackTethers(c: SceneContext): string {
     .map((s, k) => {
       const at = slot(g, stack.length, k);
       const mid = at.y + at.h / 2;
-      const x = round(right + 14 + 4 * k);
-      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(at.x)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      const x = round(right + (g.stacked ? 12 + 3 * k : 14 + 4 * k));
+      const destX = g.stacked ? at.x + at.w : at.x;
+      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(destX)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
     })
     .join('');
 }
@@ -798,8 +808,7 @@ function callPane(c: SceneContext): string {
       : pane({ ...c, op: null, prev: null }, false);
     return (
       `<g class="cv-pane">${rect(g.pane.x, g.pane.y, g.pane.w, g.pane.h, c.P.pane)}</g>` +
-      `<g>${hide(landed)}${previousPane(c)}</g>` +
-      `<g opacity="0">${show(landed)}${arrived}</g>`
+      swapAt(landed, previousPane(c), arrived)
     );
   }
   const pill = copying ? implicitReturnGeom(c) : null;
@@ -828,9 +837,7 @@ function highlightSpans(c: SceneContext): { span?: Span; oldSpan?: Span } {
 }
 
 export function scene(c: SceneContext): string {
-  const { step, prev, animate } = c;
-  const lineChanged = animate && prev !== null && prev.line !== step.line;
-  const oldLine = lineChanged && prev ? prev.line : null;
+  const oldLine = previousLine(c);
   return (
     hatch(c) +
     code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) +

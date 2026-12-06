@@ -15,7 +15,6 @@ import {
   type ByteVariableState,
   hatchDefs,
   renderByteMemory,
-  scaledAt,
 } from '../parts/byte_memory.ts';
 import { flight } from '../anim/flight.ts';
 import { animateTransform } from '../anim/track.ts';
@@ -23,11 +22,11 @@ import { CHAR, T } from '../constants.ts';
 import { type PreparedModel, arrival, copies, copyBegin, opSeconds, stepSeconds } from '../model.ts';
 import { code, tether } from '../parts/code_panel.ts';
 import { transfers } from '../parts/flights.ts';
-import { type SceneContext, typeColour } from '../parts/focus.ts';
+import { type SceneContext, previousLine, typeColour, weakMemo } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { output } from '../parts/output.ts';
 import { pane } from '../parts/pane.ts';
-import { fade, hide, rect, round, show, text } from '../svg.ts';
+import { arrowhead, fade, hide, pulseAbout, rect, round, show, swapAt, text } from '../svg.ts';
 import type { TraceView } from './index.ts';
 
 /** The integer type of a spelling; a valid bits trace types every part with an integer. */
@@ -253,11 +252,7 @@ interface WorkbenchExtent {
   cardOffset: number;
 }
 
-const extents = new WeakMap<PreparedModel, WorkbenchExtent>();
-
-function workbenchExtent(m: PreparedModel): WorkbenchExtent {
-  let extent = extents.get(m);
-  if (extent) return extent;
+const workbenchExtent = weakMemo<PreparedModel, WorkbenchExtent>(m => {
   const sizes = m.leaves.map(l => l.size);
   let labelChars = 0;
   let arcs = 0;
@@ -277,10 +272,8 @@ function workbenchExtent(m: PreparedModel): WorkbenchExtent {
     }
   }
   const cardOffset = arcs > 0 ? ARC_CARD_OFFSET + (arcs - 1) * ARC_RISE : BASE_CARD_OFFSET;
-  extent = { bytes: Math.max(1, ...sizes), labelChars, cardOffset };
-  extents.set(m, extent);
-  return extent;
-}
+  return { bytes: Math.max(1, ...sizes), labelChars, cardOffset };
+});
 
 interface ByteInk {
   bits: string;
@@ -319,8 +312,7 @@ function signFrame(b: Bench, x: number, yBits: number, stroke: string, fill = 'n
 
 /** Triangle arrowhead whose tip sits at (tipX, tipY), rotated to match direction (dx, dy). */
 function arrowheadAt(tipX: number, tipY: number, dx: number, dy: number, color: string): string {
-  const deg = round((Math.atan2(dy, dx) * 180) / Math.PI);
-  return `<path d="M -10 -5 L 0 0 L -10 5 Z" fill="${color}" transform="translate(${round(tipX)} ${round(tipY)}) rotate(${deg})"/>`;
+  return arrowhead(tipX, tipY, (Math.atan2(dy, dx) * 180) / Math.PI, color);
 }
 
 function workbench(c: SceneContext): string {
@@ -361,8 +353,7 @@ function workbenchInner(c: SceneContext): string {
 
   const reveal = (at: number, markup: string): string =>
     animate && at > 0 ? `<g opacity="0">${fade(0, 1, 0.22, at)}${markup}</g>` : markup;
-  const swap = (at: number, before: string, after: string): string =>
-    animate ? `<g>${hide(at)}${before}</g><g opacity="0">${show(at)}${after}</g>` : after;
+  const swap = (at: number, before: string, after: string): string => swapAt(at, before, after, animate);
   const result = (at: number, textLabel: string, color: string): string =>
     reveal(at, text(rightAnchor + RESULT_GAP, yRes, textLabel, RESULT_FONT, color));
   /** Bytes of `value` (MSB first) laid out right-aligned. */
@@ -471,7 +462,7 @@ function workbenchInner(c: SceneContext): string {
       const lit =
         signFrame(wb, bx, yBits, ext.stroke, ext.fill) + drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol, msb: ext.stroke });
       const plain = drawByte(wb, bx, yBits, yHex, b, { bits: P.fg, hex: toCol });
-      out += animate ? swap(litAt, plain, scaledAt(msbX, yBits - 8, lit, litAt)) : lit;
+      out += animate ? swap(litAt, plain, pulseAbout(msbX, yBits - 8, lit, litAt)) : lit;
     });
 
     const extCount = toBytes.length - fromBytes.length;
@@ -512,7 +503,7 @@ function workbenchInner(c: SceneContext): string {
           `<circle r="10" fill="${ext.fill}" stroke="${ext.stroke}" stroke-width="1.6"/>` +
           text(0, 5, String(act.signBit), 15, ext.stroke, 'middle'),
       });
-      out += `<g opacity="0">${show(land)}${scaledAt(tipX, yBits, copy, land)}</g>`;
+      out += `<g opacity="0">${show(land)}${pulseAbout(tipX, yBits, copy, land)}</g>`;
     }
     if (arcs) out += `<g>${fade(1, 0, 0.32, doneAt + 0.35)}${arcs}</g>`;
     return out + result(doneAt, label, toCol);
@@ -524,10 +515,9 @@ function workbenchInner(c: SceneContext): string {
 }
 
 function bitsScene(c: SceneContext): string {
-  const { step, prev, animate, P } = c;
+  const { animate, P } = c;
   const { defs, padId } = hatchDefs(P);
-  const lineChanged = animate && prev !== null && prev.line !== step.line;
-  const oldLine = lineChanged && prev ? prev.line : null;
+  const oldLine = previousLine(c);
   return (
     defs +
     code(c, oldLine) +

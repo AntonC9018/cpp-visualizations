@@ -21,7 +21,6 @@ import {
   flushAddressSegments,
   hatchDefs,
   renderByteMemory,
-  scaledAt,
   transientReadHighlight,
   transientWriteHighlight,
 } from '../parts/byte_memory.ts';
@@ -31,11 +30,11 @@ import { CHAR, LABEL } from '../constants.ts';
 import { type PreparedModel, arrival, copies, departure, opSeconds, stepSeconds } from '../model.ts';
 import { code, tether } from '../parts/code_panel.ts';
 import { transfers } from '../parts/flights.ts';
-import type { SceneContext } from '../parts/focus.ts';
+import { type SceneContext, previousLine } from '../parts/focus.ts';
 import { routedArrows } from '../parts/links.ts';
 import { output } from '../parts/output.ts';
 import { pane } from '../parts/pane.ts';
-import { fade, hide, rect, round, show, text } from '../svg.ts';
+import { fade, pulseAbout, rect, round, show, swapAt, text } from '../svg.ts';
 import type { TraceView } from './index.ts';
 
 function pill(
@@ -326,10 +325,7 @@ function punReticle(
         breached = drawHudReticle(bx, by, bw, bh, opCol, P.error, splitX, openLeft, openRight);
       }
       const triggerAt = isPunRead ? dep : at;
-      inner =
-        animate && ptr.ubTriggeredNow && (isPunWrite || isPunRead)
-          ? `<g>${hide(triggerAt)}${calm}</g><g opacity="0">${show(triggerAt)}${breached}</g>`
-          : breached;
+      inner = swapAt(triggerAt, calm, breached, Boolean(animate && ptr.ubTriggeredNow && (isPunWrite || isPunRead)));
     } else {
       const col = ptr.windowActive ? opCol : pCol;
       inner = drawHudReticle(bx, by, bw, bh, col, col, null, openLeft, openRight);
@@ -351,7 +347,7 @@ function punReticle(
         }) +
         `<g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g></g>`;
     } else if (isDeref) {
-      wrapped = scaledAt(cx, cy, inner, at - 0.18);
+      wrapped = pulseAbout(cx, cy, inner, at - 0.18);
     }
     out += wrapped;
   }
@@ -393,10 +389,9 @@ function punningArrows(
 
 function punningScene(c: SceneContext): string {
   const sim = simulatePunningTrace(c.m.trace, c.index, c.littleEndian);
-  const { g, P, animate, op, step, prev } = c;
+  const { g, P, animate, op, step } = c;
   const { defs, padId, ubId } = hatchDefs(P);
-  const lineChanged = animate && prev !== null && prev.line !== step.line;
-  const oldLine = lineChanged && prev ? prev.line : null;
+  const oldLine = previousLine(c);
 
   const byteW = g.byteWidth;
   const cellH = g.leaves[0]?.h ?? BYTE_CELL_HEIGHT;

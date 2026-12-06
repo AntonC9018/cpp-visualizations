@@ -11,9 +11,11 @@ import { PRESETS } from '../src/browser/presets.ts';
 import { Unsupported } from '../src/core/errors.ts';
 import {
   DEFAULT_TEMPLATE,
+  EXECUTION_TRACE_LABEL,
   FLAG_NAMES,
   PLAYGROUND_FLAG_NAMES,
   TEMPLATE_NAMES,
+  TEMPLATES,
   flagsFor,
   flagsOf,
   parseSettings,
@@ -42,6 +44,8 @@ describe('SettingsTests', () => {
       template: 'expression-timeline',
       flags: { decoy: true, unsupported: true },
     });
+    assert.deepEqual(TEMPLATES['expression-timeline'].label, EXECUTION_TRACE_LABEL);
+    assert.equal(TEMPLATES['expression-timeline'].label.ru, 'Выполнение по шагам');
   });
 
   test('a_view_keeps_flags_across_templates_but_traces_with_those_taken', () => {
@@ -160,6 +164,33 @@ describe('SettingsReachEveryEntryPoint', () => {
     const ok = traceNatively('int s = 0;\nfor (int i = 0; i < 3; i++) s += i;', { template: 'expression-timeline', flags: { decoy: true, unsupported: true } });
     assert.equal(ok.kind, 'decoy');
     assert.equal(ok.reason, 'unsupported');
+    // Valid C++ using std::array + backslash splice (hits assertCompiles raw fallback) succeeds
+    const withArray = traceNatively('std::array<int, 2> a = {1, \\\n2};', {
+      template: 'expression-timeline',
+      flags: { decoy: true, unsupported: true },
+    });
+    assert.equal(withArray.kind, 'decoy');
+    assert.equal(withArray.reason, 'unsupported');
+    // Plain decoy also falls back to raw compile check when SourceFile rejects a construct
+    const badSplice = traceNatively('int x = \\\n;', {
+      template: 'expression-timeline',
+      flags: { decoy: true },
+    });
+    assert.equal(badSplice.kind, 'decoy');
+    assert.equal(badSplice.reason, 'ill-formed');
+    // Caller accept() rejections (e.g. too many variables) are accepted as decoy unsupported
+    const rejectedByAccept = traceNatively(
+      'int a = 1;\nint b = a;\nint c = b;\nint d = c;\nint e = d;\nint f = e;',
+      { template: 'expression-timeline', flags: { decoy: true, unsupported: true } },
+      {
+        accept: traced => {
+          if (traced.variables.length > 5) throw new Unsupported('too many variables');
+        },
+      }
+    );
+    assert.equal(rejectedByAccept.kind, 'decoy');
+    assert.equal(rejectedByAccept.reason, 'unsupported');
+    assert.match(rejectedByAccept.diagnostic, /too many variables/);
   });
 
   test('a_preset_link_brings_its_flags_unless_the_link_says_otherwise', () => {
@@ -167,5 +198,101 @@ describe('SettingsReachEveryEntryPoint', () => {
     const [flag] = Object.keys(preset.settings.flags);
     assert.deepEqual(readState(new URLSearchParams({ preset: preset.id })).flags, preset.settings.flags);
     assert.deepEqual(readState(new URLSearchParams({ preset: preset.id, [flag]: '0' })).flags, {});
+  });
+
+  test('russian_discovery_uses_shared_execution_trace_summary_for_real_and_decoy_tags', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'discover-ru-'));
+    try {
+      writeFileSync(
+        join(repo, 'course-publishing.json'),
+        JSON.stringify({
+          languages: [{ code: 'ru', root: 'ru' }],
+          visualizations: { roots: ['ru/labs'] },
+        })
+      );
+      mkdirSync(join(repo, 'ru/labs'), { recursive: true });
+      const lesson = join(repo, 'ru/labs', 'a.md');
+      writeFileSync(
+        lesson,
+        '### 1. Bad\n\n```cpp\nconst int a = 1;\na = 2;\n```\n\n' +
+          '### 2. Good\n\n```cpp\nint a = 1;\nint b = a;\n```\n'
+      );
+      // Tag bottom-up so the earlier line number stays unchanged.
+      discover(repo, { tag: ['ru/labs/a.md:10'] });
+      discover(repo, { tag: ['ru/labs/a.md:3'], flags: { decoy: true } });
+      const updated = readFileSync(lesson, 'utf8');
+      assert.equal(updated.match(/<summary>Выполнение по шагам<\/summary>/g)?.length, 2);
+      assert.match(updated, /<!-- <visualization decoy> -->/);
+      assert.match(updated, /<!-- <visualization> -->/);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('generate_cli_enforces_decoy_and_decoy_unsupported_semantics', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'decoy-cli-'));
+    try {
+      const badPath = join(directory, 'bad.cpp');
+      writeFileSync(badPath, 'int x = 1;\nint* p = x;\n');
+      const run = (args: string[]) => {
+        let stdout = '';
+        let stderr = '';
+        const status = main(args, {
+          stdout: { write: chunk => (stdout += chunk) },
+          stderr: { write: chunk => (stderr += chunk) },
+        });
+        return { status, stdout, stderr };
+      };
+      // Non-compiling snippet with --decoy --unsupported must fail cleanly.
+      const rejected = run(['trace', '--source', badPath, '--decoy', '--unsupported']);
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /drop unsupported/);
+
+      // Plain --decoy on the same snippet succeeds with reason 'ill-formed'.
+      const illFormed = run(['trace', '--source', badPath, '--decoy']);
+      assert.equal(illFormed.status, 0, illFormed.stderr);
+      const illData = JSON.parse(illFormed.stdout) as { kind: string; reason?: string };
+      assert.equal(illData.kind, 'decoy');
+      assert.equal(illData.reason, 'ill-formed');
+
+      // Valid C++ rejected by applicable() (>5 variables) succeeds under --decoy --unsupported.
+      const crowdedPath = join(directory, 'crowded.cpp');
+      writeFileSync(
+        crowdedPath,
+        'int a = 1;\nint b = a;\nint c = b;\nint d = c;\nint e = d;\nint f = e;\n'
+      );
+      const unsupported = run(['trace', '--source', crowdedPath, '--decoy', '--unsupported']);
+      assert.equal(unsupported.status, 0, unsupported.stderr);
+      const unsupData = JSON.parse(unsupported.stdout) as { kind: string; reason?: string; diagnostic: string };
+      assert.equal(unsupData.kind, 'decoy');
+      assert.equal(unsupData.reason, 'unsupported');
+      assert.match(unsupData.diagnostic, /at most 5 variables/);
+
+      // Valid C++ that SourceFile rejects goes through the raw compile fallback, which must wrap
+      // fragments in a fallback `main()` and leave whole programs alone.
+      const expectUnsupportedDecoy = (name: string, source: string): void => {
+        const path = join(directory, `${name}.cpp`);
+        writeFileSync(path, source);
+        const result = run(['trace', '--source', path, '--decoy', '--unsupported']);
+        assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+        const data = JSON.parse(result.stdout) as { kind: string; reason?: string };
+        assert.equal(data.kind, 'decoy', name);
+        assert.equal(data.reason, 'unsupported', name);
+      };
+      // C++14 digit separators must not hide `main`.
+      expectUnsupportedDecoy('digit-sep', "int n = 1'000;\nint main() {\n    int caf\u00e9 = 2'000;\n    return n + caf\u00e9;\n}\n");
+      // `signed main()` is an existing entry point.
+      expectUnsupportedDecoy('signed-main', 'signed main() {\n    int caf\u00e9 = 2;\n    return caf\u00e9;\n}\n');
+      // `auto main(` inside a comment must not prevent wrapping a valid fragment.
+      expectUnsupportedDecoy('comment-main', '// auto main(\nint x = 1;\\\nx = 2;\n');
+      // `main(` inside a raw string, even past a `)"` that does not close it, is no entry point.
+      expectUnsupportedDecoy('raw-string-main', 'const char* s = R"x( )" int main( )x";\nint caf\u00e9 = 2;\n');
+      // `#include` directives in a fragment must be hoisted out of `main()`.
+      // An `#include` inside a comment stays in it.
+      expectUnsupportedDecoy('commented-include', '/*\n#include "missing.h"\n*/\nint caf\u00e9 = 1;\n');
+      expectUnsupportedDecoy('include-macro', '#include <vector>\n#define N 3\nstd::vector<int> v(N);\n');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

@@ -9,7 +9,20 @@ import { CHAR, LABEL, type Palette } from '../constants.ts';
 import type { FlushRow, Geometry, PlacedLeaf } from '../geometry.ts';
 import { arrival } from '../model.ts';
 import { type SceneContext, dim, typeColour, typeLabel } from './focus.ts';
-import { esc, fade, hide, pulse, rect, round, show, text } from '../svg.ts';
+import {
+  arrowhead,
+  esc,
+  fade,
+  hatchPattern,
+  pulseAbout,
+  rect,
+  round,
+  show,
+  swapAt,
+  text,
+} from '../svg.ts';
+
+export { pulseAbout as scaledAt };
 
 export const BYTE_CELL_HEIGHT = 88;
 export const BYTE_CELL_MAX_HEIGHT = 108;
@@ -71,25 +84,15 @@ export function hatchDefs(P: Palette): { defs: string; padId: string; ubId: stri
   const ubId = `cv-ub-hatch-${uid}`;
   const defs =
     '<defs>' +
-    `<pattern id="${padId}" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
-    `<rect width="10" height="10" fill="${P.deadFill}"/>` +
-    `<line x1="5" y1="0" x2="5" y2="10" stroke="${P.gapStroke}" stroke-width="2.2"/>` +
-    '</pattern>' +
-    `<pattern id="${ubId}" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
-    `<rect width="10" height="10" fill="${P.panel}"/>` +
-    `<rect width="10" height="10" fill="${P.error}" fill-opacity="0.13"/>` +
-    `<line x1="5" y1="0" x2="5" y2="10" stroke="${P.error}" stroke-opacity="0.34" stroke-width="2.6"/>` +
-    '</pattern>' +
+    hatchPattern(padId, 10, P.gapStroke, 2.2, { fill: P.deadFill }) +
+    hatchPattern(ubId, 10, P.error, 2.6, {
+      fill: P.panel,
+      tint: P.error,
+      tintOpacity: 0.13,
+      strokeOpacity: 0.34,
+    }) +
     '</defs>';
   return { defs, padId, ubId };
-}
-
-/** Pulse `inner` about `(cx, cy)` starting at `begin` seconds. */
-export function scaledAt(cx: number, cy: number, inner: string, begin: number): string {
-  return (
-    `<g transform="translate(${round(cx)} ${round(cy)})"><g>${pulse(Math.max(0, begin))}` +
-    `<g transform="translate(${round(-cx)} ${round(-cy)})">${inner}</g></g></g>`
-  );
 }
 
 /** Text whose `?` runs render in `errorColor` (for poisoned hexadecimal values like `0x??????2A`). */
@@ -131,6 +134,25 @@ export function colorPoisonHexInSvg(markup: string, errorColor: string): string 
   );
 }
 
+function transientHighlight(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: string,
+  fadeInAt: number,
+  fadeOutDur: number,
+  fadeOutAt: number,
+  washOpacity: number
+): string {
+  return (
+    `<g opacity="0">${fade(0, 1, 0.15, fadeInAt)}${fade(1, 0, fadeOutDur, fadeOutAt)}` +
+    `<g opacity="${washOpacity}">${rect(x + 2, y + 2, w - 4, h - 4, color, 'none', 0)}</g>` +
+    rect(x + 2, y + 2, w - 4, h - 4, 'none', color, 0, 2.8) +
+    '</g>'
+  );
+}
+
 /** Transient full-height write highlight over `[x, x + w)` during a write arrival. */
 export function transientWriteHighlight(
   x: number,
@@ -140,12 +162,7 @@ export function transientWriteHighlight(
   color: string,
   at: number
 ): string {
-  return (
-    `<g opacity="0">${fade(0, 1, 0.15, Math.max(0, at - 0.25))}${fade(1, 0, 0.3, at + 0.35)}` +
-    `<g opacity="0.2">${rect(x + 2, y + 2, w - 4, h - 4, color, 'none', 0)}</g>` +
-    rect(x + 2, y + 2, w - 4, h - 4, 'none', color, 0, 2.8) +
-    '</g>'
-  );
+  return transientHighlight(x, y, w, h, color, Math.max(0, at - 0.25), 0.3, at + 0.35, 0.2);
 }
 
 /** Transient full-height read highlight over `[x, x + w)` while a read travels to the pane. */
@@ -157,12 +174,7 @@ export function transientReadHighlight(
   color: string,
   at: number
 ): string {
-  return (
-    `<g opacity="0">${fade(0, 1, 0.15, 0)}${fade(1, 0, 0.25, at)}` +
-    `<g opacity="0.18">${rect(x + 2, y + 2, w - 4, h - 4, color, 'none', 0)}</g>` +
-    rect(x + 2, y + 2, w - 4, h - 4, 'none', color, 0, 2.8) +
-    '</g>'
-  );
+  return transientHighlight(x, y, w, h, color, 0, 0.25, at, 0.18);
 }
 
 /** Subtle LSB→MSB byte-order arrow directly beneath a multi-byte integer cell. */
@@ -184,7 +196,7 @@ function byteOrderArrow(
   return (
     `<g opacity="${on ? '0.75' : '0.45'}">` +
     `<line x1="${round(xLow)}" y1="${ay}" x2="${round(xHigh - 6 * dir)}" y2="${ay}" stroke="${arrowCol}" stroke-width="1.5" stroke-linecap="round"/>` +
-    `<path d="M -8 -4 L 0 0 L -8 4 Z" fill="${arrowCol}" transform="translate(${round(xHigh)} ${ay}) rotate(${littleEndian ? 0 : 180})"/>` +
+    arrowhead(xHigh, ay, littleEndian ? 0 : 180, arrowCol, 8, 4) +
     '</g>'
   );
 }
@@ -360,6 +372,17 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
     }
   }
 
+  const hexBadgeBg = (bx: number, hexY: number): string =>
+    rect(
+      bx + byteW / 2 - metrics.hexBadgeW / 2,
+      hexY - metrics.hexBadgeTopOff,
+      metrics.hexBadgeW,
+      metrics.hexBadgeH,
+      P.panel,
+      'none',
+      3
+    );
+
   // 2. Hatched alignment-padding runs (split across wrapped flush rows; collapsed for sparse spans)
   const splitPaddingRuns = paddingRuns(g.leaves, opts.minEndAddress).flatMap(run =>
     flushAddressSegments(g, run.start, run.size)
@@ -384,18 +407,9 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
         if (padState?.corrupted && opts.ubId) {
           const makeHazard = (val: ByteValue): string => {
             const hexText = typeof val === 'number' ? hexByte(val) : '??';
-            const badgeBg = rect(
-              bx + byteW / 2 - metrics.hexBadgeW / 2,
-              hexY - metrics.hexBadgeTopOff,
-              metrics.hexBadgeW,
-              metrics.hexBadgeH,
-              P.panel,
-              'none',
-              3
-            );
             return (
               rect(bx + 1.5, ry + 1.5, byteW - 3, cellH - 3, `url(#${opts.ubId})`, P.error, 0, 1.6) +
-              badgeBg +
+              hexBadgeBg(bx, hexY) +
               text(bx + byteW / 2, hexY, hexText, hexSize, P.error, 'middle')
             );
           };
@@ -406,9 +420,11 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
               ? makeHazard(padState.beforeValue ?? '?')
               : text(bx + byteW / 2, hexY, '??', unknownHexSize, P.grey, 'middle');
             const changed = !padState.corruptedBefore || padState.beforeValue !== padState.value;
-            out +=
-              `<g>${hide(rev)}${beforeMarkup}</g>` +
-              `<g opacity="0">${show(rev)}${changed ? scaledAt(bx + byteW / 2, ry + metrics.hexCenterY, hazard, rev - 0.1) : hazard}</g>`;
+            out += swapAt(
+              rev,
+              beforeMarkup,
+              changed ? pulseAbout(bx + byteW / 2, ry + metrics.hexCenterY, hazard, rev - 0.1) : hazard
+            );
           } else {
             out += hazard;
           }
@@ -471,9 +487,11 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
 
     // Outer variable border
     if (animate && st.corruptedNow) {
-      markup +=
-        `<g>${hide(at)}${rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, 'none', col, 0, 2.8)}</g>` +
-        `<g opacity="0">${show(at)}${rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, 'none', P.error, 0, 3.2)}</g>`;
+      markup += swapAt(
+        at,
+        rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, 'none', col, 0, 2.8),
+        rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, 'none', P.error, 0, 3.2)
+      );
     } else {
       const borderCol = isCorrupted ? P.error : on ? col : P.deadStroke;
       markup += rect(vx + 1.5, vy + 1.5, vw - 3, vh - 3, 'none', borderCol, 0, isCorrupted ? 3.2 : 2.8);
@@ -500,15 +518,9 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
     };
 
     const headerChanged = animate && st.changing && beforeH?.text !== afterH?.text;
-    if (headerChanged) {
-      const swapped =
-        (beforeH !== null ? `<g>${hide(at)}${renderHeader(beforeH, true)}</g>` : '') +
-        `<g opacity="0">${show(at)}${renderHeader(afterH, false)}</g>`;
-      markup += scaledAt(headCx, vy + metrics.headerCenterY, swapped, at - 0.15);
-    } else if (animate && st.corruptedNow) {
-      markup +=
-        (beforeH !== null ? `<g>${hide(at)}${renderHeader(beforeH, true)}</g>` : '') +
-        `<g opacity="0">${show(at)}${renderHeader(afterH, false)}</g>`;
+    if (headerChanged || (animate && st.corruptedNow)) {
+      const swapped = swapAt(at, renderHeader(beforeH, true), renderHeader(afterH, false));
+      markup += headerChanged ? pulseAbout(headCx, vy + metrics.headerCenterY, swapped, at - 0.15) : swapped;
     } else {
       markup += renderHeader(afterH, false);
     }
@@ -525,31 +537,12 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
         if (bval === null) return '';
         if (bval === '?') {
           if (bs.poisoned && !useBefore) {
-            const badgeBg = rect(
-              bx + byteW / 2 - metrics.hexBadgeW / 2,
-              hexY - metrics.hexBadgeTopOff,
-              metrics.hexBadgeW,
-              metrics.hexBadgeH,
-              P.panel,
-              'none',
-              3
-            );
-            return badgeBg + text(bx + byteW / 2, hexY, '??', hexSize, P.error, 'middle');
+            return hexBadgeBg(bx, hexY) + text(bx + byteW / 2, hexY, '??', hexSize, P.error, 'middle');
           }
           return text(bx + byteW / 2, hexY, '??', unknownHexSize, P.grey, 'middle');
         }
         const errNow = Boolean(bs.corrupted && !useBefore);
-        const bg = errNow
-          ? rect(
-              bx + byteW / 2 - metrics.hexBadgeW / 2,
-              hexY - metrics.hexBadgeTopOff,
-              metrics.hexBadgeW,
-              metrics.hexBadgeH,
-              P.panel,
-              'none',
-              3
-            )
-          : '';
+        const bg = errNow ? hexBadgeBg(bx, hexY) : '';
         const byteInk = errNow ? P.error : leaf.kind === 'ptr' ? P.muted : P.fg;
         const size = !errNow && leaf.kind === 'ptr' ? ptrHexSize : hexSize;
         const glyph = text(bx + byteW / 2, hexY, hexByte(bval), size, byteInk, 'middle');
@@ -557,15 +550,9 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
       };
 
       const byteChanged = animate && st.changing && bs.before !== bs.after;
-      if (byteChanged) {
-        const swapped =
-          (bs.before !== null ? `<g>${hide(rev)}${renderByte(bs.before, true)}</g>` : '') +
-          `<g opacity="0">${show(rev)}${renderByte(bs.after, false)}</g>`;
-        hexGroup += scaledAt(bx + byteW / 2, vy + metrics.hexCenterY, swapped, rev - 0.15);
-      } else if (animate && bs.corruptedNow) {
-        hexGroup +=
-          (bs.before !== null ? `<g>${hide(rev)}${renderByte(bs.before, true)}</g>` : '') +
-          `<g opacity="0">${show(rev)}${renderByte(bs.after, false)}</g>`;
+      if (byteChanged || (animate && bs.corruptedNow)) {
+        const swapped = swapAt(rev, renderByte(bs.before, true), renderByte(bs.after, false));
+        hexGroup += byteChanged ? pulseAbout(bx + byteW / 2, vy + metrics.hexCenterY, swapped, rev - 0.15) : swapped;
       } else {
         hexGroup += renderByte(bs.after, false);
       }
@@ -589,9 +576,11 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
     // 3e. Variable name
     const nameY = vy + vh + 34;
     if (animate && st.corruptedNow) {
-      markup +=
-        `<g>${hide(at)}${text(vx + vw / 2, nameY, leaf.label, g.nameSize, col, 'middle')}</g>` +
-        `<g opacity="0">${show(at)}${text(vx + vw / 2, nameY, leaf.label, g.nameSize, P.error, 'middle')}</g>`;
+      markup += swapAt(
+        at,
+        text(vx + vw / 2, nameY, leaf.label, g.nameSize, col, 'middle'),
+        text(vx + vw / 2, nameY, leaf.label, g.nameSize, P.error, 'middle')
+      );
     } else {
       const nameCol = isCorrupted ? P.error : on ? col : P.grey;
       markup += text(vx + vw / 2, nameY, leaf.label, g.nameSize, nameCol, 'middle');

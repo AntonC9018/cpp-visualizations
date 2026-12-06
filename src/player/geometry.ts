@@ -1122,22 +1122,15 @@ function arrange(
         )
       : baseCellH;
 
-  const atLeaf = (memX: number, memY: number, c: ModelLeaf, rowOffset: (name: string) => number): PlacedLeaf => {
+  const placeBox = <T extends ModelLeaf | ModelGroup>(
+    memX: number,
+    memY: number,
+    c: T,
+    rowOffset: (name: string) => number
+  ): Omit<T, 'color' | 'fieldColor'> & PlacedRect & { color: string; fieldColor: string | null } => {
     const span = placed.spans.get(c.name)!;
     return {
-      ...c,
-      x: memX + span[0],
-      y: memY + rowOffset(c.name),
-      w: span[1],
-      h: cellH,
-      color: '',
-      fieldColor: null,
-    };
-  };
-  const atGroup = (memX: number, memY: number, c: ModelGroup, rowOffset: (name: string) => number): PlacedGroup => {
-    const span = placed.spans.get(c.name)!;
-    return {
-      ...c,
+      ...(c as Omit<T, 'color' | 'fieldColor'>),
       x: memX + span[0],
       y: memY + rowOffset(c.name),
       w: span[1],
@@ -1148,8 +1141,8 @@ function arrange(
   };
 
   const probeRowY = (name: string): number => (rowOf.get(name.split('.')[0]) ?? 0) * pitch;
-  const probeLeaves = m.leaves.map(l => atLeaf(0, 0, l, probeRowY));
-  const probeGroups = m.groups.map(s => atGroup(0, 0, s, probeRowY));
+  const probeLeaves: PlacedLeaf[] = m.leaves.map(l => placeBox(0, 0, l, probeRowY));
+  const probeGroups: PlacedGroup[] = m.groups.map(s => placeBox(0, 0, s, probeRowY));
   const probe: LinkProbe = {
     memY: 0,
     rise,
@@ -1188,14 +1181,17 @@ function arrange(
       maxCrossUpFromRow.set(r, Math.max(maxCrossUpFromRow.get(r) ?? 0, count));
     }
   }
+  const flushRowOverhead = (r: number, sameBase: number): number => {
+    const same = sameRowMaxLevel.get(r) ?? -1;
+    const sameRoom = same >= 0 ? sameBase + same * 30 : 0;
+    const toRoom = (maxCrossToRow.get(r) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
+    const upFromRoom = (maxCrossUpFromRow.get(r) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
+    return Math.max(sameRoom, toRoom, upFromRoom);
+  };
   const baseRoom = (structs ? FRAME.top : 0) + 30 + rise * RISE.top + frameTop;
   let room: number;
   if (flush && extraRows > 0) {
-    const row0Same = sameRowMaxLevel.get(0) ?? -1;
-    const row0SameRoom = row0Same >= 0 ? 88 + row0Same * 30 : 0;
-    const row0ToRoom = (maxCrossToRow.get(0) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
-    const row0UpFromRoom = (maxCrossUpFromRow.get(0) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
-    room = Math.max(baseRoom, row0SameRoom, row0ToRoom, row0UpFromRoom);
+    room = Math.max(baseRoom, flushRowOverhead(0, 88));
   } else if (flush && level >= 0) {
     room = Math.max(baseRoom, 88 + level * 30);
   } else {
@@ -1220,11 +1216,7 @@ function arrange(
   for (let r = 1; r <= extraRows; r++) {
     if (flush) {
       const baseGap = rowExtraBottom(r - 1) > 0 ? 32 : 34;
-      const rSame = sameRowMaxLevel.get(r) ?? -1;
-      const sameGap = rSame >= 0 ? 86 + rSame * 30 : 0;
-      const rTo = (maxCrossToRow.get(r) ?? 0) > 0 ? 58 + Math.max(0, maxCrossLinks - 1) * 18 : 0;
-      const rUpFrom = (maxCrossUpFromRow.get(r) ?? 0) > 0 ? 44 + Math.max(0, maxCrossLinks - 1) * 14 : 0;
-      rowOffsets.push(rowOffsets[r - 1] + rowFoot(r - 1) + Math.max(baseGap, sameGap, rTo, rUpFrom));
+      rowOffsets.push(rowOffsets[r - 1] + rowFoot(r - 1) + Math.max(baseGap, flushRowOverhead(r, 86)));
     } else {
       rowOffsets.push(r * pitch);
     }
@@ -1311,12 +1303,12 @@ function arrange(
   const colour = (list: string[], i: number, count: number): string => list[i % count];
 
   const leaves: PlacedLeaf[] = m.leaves.map(l => ({
-    ...atLeaf(memX, memY, l, rowY),
+    ...placeBox(memX, memY, l, rowY),
     color: colour(P.vars, l.color, VARIABLE_COLOURS),
     fieldColor: l.group ? colour(P.fields, l.fieldColor ?? 0, FIELD_COLOURS) : null,
   }));
   const groups: PlacedGroup[] = m.groups.map(s => ({
-    ...atGroup(memX, memY, s, rowY),
+    ...placeBox(memX, memY, s, rowY),
     color: colour(P.vars, s.color, VARIABLE_COLOURS),
     fieldColor: s.parent ? colour(P.fields, s.fieldColor ?? 0, FIELD_COLOURS) : null,
     drop: tagged.drop.get(s.name),

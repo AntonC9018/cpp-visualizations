@@ -20,7 +20,7 @@ import {
   walks,
 } from '../model.ts';
 import { memoryWalk, walkWindows } from '../storage_path.ts';
-import { fade, glide, hide, markBox, pulse, rect, round, show, text } from '../svg.ts';
+import { fade, glide, markBox, pulse, pulseAbout, rect, round, show, swapAt, text } from '../svg.ts';
 import { type SceneContext, dim, typeColour, typeLabel } from './focus.ts';
 import { structFrame } from './frames.ts';
 
@@ -48,9 +48,7 @@ export function tags(c: SceneContext, at: number): string {
     }
     markup += text(t.cx, t.y, t.name, t.style.size, t.color, 'middle');
     if (op && op.kind === 'bind' && op.name === t.name) {
-      markup =
-        `<g opacity="0">${show(at)}<g transform="translate(${round(t.cx)} ${round(middle)})"><g>${pulse(at - 0.05)}` +
-        `<g transform="translate(${round(-t.cx)} ${round(-middle)})">${markup}</g></g></g></g>`;
+      markup = `<g opacity="0">${show(at)}${pulseAbout(t.cx, middle, markup, at - 0.05)}</g>`;
     }
     out += dim(c, t.name, markup);
   }
@@ -155,8 +153,7 @@ export function memory(c: SceneContext): string {
       const before = prev ? prev.values[cell.name] : null;
       const after = step.values[cell.name];
       if (changing && !Object.is(before, after)) {
-        if (before != null) markup += `<g>${hide(at)}${shown(before)}</g>`;
-        markup += `<g opacity="0">${show(at)}${shown(after)}</g>`;
+        markup += swapAt(at, before != null ? shown(before) : '', shown(after));
       } else {
         markup += shown(changing ? after : values[cell.name]);
       }

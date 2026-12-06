@@ -25,7 +25,6 @@ export class Decoy {
 
   disconnect(): void {
     this.hostShell.disconnect();
-    this.root.remove();
   }
 
   refresh(): void {
@@ -34,9 +33,13 @@ export class Decoy {
     const message = document.createElement('p');
     message.className = 'cv-decoy-message';
     message.textContent = this.trace.reason === 'unsupported' ? s.decoyUnsupported : s.decoy;
-    const diagnostic = document.createElement('pre');
-    diagnostic.className = 'cv-decoy-diagnostic';
-    diagnostic.textContent = this.trace.diagnostic;
-    this.root.replaceChildren(message, diagnostic);
+    if (this.trace.diagnostic) {
+      const diagnostic = document.createElement('pre');
+      diagnostic.className = 'cv-decoy-diagnostic';
+      diagnostic.textContent = this.trace.diagnostic;
+      this.root.replaceChildren(message, diagnostic);
+    } else {
+      this.root.replaceChildren(message);
+    }
   }
 }

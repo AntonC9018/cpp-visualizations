@@ -17,6 +17,7 @@ import {
 } from '../core/settings.ts';
 import type { AnyTrace } from '../core/trace_format.ts';
 import type { VisualizationHost } from '../player/index.ts';
+import { langName, themeName } from '../player/constants.ts';
 import { Decoy } from '../player/decoy_view.ts';
 import { Layout } from '../player/layout_view.ts';
 import { Player } from '../player/player.ts';
@@ -54,6 +55,8 @@ interface UiCopy {
   turnOn: (flag: string) => string;
   /** What follows such an error's diagnostic. */
   needsFlag: (flag: string, causeName: 'IllFormed' | 'Unsupported') => string;
+  /** Localized prefix for compile / unsupported diagnostics. */
+  errorPrefix: (kind: 'IllFormed' | 'Unsupported') => string;
 }
 
 const UI_COPY: Record<'en' | 'ru', UiCopy> = {
@@ -92,6 +95,10 @@ const UI_COPY: Record<'en' | 'ru', UiCopy> = {
       causeName === 'IllFormed'
         ? `; with ${flag} on, the trace shows why`
         : `; switch to ${flag} to trace this snippet`,
+    errorPrefix: kind =>
+      kind === 'IllFormed'
+        ? 'This example does not compile: '
+        : 'This example is not supported by the tracer: ',
   },
   ru: {
     title: 'Песочница памяти и раскладки C++',
@@ -128,6 +135,10 @@ const UI_COPY: Record<'en' | 'ru', UiCopy> = {
       causeName === 'IllFormed'
         ? `; если включить «${flag}», трасса покажет причину`
         : `; переключитесь на «${flag}», чтобы трассировать этот фрагмент`,
+    errorPrefix: kind =>
+      kind === 'IllFormed'
+        ? 'Этот пример не компилируется: '
+        : 'Этот пример не поддерживается трассировщиком: ',
   },
 };
 
@@ -151,18 +162,6 @@ declare global {
     CoursePlaygroundConfig?: PlaygroundConfig;
     CoursePlayground?: PlaygroundController;
   }
-}
-
-function getLang(): 'en' | 'ru' {
-  return (document.documentElement.lang || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
-}
-
-function getTheme(): 'dark' | 'light' {
-  const theme = document.documentElement.dataset.theme;
-  if (theme === 'light' || theme === 'dark') return theme;
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
-    ? 'light'
-    : 'dark';
 }
 
 function formatMb(bytes: number): string {
@@ -196,7 +195,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
   if (queryTheme === 'light' || queryTheme === 'dark') {
     document.documentElement.dataset.theme = queryTheme;
   } else if (!document.documentElement.dataset.theme) {
-    document.documentElement.dataset.theme = getTheme();
+    document.documentElement.dataset.theme = themeName();
   }
   const queryLang = params.get('lang');
   if (queryLang === 'en' || queryLang === 'ru') {
@@ -312,13 +311,13 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
     const url = new URL(window.location.href);
     state.source = editor.value;
     writeState(url.searchParams, state);
-    url.searchParams.set('theme', getTheme());
-    url.searchParams.set('lang', getLang());
+    url.searchParams.set('theme', themeName());
+    url.searchParams.set('lang', langName());
     window.history.replaceState(null, '', url.pathname + url.search + url.hash);
   }
 
   function handleProgress(progress: WasmLoadProgress): void {
-    const copy = UI_COPY[getLang()];
+    const copy = UI_COPY[langName()];
     wasmStatusBox.dataset.state = progress.phase;
     if (progress.phase === 'checking-cache') {
       wasmStatusText.textContent = copy.checkingCache;
@@ -337,7 +336,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
   }
 
   function populatePresets(): void {
-    const lang = getLang();
+    const lang = langName();
     const copy = UI_COPY[lang];
     const matched = matchingPreset({ source: editor.value, template: state.template });
     presetSelect.innerHTML = '';
@@ -362,8 +361,8 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
   }
 
   function renderStrings(): void {
-    const lang = getLang();
-    const theme = getTheme();
+    const lang = langName();
+    const theme = themeName();
     const copy = UI_COPY[lang];
 
     titleEl.textContent = copy.title;
@@ -412,17 +411,18 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
   /** The last run's error, and a button that turns on the flag it needs, if any. */
   function renderError(): void {
     const err = lastError;
-    const lang = getLang();
+    const lang = langName();
+    const copy = UI_COPY[lang];
     if (err instanceof NeedsFlag && isFlag(err.flag) && takesFlag(state.template, err.flag)) {
       const flag = err.flag;
       const label = FLAGS[flag].label[lang];
-      errorBox.replaceChildren(`${err.causeName}: ${err.diagnostic}`);
+      errorBox.replaceChildren(`${copy.errorPrefix(err.causeName)}${err.diagnostic}`);
       if (errorSource !== editor.value) return;
-      errorBox.append(UI_COPY[lang].needsFlag(label, err.causeName));
+      errorBox.append(copy.needsFlag(label, err.causeName));
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'pg-btn pg-error-action';
-      button.textContent = UI_COPY[lang].turnOn(label);
+      button.textContent = copy.turnOn(label);
       button.addEventListener('click', () => {
         // The button goes with the error: focus moves to the flag's own toggle.
         flagBtns.get(flag)?.focus();
@@ -431,13 +431,16 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
       errorBox.append(button);
       return;
     }
-    const message = err instanceof Error ? err.message : String(err);
-    const prefix =
-      err instanceof IllFormed
-        ? (lang === 'ru' ? 'Этот пример не компилируется: ' : 'This example does not compile: ')
-        : err instanceof Unsupported
-          ? (lang === 'ru' ? 'Этот пример не поддерживается трассировщиком: ' : 'This example is not supported by the tracer: ')
-          : '';
+    const message = err instanceof NeedsFlag ? err.diagnostic : err instanceof Error ? err.message : String(err);
+    const kind =
+      err instanceof NeedsFlag
+        ? err.causeName
+        : err instanceof IllFormed
+          ? 'IllFormed'
+          : err instanceof Unsupported
+            ? 'Unsupported'
+            : null;
+    const prefix = kind ? copy.errorPrefix(kind) : '';
     errorBox.replaceChildren(`${prefix}${message}`);
   }
 
@@ -539,11 +542,11 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
     void run();
   });
 
-  let activeTheme = getTheme();
-  let activeLang = getLang();
+  let activeTheme = themeName();
+  let activeLang = langName();
 
   function applyThemeChange(): void {
-    const next = getTheme();
+    const next = themeName();
     if (next === activeTheme) return;
     activeTheme = next;
     currentView?.refresh();
@@ -552,7 +555,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
   }
 
   function applyLangChange(): void {
-    const next = getLang();
+    const next = langName();
     if (next === activeLang) return;
     activeLang = next;
     renderStrings();
@@ -575,13 +578,13 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
   }
 
   themeBtn.addEventListener('click', () => {
-    const next = getTheme() === 'dark' ? 'light' : 'dark';
+    const next = themeName() === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     applyThemeChange();
   });
 
   langBtn.addEventListener('click', () => {
-    const next = getLang() === 'en' ? 'ru' : 'en';
+    const next = langName() === 'en' ? 'ru' : 'en';
     document.documentElement.lang = next;
     applyLangChange();
   });
@@ -632,7 +635,7 @@ export function initPlayground(root: HTMLElement): PlaygroundController {
     const cleared = await client.clearCache();
     lastLoadMeta = null;
     wasmStatusBox.dataset.state = 'idle';
-    wasmStatusText.textContent = UI_COPY[getLang()].cacheCleared;
+    wasmStatusText.textContent = UI_COPY[langName()].cacheCleared;
     return cleared;
   }
 

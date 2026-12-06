@@ -14,6 +14,8 @@ export class Hover {
   private getGeometry: () => Geometry | undefined;
   /** Where the pointer last was over the stage, while it is. */
   private pointer: Pointer | null = null;
+  private suppressNextTouchClick = false;
+  private readonly listening = new AbortController();
 
   constructor(
     svg: SVGSVGElement,
@@ -25,13 +27,56 @@ export class Hover {
     this.typeBox = typeBox;
     this.m = m;
     this.getGeometry = getGeometry;
+    const { signal } = this.listening;
     const track = (event: PointerEvent | null): void => {
+      if (event?.type === 'pointerdown') this.suppressNextTouchClick = false;
+      if (event && event.pointerType === 'touch') {
+        this.pointer = null;
+        if (event.type === 'pointerdown') {
+          this.handle({ clientX: event.clientX, clientY: event.clientY });
+          if (this.shownType) this.suppressNextTouchClick = true;
+        }
+        return;
+      }
       this.pointer = event && { clientX: event.clientX, clientY: event.clientY };
       this.handle(this.pointer);
     };
-    svg.addEventListener('pointermove', track);
-    svg.addEventListener('pointerdown', track);
-    svg.addEventListener('pointerleave', () => track(null));
+    svg.addEventListener(
+      'click',
+      event => {
+        if (this.suppressNextTouchClick) {
+          this.suppressNextTouchClick = false;
+          event.stopPropagation();
+          event.preventDefault();
+        }
+      },
+      { capture: true, signal }
+    );
+    svg.addEventListener('pointermove', track, { signal });
+    svg.addEventListener('pointerdown', track, { signal });
+    svg.addEventListener(
+      'pointerleave',
+      event => {
+        // Touch fires pointerleave immediately after pointerup; keep touch tooltips open until dismissed.
+        if (event.pointerType !== 'touch') track(null);
+      },
+      { signal }
+    );
+    document.addEventListener(
+      'pointerdown',
+      event => {
+        if (this.shownType && !this.svg.contains(event.target as Node | null)) {
+          this.clear();
+        }
+      },
+      { passive: true, signal }
+    );
+  }
+
+  dispose(): void {
+    this.listening.abort();
+    this.suppressNextTouchClick = false;
+    this.clear();
   }
 
   /** Reads what is under a still pointer again, after a redraw changed what the stage shows. */
@@ -84,11 +129,14 @@ export class Hover {
           })
           .join('')) +
         '</pre>';
-      this.typeBox.hidden = false;
+      const box = this.typeBox;
+      // Reset position before measuring so a previous right-edge `left` cannot squeeze shrink-to-fit width.
+      box.style.left = '0px';
+      box.style.top = '0px';
+      box.hidden = false;
       const view = this.typeBox.parentElement!.getBoundingClientRect();
       const stage = this.svg.getBoundingClientRect();
       const scale = stage.width / g.width;
-      const box = this.typeBox;
       const left = stage.left - view.left + (hit.x + hit.w / 2) * scale - box.offsetWidth / 2;
       const top = stage.top - view.top + hit.y * scale - box.offsetHeight - 6;
       box.style.left = `${Math.max(4, Math.min(view.width - box.offsetWidth - 4, left))}px`;

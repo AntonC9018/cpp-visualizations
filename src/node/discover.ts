@@ -7,8 +7,6 @@
 // it as an attribute (`<visualization types>`): with types, a last statement whose types do not
 // fit is a candidate too.
 import {
-  accessSync,
-  constants,
   existsSync,
   readFileSync,
   readdirSync,
@@ -16,17 +14,24 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { type Flag, type Flags, enabledFlags, isFlag, parseSettings } from '../core/settings.ts';
-import type { ExecutionTrace } from '../core/trace_format.ts';
+import {
+  EXECUTION_TRACE_LABEL,
+  type Flag,
+  type Flags,
+  enabledFlags,
+  isFlag,
+  localize,
+  parseSettings,
+} from '../core/settings.ts';
+import { type ExecutionTrace, escapeRegExp } from '../core/trace_format.ts';
 import { applicable } from './generate.ts';
-import { createClangFrontend } from './toolchain.ts';
+import { createClangFrontend, hasTool } from './toolchain.ts';
 import { Unsupported, traceNatively } from './tracing.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const SUMMARIES: Record<string, string> = { en: 'Execution trace', ru: 'Выполнение по шагам' };
 export const CPP_LANGUAGES = new Set(['cpp', 'c++', 'cxx']);
 
 const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
@@ -63,10 +68,6 @@ export interface ScannedDocument {
   fences: ScannedFence[];
   tags: ScannedTag[];
   errors: string[];
-}
-
-function escapeRegExp(string: string): string {
-  return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function normalizeSource(source: string): string {
@@ -270,20 +271,6 @@ export function scanDocument(text: string, path = '<markdown>'): ScannedDocument
   return result;
 }
 
-function hasClang(): boolean {
-  if (process.env.CLANGXX) return true;
-  const dirs = (process.env.PATH || '').split(delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    try {
-      accessSync(join(dir, 'clang++'), constants.X_OK);
-      return true;
-    } catch {
-      // continue
-    }
-  }
-  return false;
-}
-
 function walkMarkdownFiles(
   dir: string,
   repoReal: string,
@@ -347,7 +334,7 @@ export function discover(
   // Untagged examples get the default template, which must take the flags.
   parseSettings(null, chosen);
   const attributes = chosen.map(flag => ' ' + flag).join('');
-  if (!hasClang()) {
+  if (!hasTool('CLANGXX', 'clang++')) {
     throw new Error('Clang is required for discovery; put clang++ on PATH or set CLANGXX');
   }
   const configPath = join(repo, 'course-publishing.json');
@@ -428,7 +415,7 @@ export function discover(
           const langRoot = resolve(repo, lang.root);
           return path.startsWith(langRoot + sep) || path === langRoot;
         })?.code ?? 'en';
-      const summary = SUMMARIES[language] ?? SUMMARIES.en;
+      const summary = localize(EXECUTION_TRACE_LABEL, language);
       const tail = original.slice(fence.end);
       const after = tail.startsWith('\n') || tail.startsWith('\r\n') ? '' : '\n';
       insertions.push([

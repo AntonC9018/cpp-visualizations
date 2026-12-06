@@ -131,3 +131,54 @@ export const scaleAbout = (
   `<g transform="scale(${from})">` +
   animateTransform({ type: 'scale', from, to, begin, dur }) +
   `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
+
+/** Pulses `markup` about `(cx, cy)` starting at `Math.max(0, begin)` seconds. */
+export const pulseAbout = (cx: number, cy: number, markup: string, begin: number): string =>
+  `<g transform="translate(${round(cx)} ${round(cy)})"><g>${pulse(Math.max(0, begin))}` +
+  `<g transform="translate(${round(-cx)} ${round(-cy)})">${markup}</g></g></g>`;
+
+/** Swaps `before` for `after` instantaneously at `at` seconds (or renders `after` when not animating). */
+export const swapAt = (at: number, before: string, after: string, animate = true): string => {
+  if (!animate) return after;
+  return (before ? `<g>${hide(at)}${before}</g>` : '') + `<g opacity="0">${show(at)}${after}</g>`;
+};
+
+/** Triangle arrowhead whose tip sits at `(tipX, tipY)`, pointing at `deg` degrees. */
+export const arrowhead = (
+  tipX: number,
+  tipY: number,
+  deg: number,
+  color: string,
+  length = 10,
+  halfWidth = 5
+): string =>
+  `<path d="M ${-length} ${-halfWidth} L 0 0 L ${-length} ${halfWidth} Z" fill="${color}" ` +
+  `transform="translate(${round(tipX)} ${round(tipY)})${deg ? ` rotate(${round(deg)})` : ''}"/>`;
+
+export interface HatchPatternOptions {
+  fill?: string;
+  tint?: string;
+  tintOpacity?: number;
+  strokeOpacity?: number;
+}
+
+/** 45-degree diagonal hatch `<pattern>` of square `size` with optional background/tint fill. */
+export function hatchPattern(
+  id: string,
+  size: number,
+  stroke: string,
+  strokeWidth: number,
+  opts: HatchPatternOptions = {}
+): string {
+  const half = size / 2;
+  const strokeOp = opts.strokeOpacity !== undefined ? ` stroke-opacity="${opts.strokeOpacity}"` : '';
+  return (
+    `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+    (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : '') +
+    (opts.tint
+      ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== undefined ? ` fill-opacity="${opts.tintOpacity}"` : ''}/>`
+      : '') +
+    `<line x1="${half}" y1="0" x2="${half}" y2="${size}" stroke="${stroke}"${strokeOp} stroke-width="${strokeWidth}"/>` +
+    '</pattern>'
+  );
+}
