@@ -19,8 +19,12 @@ import {
   geometry,
 } from '../geometry.ts';
 import { type PreparedModel, stepFocus } from '../model.ts';
-import { codeThumb, lineTargets, placeLineTargets, scrollGlide } from '../parts/code_panel.ts';
+import { lineTargets, placeLineTargets } from '../parts/code_panel.ts';
+import { esc } from '../svg.ts';
 import { type SceneContext, type TraceView, describe } from '../views/index.ts';
+import { CodeScroller, follow, scrolledBy } from './scroller.ts';
+
+export { follow };
 
 const DEFAULT_MAX_VIEWPORT_HEIGHT_FRACTION = 0.76;
 const DEFAULT_MIN_CODE_PX = 12;
@@ -77,55 +81,15 @@ export function globalLayoutConfig(): LayoutConfig {
   return (window as { CourseVisualizationConfig?: LayoutConfig }).CourseVisualizationConfig ?? {};
 }
 
-const escAttr = (value: string): string =>
-  value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
 export function stageMarkup(m: PreparedModel, S: PlayerStrings): string {
   return (
     '<div class="cv-view">' +
-    `<svg class="cv-stage" role="group" aria-label="${escAttr(S.stage)}" xmlns="http://www.w3.org/2000/svg">` +
+    `<svg class="cv-stage" role="group" aria-label="${esc(S.stage)}" xmlns="http://www.w3.org/2000/svg">` +
     `<g class="cv-scene" aria-hidden="true"></g>` +
     `<g class="cv-lines"><g class="cv-lines-scroll">${lineTargets(m, S)}</g></g></svg>` +
     '<div class="cv-type" aria-hidden="true" hidden></div></div>'
   );
 }
-
-/** The offset that shows `line` in the code's window, moving as little as it can from `offset`. */
-export function follow(g: Geometry, line: number, offset: number): number {
-  const view = g.codeView;
-  if (!view) return 0;
-  const pad = 40;
-  // The line's highlight, and the implicit-return pill above a closing brace.
-  const top = g.lineY(line) - 44 - g.code.y;
-  const bottom = g.codeRows[line].at(-1)!.y + 22 - g.code.y;
-  let next = offset;
-  if (top - pad < next) next = top - pad;
-  if (bottom + pad > next + view.h) next = bottom + pad - view.h;
-  return Math.max(0, Math.min(view.maxScroll, next));
-}
-
-/**
- * The geometry with its code scrolled `offset` units up. A code target keeps only its part inside
- * the window, and its underline only while its bottom edge shows.
- */
-function scrolledBy(g: Geometry, offset: number): Geometry {
-  const top = g.code.y;
-  const bottom = g.code.y + g.code.h;
-  return {
-    ...g,
-    lineY: i => g.lineY(i) - offset,
-    codeRows: g.codeRows.map(rows => rows.map(row => ({ ...row, y: row.y - offset }))),
-    typeTargets: g.typeTargets.flatMap(t => {
-      if (!t.underline) return [t];
-      const end = t.y - offset + t.h;
-      const y = Math.max(top, t.y - offset);
-      const h = Math.min(bottom, end) - y;
-      return h > 0 ? [{ ...t, y, h, underline: end <= bottom }] : [];
-    }),
-  };
-}
-
-let clipSeq = 0;
 
 export class Stage {
   host: HTMLElement;
@@ -136,8 +100,6 @@ export class Stage {
   svg: SVGSVGElement;
   scene: SVGGElement;
   lines: Element[];
-  /** The line targets' group, which glides with the code as it scrolls to a step's line. */
-  private lineScroll: SVGGElement;
   typeBox: HTMLDivElement;
   P!: Palette;
   g!: Geometry;
@@ -147,22 +109,7 @@ export class Stage {
   layoutConfig: LayoutConfig;
   /** Redraws the current moment after the reader scrolls the code. */
   onScroll: (() => void) | null = null;
-  /** Where the code is scrolled, whether the reader put it there, and for which step. */
-  private scroll = { offset: 0, manual: false, index: -1 };
-  private readonly clipId = `cv-code-clip-${++clipSeq}`;
-  /** Removes the stage's own listeners on dispose, and a thumb drag's as it ends. */
-  private readonly listening = new AbortController();
-  private drag: AbortController | null = null;
-  private touchScroll: {
-    id: number;
-    startX: number;
-    startY: number;
-    lastY: number;
-    locked: 'code' | 'page' | null;
-    moved: boolean;
-  } | null = null;
-  private suppressClickUntil = 0;
-  private frame = 0;
+  private readonly scroller: CodeScroller;
   private layoutWidth: number | undefined;
   private layoutStageHeight: number | null | undefined;
   private effectiveMaxScale: number;
@@ -185,251 +132,19 @@ export class Stage {
     this.svg = root.querySelector('.cv-stage') as SVGSVGElement;
     this.scene = root.querySelector('.cv-scene') as SVGGElement;
     this.lines = [...root.querySelectorAll('.cv-line')];
-    this.lineScroll = root.querySelector('.cv-lines-scroll') as SVGGElement;
+    const lineScroll = root.querySelector('.cv-lines-scroll') as SVGGElement;
     this.typeBox = root.querySelector('.cv-type') as HTMLDivElement;
-    this.listenToScroll();
-  }
-
-  /** The point under a pointer event, in the stage's units. */
-  private point(event: { clientX: number; clientY: number }): DOMPoint | null {
-    const matrix = this.svg.getScreenCTM();
-    return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()) : null;
-  }
-
-  /** Stage units per CSS pixel. */
-  private unitsPerPixel(): number {
-    const width = this.svg.getBoundingClientRect().width;
-    return width > 0 && this.g ? this.g.width / width : 1;
-  }
-
-  /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
-  private scrollTo(offset: number): boolean {
-    const view = this.g?.codeView;
-    if (!view) return false;
-    const next = Math.max(0, Math.min(view.maxScroll, offset));
-    if (next === this.scroll.offset) return false;
-    this.scroll.offset = next;
-    this.scroll.manual = true;
-    if (!this.frame) {
-      this.frame = requestAnimationFrame(() => {
-        this.frame = 0;
-        this.onScroll?.();
-      });
-    }
-    return true;
-  }
-
-  /** The wheel or touch drag over the code, a dragged thumb, and focus on a hidden line scroll the code. */
-  private listenToScroll(): void {
-    const { signal } = this.listening;
-    const inCodePanel = (p: DOMPoint | null): boolean => {
-      const g = this.g;
-      if (!g?.codeView || !p) return false;
-      const { x, y, w, h } = g.code;
-      return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
-    };
-
-    // Suppress trailing clicks generated after a touch-scroll or thumb drag so lines are not jumped to.
-    this.svg.addEventListener(
-      'click',
-      event => {
-        if (performance.now() < this.suppressClickUntil) {
-          this.suppressClickUntil = 0;
-          event.stopPropagation();
-          event.preventDefault();
-        }
-      },
-      { capture: true, signal }
-    );
-
-    this.svg.addEventListener(
-      'wheel',
-      event => {
-        const g = this.g;
-        const p = this.point(event);
-        if (!g?.codeView || !inCodePanel(p)) return;
-        const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
-        // At either end the page scrolls on.
-        if (this.scrollTo(this.scroll.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-          event.preventDefault();
-        }
-      },
-      { passive: false, signal }
-    );
-
-    // Direct touch scrolling on the code area, handing off to the page at scroll boundaries.
-    this.svg.addEventListener(
-      'touchstart',
-      event => {
-        if (event.touches.length !== 1 || !this.g?.codeView) {
-          this.touchScroll = null;
-          return;
-        }
-        if ((event.target as Element | null)?.closest?.('.cv-code-thumb')) {
-          this.touchScroll = null;
-          return;
-        }
-        const touch = event.touches[0];
-        if (!inCodePanel(this.point(touch))) {
-          this.touchScroll = null;
-          return;
-        }
-        this.touchScroll = {
-          id: touch.identifier,
-          startX: touch.clientX,
-          startY: touch.clientY,
-          lastY: touch.clientY,
-          locked: null,
-          moved: false,
-        };
-      },
-      { passive: true, signal }
-    );
-
-    this.svg.addEventListener(
-      'touchmove',
-      event => {
-        const state = this.touchScroll;
-        const view = this.g?.codeView;
-        if (!state || !view || event.touches.length !== 1) {
-          this.touchScroll = null;
-          return;
-        }
-        const touch = Array.from(event.touches).find(t => t.identifier === state.id);
-        if (!touch) return;
-        const stepDy = touch.clientY - state.lastY;
-        state.lastY = touch.clientY;
-        if (state.locked === 'page') return;
-
-        if (state.locked === null) {
-          const dx = touch.clientX - state.startX;
-          const dy = touch.clientY - state.startY;
-          // Decide on the first real move (>= 2px) so iOS Safari honors preventDefault() on the
-          // first touchmove, while keeping click suppression gated on >= 5px of travel.
-          const dist = Math.hypot(dx, dy);
-          if (dist < 2) return;
-          if (Math.abs(dx) > Math.abs(dy)) {
-            state.locked = 'page';
-            return;
-          }
-          // At either end, let the page scroll instead of trapping the reader.
-          const atTop = dy > 0 && this.scroll.offset <= 0.5;
-          const atBottom = dy < 0 && this.scroll.offset >= view.maxScroll - 0.5;
-          if (atTop || atBottom) {
-            state.locked = 'page';
-            return;
-          }
-          state.locked = 'code';
-          if (dist >= 5) state.moved = true;
-          this.scrollTo(this.scroll.offset - dy * this.unitsPerPixel());
-          if (event.cancelable) event.preventDefault();
-          return;
-        }
-
-        if (Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY) >= 5) {
-          state.moved = true;
-        }
-        this.scrollTo(this.scroll.offset - stepDy * this.unitsPerPixel());
-        if (event.cancelable) event.preventDefault();
-      },
-      { passive: false, signal }
-    );
-
-    const endTouch = (): void => {
-      if (this.touchScroll?.moved) {
-        this.suppressClickUntil = performance.now() + 400;
-      }
-      this.touchScroll = null;
-    };
-    this.svg.addEventListener('touchend', endTouch, { passive: true, signal });
-    this.svg.addEventListener('touchcancel', endTouch, { passive: true, signal });
-
-    this.svg.addEventListener(
-      'pointerdown',
-      event => {
-        if (!this.g?.codeView || !(event.target as Element).closest?.('.cv-code-thumb')) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const start = { y: event.clientY, offset: this.scroll.offset };
-        const scale = codeThumb(this.g, start.offset)!.scrollPerUnit * this.unitsPerPixel();
-        let moved = false;
-        // Only the pointer that took the thumb moves it, until it lets go or loses capture.
-        this.drag?.abort();
-        const drag = (this.drag = new AbortController());
-        const own = (e: PointerEvent): boolean => e.pointerId === event.pointerId;
-        try {
-          this.svg.setPointerCapture(event.pointerId);
-        } catch {
-          // Synthetic pointer events in tests may not have an active pointer id.
-        }
-        this.svg.addEventListener(
-          'pointermove',
-          e => {
-            if (!own(e)) return;
-            if (Math.abs(e.clientY - start.y) >= 3) moved = true;
-            this.scrollTo(start.offset + (e.clientY - start.y) * scale);
-          },
-          { signal: drag.signal }
-        );
-        for (const end of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
-          this.svg.addEventListener(
-            end,
-            e => {
-              if (!own(e)) return;
-              if (moved) this.suppressClickUntil = performance.now() + 400;
-              drag.abort();
-            },
-            { signal: drag.signal }
-          );
-        }
-      },
-      { signal }
-    );
-    this.svg.querySelector('.cv-lines')?.addEventListener(
-      'focusin',
-      event => {
-        const line = Number((event.target as HTMLElement).dataset?.line);
-        if (!this.g?.codeView || Number.isNaN(line)) return;
-        this.scrollTo(follow(this.g, line, this.scroll.offset));
-      },
-      { signal }
-    );
+    this.scroller = new CodeScroller({
+      svg: this.svg,
+      lineScroll,
+      getGeometry: () => this.g,
+      onScroll: () => this.onScroll?.(),
+    });
   }
 
   dispose(): void {
-    this.listening.abort();
-    this.drag?.abort();
-    this.touchScroll = null;
-    this.suppressClickUntil = 0;
+    this.scroller.dispose();
     this.onScroll = null;
-    if (this.frame) cancelAnimationFrame(this.frame);
-    this.frame = 0;
-  }
-
-  /** Line targets glide with the code as it follows the step, so each stays over its line. */
-  private glideLines(scroll: SceneContext['scroll']): void {
-    this.lineScroll.querySelector(':scope > animateTransform')?.remove();
-    const shift = scroll ? scroll.to - scroll.from : 0;
-    if (shift) this.lineScroll.insertAdjacentHTML('beforeend', scrollGlide(shift));
-  }
-
-  /** The step's code scroll: following its line unless the reader scrolled during it. */
-  private scrollFor(index: number, line: number, animate: boolean): SceneContext['scroll'] {
-    const g = this.g;
-    const lines = this.svg.querySelector('.cv-lines');
-    if (!g.codeView) {
-      this.scroll = { offset: 0, manual: false, index };
-      lines?.removeAttribute('clip-path');
-      return undefined;
-    }
-    lines?.setAttribute('clip-path', `url(#${this.clipId})`);
-    const from = this.scroll.offset;
-    if (index !== this.scroll.index) this.scroll.manual = false;
-    if (!this.scroll.manual) this.scroll.offset = follow(g, line, from);
-    this.scroll.offset = Math.max(0, Math.min(this.scroll.offset, g.codeView.maxScroll));
-    this.scroll.index = index;
-    const to = this.scroll.offset;
-    return { from: animate && !this.scroll.manual ? from : to, to, clip: this.clipId };
   }
 
   readPalette(): Palette {
@@ -580,7 +295,7 @@ export class Stage {
     const steps = this.m.steps;
     const step = steps[opts.index];
     const prev = opts.index ? steps[opts.index - 1] : null;
-    const scroll = this.scrollFor(opts.index, step.line, opts.animate);
+    const scroll = this.scroller.scrollFor(opts.index, step.line, opts.animate);
     const g = scroll ? scrolledBy(this.g, scroll.to) : this.g;
     const c: SceneContext = {
       m: this.m,
@@ -607,7 +322,7 @@ export class Stage {
     this.svg.style.maxWidth = `min(100%, ${Math.max(1, maxWidth)}px)`;
     this.scene.innerHTML = `<rect width="100%" height="100%" fill="${this.P.bg}"/>` + this.view.scene(ctx);
     placeLineTargets(g, this.lines);
-    this.glideLines(scroll);
+    this.scroller.glideLines(scroll);
     this.finishPaths();
     this.seek(0);
     return { description: (this.view.describe ?? describe)(ctx) };

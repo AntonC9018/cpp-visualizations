@@ -4,7 +4,7 @@ import { MAX_SCALE, STACK_BELOW } from '../constants.ts';
 import { copies, stepSeconds } from '../model.ts';
 import { code, tether } from '../parts/code_panel.ts';
 import { transfers } from '../parts/flights.ts';
-import type { SceneContext } from '../parts/focus.ts';
+import { type SceneContext, previousLine } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
 import { memory } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
@@ -13,10 +13,8 @@ import { format } from '../svg.ts';
 import type { TraceView } from './index.ts';
 
 export function scene(c: SceneContext): string {
-  const { step, prev, animate } = c;
-  const lineChanged = animate && prev !== null && prev.line !== step.line;
-  const copying = animate && copies(c.m.steps, c.index);
-  const oldLine = lineChanged && prev ? prev.line : null;
+  const copying = c.animate && copies(c.m.steps, c.index);
+  const oldLine = previousLine(c);
   return (
     code(c, oldLine) +
     tether(c, oldLine) +

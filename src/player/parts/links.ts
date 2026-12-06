@@ -2,7 +2,7 @@
 import { T } from '../constants.ts';
 import { type PointerLink, links } from '../geometry.ts';
 import { arrival, fills } from '../model.ts';
-import { fade, round } from '../svg.ts';
+import { arrowhead, fade, round } from '../svg.ts';
 import { type SceneContext, dim } from './focus.ts';
 
 export function linkMarkup(
@@ -12,7 +12,7 @@ export function linkMarkup(
 ): string {
   const [x, y] = l.head;
   const color = l.from.color;
-  const head = `<path d="M -11 -6.5 L 0 0 L -11 6.5 Z" fill="${color}" transform="translate(${round(x)} ${y}) rotate(90)"/>`;
+  const head = arrowhead(x, y, 90, color, 11, 6.5);
   const growing = grow !== null ? ` data-grow="${round(grow)}"` : '';
   // A reference's arrow is dashed, as its cell is.
   const dash = 'ref' in l.from && l.from.ref && grow === null ? ' stroke-dasharray="9 6"' : '';
@@ -157,7 +157,7 @@ export function routedArrows(c: SceneContext, opts: RoutedArrowsOptions): string
     const col = l.from.color;
     const { d, hx, hy } = arcGeom(l, isPun, crossTrack);
     const grow = arcOpts.grow != null ? ` data-grow="${round(arcOpts.grow)}"` : '';
-    const head = `<path d="M -10 -6 L 0 0 L -10 6 Z" fill="${col}" transform="translate(${round(hx)} ${round(hy)}) rotate(90)"/>`;
+    const head = arrowhead(hx, hy, 90, col, 10, 6);
     const body =
       '<g>' +
       (arcOpts.fadeOut != null ? fade(1, 0, 0.3, arcOpts.fadeOut) : '') +

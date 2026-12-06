@@ -12,12 +12,13 @@ import {
   glide,
   hide,
   markBox,
-  pulse,
+  pulseAbout,
   rect,
   round,
   scaleAbout,
   settle,
   show,
+  swapAt,
   text,
 } from '../svg.ts';
 import { type SceneContext, inContext, typeColour, typeLabel } from './focus.ts';
@@ -133,9 +134,7 @@ export function paneTypes(c: SceneContext, step: TraceStep, x: number, y: number
     const current = c.animate && step === c.step && label === value;
     // A converted value's new unit pops; a unit that does not fit tries the slot and comes back.
     if (current && op?.kind === 'convert') {
-      mark =
-        `<g transform="translate(${round(label.cx)} ${round(middle)})"><g>${pulse(arrival(op) + 0.2)}` +
-        `<g transform="translate(${round(-label.cx)} ${round(-middle)})">${mark}</g></g></g>`;
+      mark = pulseAbout(label.cx, middle, mark, arrival(op) + 0.2);
     }
     if (current && clash && slot) {
       mark =
@@ -291,8 +290,11 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
       `${markBox(tx + s * c.g.paneChar, ty, (e - s) * c.g.paneChar, P.read, P.readFill)}</g>` +
       `<g opacity="0">${show(at)}${fade(1, 0, 0.3, at + 0.3)}` +
       `${markBox(tx + left * c.g.paneChar, ty, op.value.length * c.g.paneChar, P.read, P.readFill)}</g>`;
-    out += `<g>${hide(at)}${paneText(c, tx, ty, prev.pane, 0, prev.pane.length, prev.expr)}</g>`;
-    out += `<g opacity="0">${show(at)}${paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr)}</g>`;
+    out += swapAt(
+      at,
+      paneText(c, tx, ty, prev.pane, 0, prev.pane.length, prev.expr),
+      paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr)
+    );
     return out;
   }
   if (
