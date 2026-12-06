@@ -1,4 +1,8 @@
 // Geometry, timing, palette, and localization constants for the browser player.
+import type { Lang } from '../core/settings.ts';
+
+export type { Lang };
+export type Theme = 'light' | 'dark';
 
 export const CHAR = 0.602; // monospace advance, in em
 export const CODE_SIZE = 25;
@@ -269,7 +273,11 @@ export const ICONS: Record<IconName, string> = {
   reset: '<path d="M4 4h2.2v12H4zM16 4v12l-8.5-6z"/>',
 };
 
-export function themeName(): 'light' | 'dark' {
+export function langName(): Lang {
+  return (document.documentElement.lang || '').toLowerCase().split('-')[0] === 'ru' ? 'ru' : 'en';
+}
+
+export function themeName(): Theme {
   const theme = document.documentElement.dataset.theme;
   if (theme === 'light' || theme === 'dark') return theme;
   return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
@@ -278,8 +286,7 @@ export function themeName(): 'light' | 'dark' {
 }
 
 export function strings(): PlayerStrings {
-  const lang = (document.documentElement.lang || 'en').toLowerCase().split('-')[0];
-  return STRINGS[lang] || STRINGS.en;
+  return STRINGS[langName()];
 }
 
 export function icon(name: IconName): string {

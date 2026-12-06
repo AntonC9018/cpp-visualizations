@@ -19,14 +19,21 @@ import {
 import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { type Flag, type Flags, enabledFlags, isFlag, parseSettings } from '../core/settings.ts';
+import {
+  EXECUTION_TRACE_LABEL,
+  type Flag,
+  type Flags,
+  enabledFlags,
+  isFlag,
+  localize,
+  parseSettings,
+} from '../core/settings.ts';
 import type { ExecutionTrace } from '../core/trace_format.ts';
 import { applicable } from './generate.ts';
 import { createClangFrontend } from './toolchain.ts';
 import { Unsupported, traceNatively } from './tracing.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const SUMMARIES: Record<string, string> = { en: 'Execution trace', ru: 'Выполнение по шагам' };
 export const CPP_LANGUAGES = new Set(['cpp', 'c++', 'cxx']);
 
 const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
@@ -428,7 +435,7 @@ export function discover(
           const langRoot = resolve(repo, lang.root);
           return path.startsWith(langRoot + sep) || path === langRoot;
         })?.code ?? 'en';
-      const summary = SUMMARIES[language] ?? SUMMARIES.en;
+      const summary = localize(EXECUTION_TRACE_LABEL, language);
       const tail = original.slice(fence.end);
       const after = tail.startsWith('\n') || tail.startsWith('\r\n') ? '' : '\n';
       insertions.push([

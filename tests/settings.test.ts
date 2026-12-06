@@ -11,9 +11,11 @@ import { PRESETS } from '../src/browser/presets.ts';
 import { Unsupported } from '../src/core/errors.ts';
 import {
   DEFAULT_TEMPLATE,
+  EXECUTION_TRACE_LABEL,
   FLAG_NAMES,
   PLAYGROUND_FLAG_NAMES,
   TEMPLATE_NAMES,
+  TEMPLATES,
   flagsFor,
   flagsOf,
   parseSettings,
@@ -42,6 +44,8 @@ describe('SettingsTests', () => {
       template: 'expression-timeline',
       flags: { decoy: true, unsupported: true },
     });
+    assert.deepEqual(TEMPLATES['expression-timeline'].label, EXECUTION_TRACE_LABEL);
+    assert.equal(TEMPLATES['expression-timeline'].label.ru, 'Выполнение по шагам');
   });
 
   test('a_view_keeps_flags_across_templates_but_traces_with_those_taken', () => {

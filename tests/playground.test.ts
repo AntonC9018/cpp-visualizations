@@ -242,7 +242,10 @@ test(
       // Without types, the same mismatch is a compile error that offers to turn types on.
       await page.click('[data-flag="types"]');
       await page.waitForSelector('.pg-error-box:not([hidden])');
-      assert.match((await page.locator('.pg-error-box').textContent()) ?? '', /IllFormed: .*with Types on/);
+      assert.match(
+        (await page.locator('.pg-error-box').textContent()) ?? '',
+        /This example does not compile: .*with Types on/
+      );
       assert.doesNotMatch(page.url(), /[?&]types=/);
       // The action belongs to the code it is about: an edit takes it away, undoing it brings it back.
       await page.locator('#pg-source').press('End');
@@ -251,7 +254,10 @@ test(
       await page.locator('#pg-source').press('Backspace');
       assert.equal(await page.locator('.pg-error-box .pg-error-action').count(), 1);
       await page.click('.pg-lang-btn');
-      assert.match((await page.locator('.pg-error-box').textContent()) ?? '', /если включить «Типы»/);
+      assert.match(
+        (await page.locator('.pg-error-box').textContent()) ?? '',
+        /Этот пример не компилируется: .*если включить «Типы»/
+      );
       await page.click('.pg-lang-btn');
       await page.locator('.pg-error-box .pg-error-action:has-text("Turn on Types")').press('Enter');
       await page.waitForFunction(
@@ -268,12 +274,12 @@ test(
       await page.waitForSelector('.pg-error-box:not([hidden])');
       assert.match(
         (await page.locator('.pg-error-box').textContent()) ?? '',
-        /Unsupported: .*switch to Pointer punning/
+        /This example is not supported by the tracer: .*switch to Pointer punning/
       );
       await page.click('.pg-lang-btn');
       assert.match(
         (await page.locator('.pg-error-box').textContent()) ?? '',
-        /переключитесь на «Реинтерпретация указателей»/
+        /Этот пример не поддерживается трассировщиком: .*переключитесь на «Реинтерпретация указателей»/
       );
       await page.click('.pg-lang-btn');
       await page.locator('.pg-error-box .pg-error-action:has-text("Turn on Pointer punning")').click();

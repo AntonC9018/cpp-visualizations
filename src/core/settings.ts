@@ -5,9 +5,15 @@
 // playground's page loads it without the compiler.
 import { Unsupported } from './errors.ts';
 
+export type Lang = 'en' | 'ru';
+
 export interface Localized {
   en: string;
   ru: string;
+}
+
+export function localize(copy: Localized, language: string): string {
+  return language.toLowerCase().split('-')[0] === 'ru' ? copy.ru : copy.en;
 }
 
 export interface TemplateInfo {
@@ -26,9 +32,15 @@ export interface FlagInfo {
   playground?: boolean;
 }
 
+/** Shared summary and template title for execution traces across lessons, discovery, and playground. */
+export const EXECUTION_TRACE_LABEL: Localized = {
+  en: 'Execution trace',
+  ru: 'Выполнение по шагам',
+};
+
 export const TEMPLATES = {
   'expression-timeline': {
-    label: { en: 'Execution trace', ru: 'Трассировка выполнения' },
+    label: EXECUTION_TRACE_LABEL,
   },
   layout: {
     label: { en: 'Struct layout', ru: 'Раскладка структур' },
