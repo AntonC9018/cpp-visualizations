@@ -160,6 +160,33 @@ describe('SettingsReachEveryEntryPoint', () => {
     const ok = traceNatively('int s = 0;\nfor (int i = 0; i < 3; i++) s += i;', { template: 'expression-timeline', flags: { decoy: true, unsupported: true } });
     assert.equal(ok.kind, 'decoy');
     assert.equal(ok.reason, 'unsupported');
+    // Valid C++ using std::array + backslash splice (hits assertCompiles raw fallback) succeeds
+    const withArray = traceNatively('std::array<int, 2> a = {1, \\\n2};', {
+      template: 'expression-timeline',
+      flags: { decoy: true, unsupported: true },
+    });
+    assert.equal(withArray.kind, 'decoy');
+    assert.equal(withArray.reason, 'unsupported');
+    // Plain decoy also falls back to raw compile check when SourceFile rejects a construct
+    const badSplice = traceNatively('int x = \\\n;', {
+      template: 'expression-timeline',
+      flags: { decoy: true },
+    });
+    assert.equal(badSplice.kind, 'decoy');
+    assert.equal(badSplice.reason, 'ill-formed');
+    // Caller accept() rejections (e.g. too many variables) are accepted as decoy unsupported
+    const rejectedByAccept = traceNatively(
+      'int a = 1;\nint b = a;\nint c = b;\nint d = c;\nint e = d;\nint f = e;',
+      { template: 'expression-timeline', flags: { decoy: true, unsupported: true } },
+      {
+        accept: traced => {
+          if (traced.variables.length > 5) throw new Unsupported('too many variables');
+        },
+      }
+    );
+    assert.equal(rejectedByAccept.kind, 'decoy');
+    assert.equal(rejectedByAccept.reason, 'unsupported');
+    assert.match(rejectedByAccept.diagnostic, /too many variables/);
   });
 
   test('a_preset_link_brings_its_flags_unless_the_link_says_otherwise', () => {
