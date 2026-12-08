@@ -343,13 +343,13 @@ test('C array fields of structs and pointers, zeroed, uninitialized and passed t
   assert.deepEqual(trace('struct S { int a[2]; }; S s; s.a[1] = 4;').steps.at(-1)!.values, { 's.a.[0]': '?', 's.a.[1]': 4 });
 
   const passed = trace(`
-    struct S { int a[2]; };
-    void byValue(S s) { s.a[0] = 8; }
+    struct S { int a[3]; };
+    void byValue(S s) { s.a[2] = 8; }
     void byPointer(S* s) { s->a[1] = 9; }
     void first(int a[]) { *a = 3; }
     int main() { S s{}; byValue(s); byPointer(&s); first(s.a); }
   `).steps.at(-1)!.values;
-  assert.deepEqual([passed['s.a.[0]'], passed['s.a.[1]']], [3, 9]);
+  assert.deepEqual([passed['s.a.[0]'], passed['s.a.[1]'], passed['s.a.[2]']], [3, 9, 0]);
 });
 
 test('C arrays of pointers, structs, floats and aliased integers', () => {
