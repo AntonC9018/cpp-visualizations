@@ -892,102 +892,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       document.removeEventListener("keydown", this.escape);
     }
   }
-  function arrayType(spelling) {
-    var _a;
-    const type = spelling.replace(/\b(?:struct|class|enum) /g, "").replace(/^const /, "");
-    const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
-    if (!match) return null;
-    const element = ((_a = arrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
-    const count = Number(match[2]);
-    return { name: `std::array<${element}, ${count}>`, element, count };
-  }
-  function codeName(path) {
-    return path.replace(/@[A-Za-z_]\w*#\d+/g, "").replaceAll(".[", "[");
-  }
-  const hexByte = (byte) => (byte & 255).toString(16).toUpperCase().padStart(2, "0");
-  function toBytesMSB(value, size) {
-    const big = typeof value === "bigint" ? value : BigInt(Math.trunc(value));
-    const unsigned = BigInt.asUintN(size * 8, big);
-    const out = [];
-    for (let i = size - 1; i >= 0; i--) {
-      out.push(Number(unsigned >> BigInt(i * 8) & 0xffn));
-    }
-    return out;
-  }
-  function encodeBytes(value, size, littleEndian) {
-    const msb = toBytesMSB(value, size);
-    return littleEndian ? msb.reverse() : msb;
-  }
-  function decodeBytes(bytes, signed, littleEndian) {
-    const ordered = littleEndian ? [...bytes].reverse() : bytes;
-    let acc = 0n;
-    for (const b of ordered) {
-      acc = acc << 8n | BigInt(b & 255);
-    }
-    if (signed && bytes.length > 0) {
-      const bits = BigInt(bytes.length * 8);
-      const signBit = 1n << bits - 1n;
-      if (acc >= signBit) acc -= 1n << bits;
-    }
-    return acc;
-  }
-  function formatByteSlice(slice, signed, littleEndian) {
-    if (slice.length === 0 || slice.every((b) => b === null)) return null;
-    if (slice.some((b) => typeof b !== "number")) {
-      const ordered = littleEndian ? [...slice].reverse() : [...slice];
-      const hex = ordered.map((b) => typeof b === "number" ? hexByte(b) : "??").join("");
-      return { text: `0x${hex}`, poisoned: true, exact: null, numeric: null };
-    }
-    const value = decodeBytes(slice, signed, littleEndian);
-    const n = Number(value);
-    const numeric = Number.isSafeInteger(n) && BigInt(n) === value ? n : null;
-    return { text: value.toString(10), poisoned: false, exact: value, numeric };
-  }
-  function paddingRuns(items, minEnd) {
-    if (items.length === 0) return [];
-    const sorted = [...items].sort((a, b) => a.address - b.address);
-    const runs = [];
-    let cursor = sorted[0].address;
-    for (const item of sorted) {
-      if (item.address > cursor) {
-        runs.push({ start: cursor, size: item.address - cursor });
-      }
-      cursor = Math.max(cursor, item.address + item.size);
-    }
-    if (minEnd !== void 0 && minEnd > cursor) {
-      runs.push({ start: cursor, size: minEnd - cursor });
-    }
-    return runs;
-  }
-  const SHOWN_DIGITS = 8;
-  const FLOAT_DIGITS = 9;
-  function shortestDecimal(value, size) {
-    if (size === 8 || Math.fround(value) !== value) return String(value);
-    for (let digits = 1; digits <= FLOAT_DIGITS; digits++) {
-      const [mantissa, exponent] = value.toExponential(digits - 1).split("e");
-      const scaled = Number(mantissa.replace(".", ""));
-      const scale = Number(exponent) - (digits - 1);
-      const fits = [scaled, scaled - 1, scaled + 1].map((candidate) => Number(`${candidate}e${scale}`)).filter((candidate) => Math.fround(candidate) === value).sort((a, b) => Math.abs(a - value) - Math.abs(b - value));
-      if (fits.length) return String(fits[0]);
-    }
-    return String(value);
-  }
-  function compact(text2) {
-    const scientific = Number(text2).toExponential();
-    return scientific.length < text2.length ? scientific : text2;
-  }
-  const significantDigits = (text2) => Number(text2).toExponential().split("e")[0].replace(/[-.]/g, "").length;
-  function displayFloat(value, size) {
-    if (Object.is(value, -0)) return "-0";
-    if (Number.isSafeInteger(value)) return compact(shortestDecimal(value, size));
-    const shortest = shortestDecimal(value, size);
-    if (significantDigits(shortest) <= SHOWN_DIGITS) return compact(shortest);
-    return "≈" + compact(String(Number(value.toPrecision(SHOWN_DIGITS))));
-  }
-  function displayNumber(value, floatSize = null) {
-    if (floatSize) return displayFloat(value, floatSize);
-    return Object.is(value, -0) ? "-0" : String(value);
-  }
   class Integer {
     constructor(size, signed) {
       __publicField(this, "size");
@@ -1079,6 +983,116 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const octal = /^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits;
     const value = BigInt(octal);
     return match[1] === "-" ? -value : value;
+  }
+  function withoutKeywords(spelling) {
+    return spelling.replace(/\b(?:struct|class|enum) /g, "");
+  }
+  function arrayType(spelling) {
+    return stdArrayType(spelling) ?? cArrayType(spelling);
+  }
+  function cArrayType(spelling) {
+    const match = /^(const )?(\w[\w: ]*?)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+    if (!match) return null;
+    const [, qualifier, base, stars = "", extent] = match;
+    if (qualifier && stars) return null;
+    const element = (base === "std::byte" ? base : integerName(base) ?? base) + stars;
+    return { name: `${base}${stars}[${extent}]`, element, count: Number(extent) };
+  }
+  function stdArrayType(spelling) {
+    var _a;
+    const type = withoutKeywords(spelling).replace(/^const /, "");
+    const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
+    if (!match) return null;
+    const element = ((_a = stdArrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
+    const count = Number(match[2]);
+    return { name: `std::array<${element}, ${count}>`, element, count };
+  }
+  function codeName(path) {
+    return path.replace(/@[A-Za-z_]\w*#\d+/g, "").replaceAll(".[", "[");
+  }
+  const hexByte = (byte) => (byte & 255).toString(16).toUpperCase().padStart(2, "0");
+  function toBytesMSB(value, size) {
+    const big = typeof value === "bigint" ? value : BigInt(Math.trunc(value));
+    const unsigned = BigInt.asUintN(size * 8, big);
+    const out = [];
+    for (let i = size - 1; i >= 0; i--) {
+      out.push(Number(unsigned >> BigInt(i * 8) & 0xffn));
+    }
+    return out;
+  }
+  function encodeBytes(value, size, littleEndian) {
+    const msb = toBytesMSB(value, size);
+    return littleEndian ? msb.reverse() : msb;
+  }
+  function decodeBytes(bytes, signed, littleEndian) {
+    const ordered = littleEndian ? [...bytes].reverse() : bytes;
+    let acc = 0n;
+    for (const b of ordered) {
+      acc = acc << 8n | BigInt(b & 255);
+    }
+    if (signed && bytes.length > 0) {
+      const bits = BigInt(bytes.length * 8);
+      const signBit = 1n << bits - 1n;
+      if (acc >= signBit) acc -= 1n << bits;
+    }
+    return acc;
+  }
+  function formatByteSlice(slice, signed, littleEndian) {
+    if (slice.length === 0 || slice.every((b) => b === null)) return null;
+    if (slice.some((b) => typeof b !== "number")) {
+      const ordered = littleEndian ? [...slice].reverse() : [...slice];
+      const hex = ordered.map((b) => typeof b === "number" ? hexByte(b) : "??").join("");
+      return { text: `0x${hex}`, poisoned: true, exact: null, numeric: null };
+    }
+    const value = decodeBytes(slice, signed, littleEndian);
+    const n = Number(value);
+    const numeric = Number.isSafeInteger(n) && BigInt(n) === value ? n : null;
+    return { text: value.toString(10), poisoned: false, exact: value, numeric };
+  }
+  function paddingRuns(items, minEnd) {
+    if (items.length === 0) return [];
+    const sorted = [...items].sort((a, b) => a.address - b.address);
+    const runs = [];
+    let cursor = sorted[0].address;
+    for (const item of sorted) {
+      if (item.address > cursor) {
+        runs.push({ start: cursor, size: item.address - cursor });
+      }
+      cursor = Math.max(cursor, item.address + item.size);
+    }
+    if (minEnd !== void 0 && minEnd > cursor) {
+      runs.push({ start: cursor, size: minEnd - cursor });
+    }
+    return runs;
+  }
+  const SHOWN_DIGITS = 8;
+  const FLOAT_DIGITS = 9;
+  function shortestDecimal(value, size) {
+    if (size === 8 || Math.fround(value) !== value) return String(value);
+    for (let digits = 1; digits <= FLOAT_DIGITS; digits++) {
+      const [mantissa, exponent] = value.toExponential(digits - 1).split("e");
+      const scaled = Number(mantissa.replace(".", ""));
+      const scale = Number(exponent) - (digits - 1);
+      const fits = [scaled, scaled - 1, scaled + 1].map((candidate) => Number(`${candidate}e${scale}`)).filter((candidate) => Math.fround(candidate) === value).sort((a, b) => Math.abs(a - value) - Math.abs(b - value));
+      if (fits.length) return String(fits[0]);
+    }
+    return String(value);
+  }
+  function compact(text2) {
+    const scientific = Number(text2).toExponential();
+    return scientific.length < text2.length ? scientific : text2;
+  }
+  const significantDigits = (text2) => Number(text2).toExponential().split("e")[0].replace(/[-.]/g, "").length;
+  function displayFloat(value, size) {
+    if (Object.is(value, -0)) return "-0";
+    if (Number.isSafeInteger(value)) return compact(shortestDecimal(value, size));
+    const shortest = shortestDecimal(value, size);
+    if (significantDigits(shortest) <= SHOWN_DIGITS) return compact(shortest);
+    return "≈" + compact(String(Number(value.toPrecision(SHOWN_DIGITS))));
+  }
+  function displayNumber(value, floatSize = null) {
+    if (floatSize) return displayFloat(value, floatSize);
+    return Object.is(value, -0) ? "-0" : String(value);
   }
   const POISONED_HEX = /^0x(?=(?:[0-9A-F]{2}|\?\?)*\?\?)(?:[0-9A-F]{2}|\?\?)+$/;
   function variableKey(variable) {

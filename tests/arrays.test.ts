@@ -206,6 +206,97 @@ test('std::byte works across variables, pointers, structs, std::array, bits, and
   assert.equal(bitsTrace.steps.at(-1)!.values.b, 200);
 });
 
+test('a C array zero-fills, and its elements are read and written by index', () => {
+  const result = trace(`
+    int arr[3]{ 4 };
+    size_t index{ 1 };
+    arr[index + 1] = 7;
+    arr[0] += arr[2];
+    int it{ arr[index] };
+    std::cout << arr[0];
+  `);
+  const last = result.steps.at(-1)!;
+  assert.deepEqual(last.values, { 'arr.[0]': 11, 'arr.[1]': 0, 'arr.[2]': 7, index: 1, it: 0 });
+  assert.equal(last.stdout, '11');
+  assert.equal(result.steps[0].pane, 'int arr[3] = {4}');
+  assert.ok(result.steps.some(s => s.pane === 'int arr[3] = {4, 0, 0}'));
+  const arr = result.variables.find(v => v.name === 'arr');
+  assert.equal(arr?.kind === 'struct' && arr.type, 'int[3]');
+});
+
+test('a C array declaration reads the same however it is initialized', () => {
+  for (const [source, pane] of [
+    ['int a[2]{ 1, 2 };', 'int a[2] = {1, 2}'],
+    ['int a[2] = { 1, 2 };', 'int a[2] = {1, 2}'],
+    ['int a[]{ 1, 2 };', 'int a[] = {1, 2}'],
+    ['int a[2]{};', 'int a[2] = {}'],
+    ['int a[2] = {};', 'int a[2] = {}'],
+    ['int a[2];', 'int a[2]'],
+  ]) {
+    const [first] = trace(source, { types: true }).steps;
+    assert.equal(first.pane, pane);
+    const slot = first.types?.find(part => part.slot);
+    assert.equal(slot && first.pane.slice(...slot.span), pane.replace(/ = .*/, ''));
+    assert.equal(slot?.type, 'int[2]');
+  }
+});
+
+test('an uninitialized C array holds unknown values until each element is written', () => {
+  const result = trace('int arr[2]; arr[1] = 5;');
+  assert.deepEqual(result.steps[0].values, { 'arr.[0]': '?', 'arr.[1]': '?' });
+  assert.deepEqual(result.steps.at(-1)!.values, { 'arr.[0]': '?', 'arr.[1]': 5 });
+});
+
+test('a C array decays to a pointer to its first element', () => {
+  const result = trace(`
+    int arr[2]{ 3, 7 };
+    auto p{ arr };
+    *arr = 1;
+    *p = *arr + 4;
+    auto last{ &arr[1] };
+    *last = 9;
+    std::cout << arr;
+  `, { types: true });
+  const last = result.steps.at(-1)!;
+  assert.deepEqual(last.targets, { p: 'arr.[0]', last: 'arr.[1]' });
+  assert.deepEqual([last.values['arr.[0]'], last.values['arr.[1]']], [5, 9]);
+  const address = result.variables.find(v => v.name === 'arr')!.address;
+  assert.equal(last.stdout, `0x${address.toString(16).padStart(16, '0')}`);
+  const decay = result.steps.find(s => s.op?.kind === 'addr' && s.line === 1)!;
+  assert.equal(decay.pane, `auto p = ${address}`);
+  assert.equal(decay.types?.at(-1)?.type, 'int*');
+  assert.ok(result.steps.some(s => s.op?.kind === 'eval' && s.pane === 'arr[0] = 1'));
+});
+
+test('a C array is passed to a function as a pointer', () => {
+  const result = trace(`
+    void set(int* p) { *p = 3; }
+    int main() { int arr[2]{ 1, 2 }; set(arr); set(&arr[1]); }
+  `);
+  const { values } = result.steps.at(-1)!;
+  assert.deepEqual([values['arr.[0]'], values['arr.[1]']], [3, 3]);
+});
+
+test('C arrays of pointers, structs, floats and aliased integers', () => {
+  const result = trace(`
+    struct Item { int a; int b; };
+    int x = 1;
+    int* ptrs[]{ &x, nullptr };
+    *ptrs[0] = 3;
+    Item items[2]{ { 4, 5 } };
+    Item copy = items[0];
+    items[0].b = 8;
+    double d[2]{ 1.5 };
+    size_t sizes[2]{ sizeof(items), sizeof(d) / sizeof(d[0]) };
+  `);
+  const last = result.steps.at(-1)!;
+  assert.equal(last.values.x, 3);
+  assert.equal(last.targets['ptrs.[0]'], 'x');
+  assert.deepEqual([last.values['items.[0].b'], last.values['items.[1].b'], last.values['copy.b']], [8, 0, 5]);
+  assert.deepEqual([last.values['d.[0]'], last.values['d.[1]']], [1.5, 0]);
+  assert.deepEqual([last.values['sizes.[0]'], last.values['sizes.[1]']], [16, 2]);
+});
+
 test('the tracer rejects invalid array operations before execution', () => {
   for (const [source, reason] of [
     ['std::array<int, 2> a{}; a[2] = 1;', /index 2 is out of bounds/],
@@ -213,7 +304,16 @@ test('the tracer rejects invalid array operations before execution', () => {
     ['std::array<int, 2> a; int b = a[1];', /reading uninitialized/],
     ['std::array<int, 0> a{};', /requires 1–32 elements/],
     ['std::array<std::array<int, 9>, 9> a{};', /at most 64 scalar cells/],
-    ['std::array<char, 2> a{};', /unsupported std::array element type/],
+    ['std::array<char, 2> a{};', /unsupported array element type/],
+    ['int a[2]{}; a[2] = 1;', /index 2 is out of bounds/],
+    ['int a[2]; int b = a[1];', /reading uninitialized/],
+    ['int a[33]{};', /requires 1–32 elements/],
+    ['char a[2]{};', /unsupported array element type char/],
+    ['int a[2][2]{};', /only one-dimensional arrays/],
+    ['struct S { int a[2]; }; S s{};', /unsupported field type int\[2\]/],
+    ['int a[2]{}; auto p = &a;', /only one-dimensional arrays/],
+    ['int a[2]{}; int* p = a; p[1] = 1;', /indexing a pointer/],
+    ['int a[2]{}; int* p = a + 1;', /pointer arithmetic/],
   ] as const) {
     assert.throws(() => trace(source), { name: Unsupported.name, message: reason });
   }

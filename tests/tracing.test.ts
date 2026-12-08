@@ -363,11 +363,10 @@ describe('StaticPointerTraceTests', () => {
 
   test('unsupported_pointer_constructs_never_execute', () => {
     const cases: Record<string, RegExp> = {
-      'int a[2]{};': /arrays/,
       'int a{1}; int* p{&a}; int* q = p + 1;': /pointer arithmetic/,
       'int a{1}; int* p{&a}; int d = *(p + 0);': /pointer arithmetic/,
       'int a{1}; int* p{&a}; int* q{&a}; int d = p - q;': /pointer arithmetic/,
-      'int a{1}; int* p{&a}; int d = p[0];': /ArraySubscriptExpr/,
+      'int a{1}; int* p{&a}; int d = p[0];': /indexing a pointer/,
       'int a{1}; int* p{&a}; int* q{&a}; int e = p == q;': /pointer arithmetic and comparison/,
       'int a{1}; int&& r = 1;': /references/,
       'int a{1}; int* p = (int*)&a;': /CStyleCastExpr/,
