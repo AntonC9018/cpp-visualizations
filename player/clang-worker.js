@@ -276,6 +276,99 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     inFlight.set(key, promise);
     return promise;
   }
+  function withoutKeywords(spelling) {
+    return spelling.replace(/\b(?:struct|class|enum) /g, "");
+  }
+  function arrayType(spelling) {
+    return stdArrayType(spelling) ?? cArrayType(spelling);
+  }
+  function cArrayType(spelling) {
+    const match = /^(const )?(\w[\w: ]*?|(?:std::)?array<.+>)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+    if (!match) return null;
+    const [, qualifier, base, stars = "", extent] = match;
+    if (qualifier && stars) return null;
+    const nested = stdArrayType(base);
+    if (nested && !stars) return null;
+    const element = ((nested == null ? void 0 : nested.name) ?? base) + stars;
+    return { name: `${element}[${extent}]`, element, count: Number(extent) };
+  }
+  function stdArrayType(spelling) {
+    var _a;
+    const type = withoutKeywords(spelling).replace(/^const /, "");
+    const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
+    if (!match) return null;
+    const element = ((_a = stdArrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
+    const count = Number(match[2]);
+    return { name: `std::array<${element}, ${count}>`, element, count };
+  }
+  function elementLabel(index) {
+    return `[${index}]`;
+  }
+  function codeName(path) {
+    return path.replace(/@[A-Za-z_]\w*#\d+/g, "").replaceAll(".[", "[");
+  }
+  function operatorName(node) {
+    var _a, _b, _c, _d, _e;
+    return (_e = (_d = (_c = (_b = (_a = node.inner) == null ? void 0 : _a[0]) == null ? void 0 : _b.inner) == null ? void 0 : _c[0]) == null ? void 0 : _d.referencedDecl) == null ? void 0 : _e.name;
+  }
+  const libraryAlias = /\b(?:value_type|const_pointer|pointer)\b/;
+  function needsConcreteType(spelling) {
+    return libraryAlias.test(spelling) || /^(?:const )?(?:std::)?array</.test(spelling) && !stdArrayType(spelling.replace(/ [*&]+$/, ""));
+  }
+  function resolveArrayAliases(ast) {
+    const locals = /* @__PURE__ */ new Map();
+    function visit(node) {
+      var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+      for (const child of node.inner ?? []) visit(child);
+      for (const child of node.array_filler ?? []) visit(child);
+      const type = node.type;
+      if (!type) return;
+      const spelling = type.desugaredQualType ?? type.qualType ?? "";
+      if (needsConcreteType(spelling)) {
+        const child = (_a = node.inner) == null ? void 0 : _a[0];
+        let resolved;
+        if (node.kind === "CXXMemberCallExpr" && (child == null ? void 0 : child.kind) === "MemberExpr" && child.name === "data") {
+          const receiver = (_c = (_b = child.inner) == null ? void 0 : _b[0]) == null ? void 0 : _c.type;
+          const receiverType = (receiver == null ? void 0 : receiver.desugaredQualType) ?? (receiver == null ? void 0 : receiver.qualType) ?? "";
+          const array = stdArrayType(receiverType.replace(/ \*$/, ""));
+          if (array) {
+            const qualified = receiverType.startsWith("const ");
+            const element = array.element;
+            resolved = element.endsWith("*") ? element + (qualified ? "const *" : "*") : (qualified ? "const " : "") + element + " *";
+          }
+        } else if (node.kind === "DeclRefExpr") {
+          const id = (_d = node.referencedDecl) == null ? void 0 : _d.id;
+          resolved = id ? (_e = locals.get(id)) == null ? void 0 : _e.replace(/ &$| &&$/, "") : void 0;
+        } else {
+          const childType = ((_f = child == null ? void 0 : child.type) == null ? void 0 : _f.desugaredQualType) ?? ((_g = child == null ? void 0 : child.type) == null ? void 0 : _g.qualType);
+          if (childType && !needsConcreteType(childType)) {
+            if (node.kind === "UnaryOperator" && node.opcode === "&") {
+              const pointee = childType.replace(/^([\w: ]+) const$/, "const $1");
+              resolved = pointee.endsWith("*") ? pointee + "*" : pointee + " *";
+            } else if (node.kind === "VarDecl") {
+              resolved = childType + (spelling.endsWith("&") ? " &" : "");
+            } else if (node.kind === "ImplicitCastExpr" && (node.castKind === "NoOp" || node.castKind === "LValueToRValue") || node.kind === "ParenExpr" || node.kind === "InitListExpr" && ((_h = node.inner) == null ? void 0 : _h.length) === 1) {
+              resolved = childType;
+            }
+          }
+        }
+        if (resolved) node.type = { ...type, desugaredQualType: resolved };
+      }
+      if (node.kind === "VarDecl" && node.id) {
+        locals.set(node.id, ((_i = node.type) == null ? void 0 : _i.desugaredQualType) ?? spelling);
+      }
+    }
+    visit(ast);
+  }
+  const MAX_ARRAY_ELEMENTS = 32;
+  const MAX_ARRAY_CELLS = 64;
+  function checkArrayExtent(count, cells) {
+    if (count < 1 || count > MAX_ARRAY_ELEMENTS || cells > MAX_ARRAY_CELLS) {
+      throw new Unsupported(
+        `an array requires 1–${MAX_ARRAY_ELEMENTS} elements and at most ${MAX_ARRAY_CELLS} scalar cells`
+      );
+    }
+  }
   class Integer {
     constructor(size, signed) {
       __publicField(this, "size");
@@ -367,97 +460,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const octal = /^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits;
     const value = BigInt(octal);
     return match[1] === "-" ? -value : value;
-  }
-  function withoutKeywords(spelling) {
-    return spelling.replace(/\b(?:struct|class|enum) /g, "");
-  }
-  function arrayType(spelling) {
-    return stdArrayType(spelling) ?? cArrayType(spelling);
-  }
-  function cArrayType(spelling) {
-    const match = /^(const )?(\w[\w: ]*?)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
-    if (!match) return null;
-    const [, qualifier, base, stars = "", extent] = match;
-    if (qualifier && stars) return null;
-    const element = (base === "std::byte" ? base : integerName(base) ?? base) + stars;
-    return { name: `${base}${stars}[${extent}]`, element, count: Number(extent) };
-  }
-  function stdArrayType(spelling) {
-    var _a;
-    const type = withoutKeywords(spelling).replace(/^const /, "");
-    const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
-    if (!match) return null;
-    const element = ((_a = stdArrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
-    const count = Number(match[2]);
-    return { name: `std::array<${element}, ${count}>`, element, count };
-  }
-  function elementLabel(index) {
-    return `[${index}]`;
-  }
-  function codeName(path) {
-    return path.replace(/@[A-Za-z_]\w*#\d+/g, "").replaceAll(".[", "[");
-  }
-  function operatorName(node) {
-    var _a, _b, _c, _d, _e;
-    return (_e = (_d = (_c = (_b = (_a = node.inner) == null ? void 0 : _a[0]) == null ? void 0 : _b.inner) == null ? void 0 : _c[0]) == null ? void 0 : _d.referencedDecl) == null ? void 0 : _e.name;
-  }
-  const libraryAlias = /\b(?:value_type|const_pointer|pointer)\b/;
-  function needsConcreteType(spelling) {
-    return libraryAlias.test(spelling) || /^(?:const )?(?:std::)?array</.test(spelling) && !stdArrayType(spelling.replace(/ [*&]+$/, ""));
-  }
-  function resolveArrayAliases(ast) {
-    const locals = /* @__PURE__ */ new Map();
-    function visit(node) {
-      var _a, _b, _c, _d, _e, _f, _g, _h, _i;
-      for (const child of node.inner ?? []) visit(child);
-      for (const child of node.array_filler ?? []) visit(child);
-      const type = node.type;
-      if (!type) return;
-      const spelling = type.desugaredQualType ?? type.qualType ?? "";
-      if (needsConcreteType(spelling)) {
-        const child = (_a = node.inner) == null ? void 0 : _a[0];
-        let resolved;
-        if (node.kind === "CXXMemberCallExpr" && (child == null ? void 0 : child.kind) === "MemberExpr" && child.name === "data") {
-          const receiver = (_c = (_b = child.inner) == null ? void 0 : _b[0]) == null ? void 0 : _c.type;
-          const receiverType = (receiver == null ? void 0 : receiver.desugaredQualType) ?? (receiver == null ? void 0 : receiver.qualType) ?? "";
-          const array = stdArrayType(receiverType.replace(/ \*$/, ""));
-          if (array) {
-            const qualified = receiverType.startsWith("const ");
-            const element = array.element;
-            resolved = element.endsWith("*") ? element + (qualified ? "const *" : "*") : (qualified ? "const " : "") + element + " *";
-          }
-        } else if (node.kind === "DeclRefExpr") {
-          const id = (_d = node.referencedDecl) == null ? void 0 : _d.id;
-          resolved = id ? (_e = locals.get(id)) == null ? void 0 : _e.replace(/ &$| &&$/, "") : void 0;
-        } else {
-          const childType = ((_f = child == null ? void 0 : child.type) == null ? void 0 : _f.desugaredQualType) ?? ((_g = child == null ? void 0 : child.type) == null ? void 0 : _g.qualType);
-          if (childType && !needsConcreteType(childType)) {
-            if (node.kind === "UnaryOperator" && node.opcode === "&") {
-              const pointee = childType.replace(/^([\w: ]+) const$/, "const $1");
-              resolved = pointee.endsWith("*") ? pointee + "*" : pointee + " *";
-            } else if (node.kind === "VarDecl") {
-              resolved = childType + (spelling.endsWith("&") ? " &" : "");
-            } else if (node.kind === "ImplicitCastExpr" && (node.castKind === "NoOp" || node.castKind === "LValueToRValue") || node.kind === "ParenExpr" || node.kind === "InitListExpr" && ((_h = node.inner) == null ? void 0 : _h.length) === 1) {
-              resolved = childType;
-            }
-          }
-        }
-        if (resolved) node.type = { ...type, desugaredQualType: resolved };
-      }
-      if (node.kind === "VarDecl" && node.id) {
-        locals.set(node.id, ((_i = node.type) == null ? void 0 : _i.desugaredQualType) ?? spelling);
-      }
-    }
-    visit(ast);
-  }
-  const MAX_ARRAY_ELEMENTS = 32;
-  const MAX_ARRAY_CELLS = 64;
-  function checkArrayExtent(count, cells) {
-    if (count < 1 || count > MAX_ARRAY_ELEMENTS || cells > MAX_ARRAY_CELLS) {
-      throw new Unsupported(
-        `an array requires 1–${MAX_ARRAY_ELEMENTS} elements and at most ${MAX_ARRAY_CELLS} scalar cells`
-      );
-    }
   }
   class RecordLayout {
     constructor(name, size, alignment, fields) {
@@ -593,7 +595,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return result;
   }
-  function layoutsFromFrontend(ast, program, frontend, { layoutOnly = false } = {}) {
+  function layoutsFromFrontend(ast, program, frontend, { layoutOnly = false, functions = [] } = {}) {
     const definitions = {};
     for (const statement of (ast == null ? void 0 : ast.inner) ?? []) {
       const inner = (statement == null ? void 0 : statement.kind) === "DeclStmt" ? statement.inner ?? [] : [];
@@ -628,7 +630,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         for (const child of node.inner ?? []) collect(child);
         for (const child of node.array_filler ?? []) collect(child);
       };
-      collect(ast);
+      for (const node of [ast, ...functions]) collect(node);
     }
     if (Object.keys(definitions).length === 0 && arrayTypes.size === 0 && cArrays.size === 0) {
       return {};
@@ -741,6 +743,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (defKeys.length !== recKeys.length || !defKeys.every((k) => Object.hasOwn(records, k))) {
       throw new Unsupported("Clang omitted a struct layout");
     }
+    function elementType({ element }) {
+      const [, base, stars] = /^(.*?)( \*+)?$/.exec(element);
+      if (base === "std::byte" || Object.hasOwn(definitions, base)) return element;
+      return (integerName(base) ?? base) + (stars ?? "");
+    }
     function elementKind(element) {
       var _a;
       if (stdArrayType(element) || Object.hasOwn(records, element)) return "struct";
@@ -752,7 +759,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (!scalar2.test(element)) throw new Unsupported(`unsupported array element type ${element}`);
       return "int";
     }
-    function elementProbe({ element }) {
+    function elementProbe(array) {
+      const element = elementType(array);
       const kind = elementKind(element);
       return kind === "struct" ? null : kind === "ptr" ? "void *" : sizeProbeType(element);
     }
@@ -777,18 +785,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (!layout || layout.size % array.count !== 0) {
           throw new Unsupported(`Clang omitted a contiguous layout for ${name}`);
         }
-        const kind = elementKind(array.element);
+        const element = elementType(array);
+        const kind = elementKind(element);
         const nested = kind === "struct";
-        const count2 = array.count * (nested ? countCells(array.element) : 1);
+        const count2 = array.count * (nested ? countCells(element) : 1);
         checkArrayExtent(array.count, count2);
         const size = layout.size / array.count;
-        const isFloatElem = floatSpelled(array.element);
+        const isFloatElem = floatSpelled(element);
         const fields = Array.from({ length: array.count }, (_, index) => ({
           name: elementLabel(index),
           offset: index * size,
           kind,
-          ...nested ? { type: array.element } : {},
-          ...!layoutOnly ? { canonical: array.element } : {},
+          ...nested ? { type: element } : {},
+          ...!layoutOnly ? { canonical: element } : {},
           ...isFloatElem ? { floating: true } : {},
           size
         }));
@@ -5387,7 +5396,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const [ast, globalCount, definitions, mainNode] = parsed;
     resolveArrayAliases(ast);
     definitions.forEach(resolveArrayAliases);
-    const records = layoutsFromFrontend(ast, file.program, frontend);
+    const records = layoutsFromFrontend(ast, file.program, frontend, { functions: definitions });
     const numbers = new ClangNumbers(frontend);
     const inner = ast.inner ?? [];
     const structs = Object.fromEntries(inner.slice(0, globalCount).flatMap((node) => {

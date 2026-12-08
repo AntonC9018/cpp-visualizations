@@ -1,6 +1,5 @@
 // Arrays, `std::array` specializations and C arrays alike, and their trace storage paths.
 import { type AstNode, Unsupported } from './errors.ts';
-import { integerName } from './integers.ts';
 
 export interface ArrayType {
   name: string;
@@ -18,13 +17,14 @@ export function arrayType(spelling: string): ArrayType | null {
 
 /** A one-dimensional `T[N]` of a named type, or of pointers to one that is not const. */
 export function cArrayType(spelling: string): ArrayType | null {
-  const match = /^(const )?(\w[\w: ]*?)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+  const match = /^(const )?(\w[\w: ]*?|(?:std::)?array<.+>)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
   if (!match) return null;
   const [, qualifier, base, stars = '', extent] = match;
   if (qualifier && stars) return null;
-  // Clang leaves the element's alias in the spelling of the array, as `size_t[3]`.
-  const element = (base === 'std::byte' ? base : integerName(base) ?? base) + stars;
-  return { name: `${base}${stars}[${extent}]`, element, count: Number(extent) };
+  const nested = stdArrayType(base);
+  if (nested && !stars) return null;
+  const element = (nested?.name ?? base) + stars;
+  return { name: `${element}[${extent}]`, element, count: Number(extent) };
 }
 
 export function stdArrayType(spelling: string): ArrayType | null {

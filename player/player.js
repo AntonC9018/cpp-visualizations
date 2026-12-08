@@ -784,98 +784,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       document.removeEventListener("keydown", this.escape);
     }
   }
-  class Integer {
-    constructor(size, signed) {
-      __publicField(this, "size");
-      __publicField(this, "signed");
-      this.size = size;
-      this.signed = signed;
-      Object.freeze(this);
-    }
-    /** `value` converted to this type: its low bits, as every conversion keeps them. */
-    wrap(value) {
-      return this.signed ? BigInt.asIntN(8 * this.size, value) : BigInt.asUintN(8 * this.size, value);
-    }
-    holds(value) {
-      return this.wrap(value) === value;
-    }
-  }
-  const INTEGERS = Object.freeze({
-    "signed char": new Integer(1, true),
-    "unsigned char": new Integer(1, false),
-    short: new Integer(2, true),
-    "unsigned short": new Integer(2, false),
-    int: new Integer(4, true),
-    "unsigned int": new Integer(4, false),
-    long: new Integer(8, true),
-    "unsigned long": new Integer(8, false),
-    "long long": new Integer(8, true),
-    "unsigned long long": new Integer(8, false)
-  });
-  const ALIASES = Object.freeze({
-    byte: "unsigned char",
-    size_t: "unsigned long",
-    ptrdiff_t: "long",
-    intptr_t: "long",
-    uintptr_t: "unsigned long",
-    int8_t: "signed char",
-    uint8_t: "unsigned char",
-    int16_t: "short",
-    uint16_t: "unsigned short",
-    int32_t: "int",
-    uint32_t: "unsigned int",
-    int64_t: "long",
-    uint64_t: "unsigned long",
-    int_least8_t: "signed char",
-    uint_least8_t: "unsigned char",
-    int_least16_t: "short",
-    uint_least16_t: "unsigned short",
-    int_least32_t: "int",
-    uint_least32_t: "unsigned int",
-    int_least64_t: "long",
-    uint_least64_t: "unsigned long",
-    int_fast8_t: "signed char",
-    uint_fast8_t: "unsigned char",
-    int_fast16_t: "long",
-    uint_fast16_t: "unsigned long",
-    int_fast32_t: "long",
-    uint_fast32_t: "unsigned long",
-    int_fast64_t: "long",
-    uint_fast64_t: "unsigned long",
-    intmax_t: "long",
-    uintmax_t: "unsigned long",
-    signed: "int",
-    unsigned: "unsigned int",
-    "signed int": "int",
-    "short int": "short",
-    "signed short": "short",
-    "unsigned short int": "unsigned short",
-    "long int": "long",
-    "signed long": "long",
-    "unsigned long int": "unsigned long",
-    "long long int": "long long",
-    "signed long long": "long long",
-    "unsigned long long int": "unsigned long long"
-  });
-  const bareSpelling = (spelling) => spelling.replace(/^const /, "").replace(/^std::/, "");
-  function integerSpelled(spelling, aliases = {}) {
-    const name = integerName(spelling, aliases);
-    return name === null ? null : INTEGERS[name];
-  }
-  function integerName(spelling, aliases = {}) {
-    const name = bareSpelling(spelling);
-    const known = Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
-    const canonical = Object.hasOwn(INTEGERS, known) || !Object.hasOwn(aliases, name) ? known : aliases[name];
-    return Object.hasOwn(INTEGERS, canonical) ? canonical : null;
-  }
-  function integerLiteral(spelling) {
-    const match = spelling.trim().match(/^([-+]?)\s*(0[xX][0-9a-fA-F']+|0[bB][01']+|0[0-7']*|[1-9][0-9']*)(?:[uU](?:ll|LL|[lLzZ])?|(?:ll|LL|[lLzZ])[uU]?)?$/);
-    if (!match || /^0[xXbB]'|''|'$/.test(match[2])) return null;
-    const digits = match[2].replaceAll("'", "");
-    const octal = /^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits;
-    const value = BigInt(octal);
-    return match[1] === "-" ? -value : value;
-  }
   function withoutKeywords(spelling) {
     return spelling.replace(/\b(?:struct|class|enum) /g, "");
   }
@@ -883,12 +791,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return stdArrayType(spelling) ?? cArrayType(spelling);
   }
   function cArrayType(spelling) {
-    const match = /^(const )?(\w[\w: ]*?)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+    const match = /^(const )?(\w[\w: ]*?|(?:std::)?array<.+>)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
     if (!match) return null;
     const [, qualifier, base, stars = "", extent] = match;
     if (qualifier && stars) return null;
-    const element = (base === "std::byte" ? base : integerName(base) ?? base) + stars;
-    return { name: `${base}${stars}[${extent}]`, element, count: Number(extent) };
+    const nested = stdArrayType(base);
+    if (nested && !stars) return null;
+    const element = ((nested == null ? void 0 : nested.name) ?? base) + stars;
+    return { name: `${element}[${extent}]`, element, count: Number(extent) };
   }
   function stdArrayType(spelling) {
     var _a;
@@ -985,6 +895,98 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function displayNumber(value, floatSize = null) {
     if (floatSize) return displayFloat(value, floatSize);
     return Object.is(value, -0) ? "-0" : String(value);
+  }
+  class Integer {
+    constructor(size, signed) {
+      __publicField(this, "size");
+      __publicField(this, "signed");
+      this.size = size;
+      this.signed = signed;
+      Object.freeze(this);
+    }
+    /** `value` converted to this type: its low bits, as every conversion keeps them. */
+    wrap(value) {
+      return this.signed ? BigInt.asIntN(8 * this.size, value) : BigInt.asUintN(8 * this.size, value);
+    }
+    holds(value) {
+      return this.wrap(value) === value;
+    }
+  }
+  const INTEGERS = Object.freeze({
+    "signed char": new Integer(1, true),
+    "unsigned char": new Integer(1, false),
+    short: new Integer(2, true),
+    "unsigned short": new Integer(2, false),
+    int: new Integer(4, true),
+    "unsigned int": new Integer(4, false),
+    long: new Integer(8, true),
+    "unsigned long": new Integer(8, false),
+    "long long": new Integer(8, true),
+    "unsigned long long": new Integer(8, false)
+  });
+  const ALIASES = Object.freeze({
+    byte: "unsigned char",
+    size_t: "unsigned long",
+    ptrdiff_t: "long",
+    intptr_t: "long",
+    uintptr_t: "unsigned long",
+    int8_t: "signed char",
+    uint8_t: "unsigned char",
+    int16_t: "short",
+    uint16_t: "unsigned short",
+    int32_t: "int",
+    uint32_t: "unsigned int",
+    int64_t: "long",
+    uint64_t: "unsigned long",
+    int_least8_t: "signed char",
+    uint_least8_t: "unsigned char",
+    int_least16_t: "short",
+    uint_least16_t: "unsigned short",
+    int_least32_t: "int",
+    uint_least32_t: "unsigned int",
+    int_least64_t: "long",
+    uint_least64_t: "unsigned long",
+    int_fast8_t: "signed char",
+    uint_fast8_t: "unsigned char",
+    int_fast16_t: "long",
+    uint_fast16_t: "unsigned long",
+    int_fast32_t: "long",
+    uint_fast32_t: "unsigned long",
+    int_fast64_t: "long",
+    uint_fast64_t: "unsigned long",
+    intmax_t: "long",
+    uintmax_t: "unsigned long",
+    signed: "int",
+    unsigned: "unsigned int",
+    "signed int": "int",
+    "short int": "short",
+    "signed short": "short",
+    "unsigned short int": "unsigned short",
+    "long int": "long",
+    "signed long": "long",
+    "unsigned long int": "unsigned long",
+    "long long int": "long long",
+    "signed long long": "long long",
+    "unsigned long long int": "unsigned long long"
+  });
+  const bareSpelling = (spelling) => spelling.replace(/^const /, "").replace(/^std::/, "");
+  function integerSpelled(spelling, aliases = {}) {
+    const name = integerName(spelling, aliases);
+    return name === null ? null : INTEGERS[name];
+  }
+  function integerName(spelling, aliases = {}) {
+    const name = bareSpelling(spelling);
+    const known = Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
+    const canonical = Object.hasOwn(INTEGERS, known) || !Object.hasOwn(aliases, name) ? known : aliases[name];
+    return Object.hasOwn(INTEGERS, canonical) ? canonical : null;
+  }
+  function integerLiteral(spelling) {
+    const match = spelling.trim().match(/^([-+]?)\s*(0[xX][0-9a-fA-F']+|0[bB][01']+|0[0-7']*|[1-9][0-9']*)(?:[uU](?:ll|LL|[lLzZ])?|(?:ll|LL|[lLzZ])[uU]?)?$/);
+    if (!match || /^0[xXbB]'|''|'$/.test(match[2])) return null;
+    const digits = match[2].replaceAll("'", "");
+    const octal = /^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits;
+    const value = BigInt(octal);
+    return match[1] === "-" ? -value : value;
   }
   const POISONED_HEX = /^0x(?=(?:[0-9A-F]{2}|\?\?)*\?\?)(?:[0-9A-F]{2}|\?\?)+$/;
   function variableKey(variable) {

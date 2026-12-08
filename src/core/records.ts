@@ -2,7 +2,7 @@
 
 import { type ArrayType, arrayType, cArrayType, checkArrayExtent, elementLabel, stdArrayType } from './arrays.ts';
 import { type AstNode, type CompilerFrontend, Unsupported } from './errors.ts';
-import { integerSpelled } from './integers.ts';
+import { integerName, integerSpelled } from './integers.ts';
 import type { ScalarKind } from './trace_format.ts';
 
 export interface RecordFieldInfo {
@@ -190,7 +190,7 @@ export function layoutsFromFrontend(
   ast: AstNode,
   program: string,
   frontend: CompilerFrontend,
-  { layoutOnly = false }: { layoutOnly?: boolean } = {}
+  { layoutOnly = false, functions = [] }: { layoutOnly?: boolean; functions?: AstNode[] } = {}
 ): Record<string, RecordLayout> {
   const definitions: Record<string, AstNode> = {};
   for (const statement of ast?.inner ?? []) {
@@ -227,7 +227,7 @@ export function layoutsFromFrontend(
       for (const child of node.inner ?? []) collect(child);
       for (const child of node.array_filler ?? []) collect(child);
     }
-    collect(ast);
+    for (const node of [ast, ...functions]) collect(node);
   }
   if (Object.keys(definitions).length === 0 && arrayTypes.size === 0 && cArrays.size === 0) {
     return {};
@@ -356,6 +356,15 @@ export function layoutsFromFrontend(
     throw new Unsupported('Clang omitted a struct layout');
   }
 
+  /**
+   * The element type of an array, behind any alias: Clang leaves it in the spelling of a
+   * C array (`size_t[3]`). A struct of the snippet may have the name of one.
+   */
+  function elementType({ element }: ArrayType): string {
+    const [, base, stars] = /^(.*?)( \*+)?$/.exec(element)!;
+    if (base === 'std::byte' || Object.hasOwn(definitions, base)) return element;
+    return (integerName(base) ?? base) + (stars ?? '');
+  }
   function elementKind(element: string): RecordFieldInfo['kind'] {
     if (stdArrayType(element) || Object.hasOwn(records, element)) return 'struct';
     const scalar = /^(?:(?:signed|unsigned) char|(?:unsigned )?(?:short|int|long(?: long)?)|float|double|std::byte)$/;
@@ -370,7 +379,8 @@ export function layoutsFromFrontend(
     return 'int';
   }
   /** The scalar type to measure for an array's element, or none for a struct, already laid out. */
-  function elementProbe({ element }: ArrayType): string | null {
+  function elementProbe(array: ArrayType): string | null {
+    const element = elementType(array);
     const kind = elementKind(element);
     return kind === 'struct' ? null : kind === 'ptr' ? 'void *' : sizeProbeType(element);
   }
@@ -400,18 +410,19 @@ export function layoutsFromFrontend(
       if (!layout || layout.size % array.count !== 0) {
         throw new Unsupported(`Clang omitted a contiguous layout for ${name}`);
       }
-      const kind = elementKind(array.element);
+      const element = elementType(array);
+      const kind = elementKind(element);
       const nested = kind === 'struct';
-      const count = array.count * (nested ? countCells(array.element) : 1);
+      const count = array.count * (nested ? countCells(element) : 1);
       checkArrayExtent(array.count, count);
       const size = layout.size / array.count;
-      const isFloatElem = floatSpelled(array.element);
+      const isFloatElem = floatSpelled(element);
       const fields: RecordFieldInfo[] = Array.from({ length: array.count }, (_, index) => ({
         name: elementLabel(index),
         offset: index * size,
         kind,
-        ...(nested ? { type: array.element } : {}),
-        ...(!layoutOnly ? { canonical: array.element } : {}),
+        ...(nested ? { type: element } : {}),
+        ...(!layoutOnly ? { canonical: element } : {}),
         ...(isFloatElem ? { floating: true } : {}),
         size,
       }));

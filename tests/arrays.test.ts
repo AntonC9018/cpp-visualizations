@@ -372,6 +372,30 @@ test('C arrays of pointers, structs, floats and aliased integers', () => {
   assert.deepEqual([last.values['sizes.[0]'], last.values['sizes.[1]']], [16, 2]);
 });
 
+test('an array local to a function needs no array in main', () => {
+  for (const type of ['int a[2]{}', 'std::array<int, 2> a{}']) {
+    const result = trace(`
+      int f() { ${type}; a[1] = 3; return a[1]; }
+      int main() { int x = f(); }
+    `);
+    assert.equal(result.steps.at(-1)!.values.x, 3);
+  }
+});
+
+test('a C array of structs named like an integer alias holds the structs', () => {
+  const last = trace('struct uint8_t { int x; int y; }; uint8_t a[2]{}; a[1].x = 3;').steps.at(-1)!;
+  assert.deepEqual(last.values, { 'a.[0].x': 0, 'a.[0].y': 0, 'a.[1].x': 3, 'a.[1].y': 0 });
+});
+
+test('a C array of pointers to std::array', () => {
+  const last = trace(`
+    std::array<int, 2> a{ 1, 2 };
+    std::array<int, 2>* ps[2]{ &a };
+    (*ps[0])[1] = 5;
+  `).steps.at(-1)!;
+  assert.equal(last.values['a.[1]'], 5);
+});
+
 test('the tracer rejects invalid array operations before execution', () => {
   for (const [source, reason] of [
     ['std::array<int, 2> a{}; a[2] = 1;', /index 2 is out of bounds/],
@@ -385,6 +409,7 @@ test('the tracer rejects invalid array operations before execution', () => {
     ['int a[33]{};', /requires 1–32 elements/],
     ['char a[2]{};', /unsupported array element type char/],
     ['int a[2][2]{};', /only one-dimensional arrays/],
+    ['std::array<int, 2> a[2]{};', /only one-dimensional arrays/],
     ['struct S { int a[2][2]; }; S s{};', /unsupported field type int\[2\]\[2\]/],
     ['struct S { int a[33]; }; S s{};', /requires 1–32 elements/],
     ['int a[2]{}; auto p = &a;', /only one-dimensional arrays/],

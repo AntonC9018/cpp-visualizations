@@ -2834,7 +2834,7 @@ function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: Trace
   const [ast, globalCount, definitions, mainNode] = parsed;
   resolveArrayAliases(ast);
   definitions.forEach(resolveArrayAliases);
-  const records = layoutsFromFrontend(ast, file.program, frontend);
+  const records = layoutsFromFrontend(ast, file.program, frontend, { functions: definitions });
   const numbers = new ClangNumbers(frontend);
   const inner = ast.inner ?? [];
   const structs = Object.fromEntries(inner.slice(0, globalCount).flatMap(node => {
