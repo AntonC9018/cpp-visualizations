@@ -372,7 +372,7 @@ c=b.n; b.n={5, 6}; std::cout << c.g;`;
   test('unsupported_definitions_and_reads_never_execute', () => {
     const cases: Record<string, RegExp> = {
       'struct S {bool x;}; S s{};': /unsupported field type bool/,
-      'struct S {int x[2];}; S s{};': /unsupported field type int/,
+      'struct S {int x[2][2];}; S s{};': /unsupported field type int/,
       'struct S {int x:2;}; S s{};': /bitfields/,
       'struct S {int x=1;}; S s{};': /default initializers/,
       'struct S {int x; S(){x=1;}}; S s;': /methods/,

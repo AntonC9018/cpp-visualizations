@@ -619,7 +619,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         collectType(array.element);
       }, collect = function(node) {
         collectType(canonicalType(node));
-        const array = node.kind === "VarDecl" ? cArrayType(canonicalType(node)) : null;
+        const array = node.kind === "VarDecl" || node.kind === "FieldDecl" ? cArrayType(canonicalType(node)) : null;
         if (array) {
           checkArrayExtent(array.count, array.count);
           cArrays.set(array.name, array);
@@ -651,7 +651,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const shadowed = Object.hasOwn(definitions, qualified.replace(/^const /, "").replace(/^std::/, "").replace(/ \*+$/, ""));
         let allowed = !shadowed && (Boolean(integerSpelled(canonical)) || floatSpelled(canonical)) && !qualified.startsWith("const ") || isPtr && (!shadowed && (Boolean(integerSpelled(base)) || floatSpelled(base)) || base === "void" || Object.hasOwn(definitions, base) || Boolean(stdArrayType(base)));
         allowed || (allowed = Object.hasOwn(definitions, qualified) && qualified !== name);
-        allowed || (allowed = arrayTypes.has(recordName(child)));
+        allowed || (allowed = arrayTypes.has(recordName(child)) || cArrays.has(recordName(child)));
         if (layoutOnly) {
           const arr = parseLayoutArray(qualified, canonical);
           allowed = isAllowedLayoutScalar(qualified, canonical) || arr !== null;
@@ -702,7 +702,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const spelling = typeSpelling(node);
         const arr = layoutOnly ? layoutArrays.get(node) ?? null : null;
         const nestedName = recordName(node);
-        const nested = !layoutOnly && (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName)) ? nestedName : null;
+        const nested = !layoutOnly && (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName) || cArrays.has(nestedName)) ? nestedName : null;
         const item = {
           name: member,
           offset,
@@ -4414,7 +4414,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   }
   function typedParts(node, locate, names, records, conversions = []) {
     var _a, _b;
-    if (node.kind === "UnaryExprOrTypeTraitExpr") return [];
+    if (node.kind === "UnaryExprOrTypeTraitExpr" || node.kind === "ImplicitValueInitExpr") return [];
     let plain = node;
     while ((plain == null ? void 0 : plain.kind) === "MemberExpr" && !plain.isArrow && (plain.inner ?? []).length === 1) {
       plain = plain.inner[0];

@@ -218,7 +218,7 @@ export function layoutsFromFrontend(
     }
     function collect(node: AstNode): void {
       collectType(canonicalType(node));
-      const array = node.kind === 'VarDecl' ? cArrayType(canonicalType(node)) : null;
+      const array = node.kind === 'VarDecl' || node.kind === 'FieldDecl' ? cArrayType(canonicalType(node)) : null;
       if (array) {
         checkArrayExtent(array.count, array.count);
         cArrays.set(array.name, array);
@@ -256,7 +256,7 @@ export function layoutsFromFrontend(
             Object.hasOwn(definitions, base) ||
             Boolean(stdArrayType(base))));
       allowed ||= Object.hasOwn(definitions, qualified) && qualified !== name;
-      allowed ||= arrayTypes.has(recordName(child));
+      allowed ||= arrayTypes.has(recordName(child)) || cArrays.has(recordName(child));
       if (layoutOnly) {
         const arr = parseLayoutArray(qualified, canonical);
         allowed = isAllowedLayoutScalar(qualified, canonical) || arr !== null;
@@ -312,7 +312,8 @@ export function layoutsFromFrontend(
       const spelling = typeSpelling(node);
       const arr = layoutOnly ? (layoutArrays.get(node) ?? null) : null;
       const nestedName = recordName(node);
-      const nested = !layoutOnly && (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName))
+      const nested = !layoutOnly &&
+        (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName) || cArrays.has(nestedName))
         ? nestedName
         : null;
       const item: RecordFieldInfo = {

@@ -242,6 +242,8 @@ describe('ClangWasmParityTests', { skip: !existsSync(WASM_PATH) }, () => {
       'struct S { std::array<int*, 2> f; }; int n{1}; S s{{&n}}; auto p=s.f.data(); **p=7;',
       'size_t a[3]{1, 2}; auto p=a; *a=7; a[2]=*p + sizeof(a);',
       'struct A { int i; }; A a[2]; a[1]=A{4}; int* p[]{&a[1].i}; *p[0]=7;',
+      'struct S { uint8_t n; int a[2]; }; S s{ 1 }; S* p=&s; p->a[1]=7; int* q=p->a; *q=3;',
+      'void set(int p[]) { *p = 3; }\nint main() { int a[2]{}; set(a); }',
       'int a{}; std::cout << a;',
       'struct A { int f1; int f2; }; A a{ 1, 2 }; A b = A{ .f2 = 5 }; b = a;',
       'int x{ 0 }; int* px{ &x }; int* py{ px }; *px = 1; std::cout << *py;',

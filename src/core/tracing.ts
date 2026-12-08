@@ -1521,7 +1521,8 @@ function typedParts(
   records: Record<string, RecordInfo>,
   conversions: Span[] = []
 ): Typed[] {
-  if (node.kind === 'UnaryExprOrTypeTraitExpr') return [];
+  // An unevaluated operand, and a member the braces leave out, have no part of the pane.
+  if (node.kind === 'UnaryExprOrTypeTraitExpr' || node.kind === 'ImplicitValueInitExpr') return [];
   let plain = node;
   while (plain?.kind === 'MemberExpr' && !plain.isArrow && (plain.inner ?? []).length === 1) {
     plain = plain.inner![0];

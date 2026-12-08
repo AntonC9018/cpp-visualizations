@@ -268,13 +268,88 @@ test('a C array decays to a pointer to its first element', () => {
   assert.ok(result.steps.some(s => s.op?.kind === 'eval' && s.pane === 'arr[0] = 1'));
 });
 
-test('a C array is passed to a function as a pointer', () => {
-  const result = trace(`
-    void set(int* p) { *p = 3; }
+test('a C array decays just as data() gives the address of a std::array', () => {
+  const steps = (source: string, first: string) =>
+    trace(source.replaceAll('FIRST', first)).steps.map(({ op, values, targets, stdout }) =>
+      ({ kind: op?.kind, name: op && 'name' in op ? op.name : undefined, values, targets, stdout }));
+  for (const use of [
+    'int* p = FIRST; *p = 5;',
+    'auto p{ FIRST }; *p += 2;',
+    'int* p{}; p = FIRST; int x = *p;',
+    'void* p = FIRST; int* q = static_cast<int*>(p); *q = 5;',
+    'int* ps[2]{ FIRST }; *ps[0] = 5;',
+    'std::cout << FIRST;',
+  ]) {
+    assert.deepEqual(
+      steps(`int a[2]{ 1, 2 }; ${use}`, 'a'),
+      steps(`std::array<int, 2> a{ 1, 2 }; ${use}`, 'a.data()'),
+      use
+    );
+    assert.deepEqual(
+      steps(`struct S { int n; int a[2]; }; S s{ 1, { 2, 3 } }; S* to = &s; ${use}`, 'to->a'),
+      steps(`struct S { int n; std::array<int, 2> a; }; S s{ 1, { 2, 3 } }; S* to = &s; ${use}`, 'to->a.data()'),
+      use
+    );
+  }
+});
+
+test('a C array is passed to a function as a pointer, however the parameter spells it', () => {
+  const traced = ['int* p', 'int p[]', 'int p[2]'].map(param => trace(`
+    void set(${param}) { *p = 3; }
     int main() { int arr[2]{ 1, 2 }; set(arr); set(&arr[1]); }
+  `));
+  for (const { steps, variables, source } of traced) {
+    const { values } = steps.at(-1)!;
+    assert.deepEqual([values['arr.[0]'], values['arr.[1]']], [3, 3]);
+    assert.deepEqual([steps, variables, source.slice(1)], [traced[0].steps, traced[0].variables, traced[0].source.slice(1)]);
+  }
+  assert.deepEqual(traced.map(({ source }) => source[0]),
+    ['void set(int* p) {', 'void set(int p[]) {', 'void set(int p[2]) {']);
+});
+
+test('a C array field is copied with its struct and indexed through a pointer', () => {
+  const result = trace(`
+    struct Box { uint8_t tag; int items[3]; };
+    Box a{ 1, { 4, 5 } };
+    Box b = a;
+    Box* p = &b;
+    p->items[2] = p->items[0] + a.items[1];
+    *a.items = 7;
+    std::cout << sizeof(a.items) / sizeof(a.items[0]);
   `);
-  const { values } = result.steps.at(-1)!;
-  assert.deepEqual([values['arr.[0]'], values['arr.[1]']], [3, 3]);
+  const last = result.steps.at(-1)!;
+  assert.deepEqual(last.values, {
+    'a.tag': 1, 'a.items.[0]': 7, 'a.items.[1]': 5, 'a.items.[2]': 0,
+    'b.tag': 1, 'b.items.[0]': 4, 'b.items.[1]': 5, 'b.items.[2]': 9,
+    p: last.values.p,
+  });
+  assert.equal(last.stdout, '3');
+  const box = result.variables.find(v => v.name === 'a');
+  assert.equal(box?.kind === 'struct' && box.fields[1].offset, 4);
+});
+
+test('C array fields of structs and pointers, zeroed, uninitialized and passed to functions', () => {
+  const zeroed = trace(`
+    struct P { int x; int y; };
+    struct Box { uint8_t tag; P ps[2]; int* ptrs[2]; };
+    int n = 1;
+    Box box{ .tag = 3, .ptrs = { &n } };
+    box.ps[1] = P{ 5, 6 };
+    box.ps[0] = box.ps[1];
+    *box.ptrs[0] = 9;
+  `).steps.at(-1)!;
+  assert.deepEqual([zeroed.values['box.ps.[0].y'], zeroed.values['box.ptrs.[1]'], zeroed.values.n], [6, 0, 9]);
+
+  assert.deepEqual(trace('struct S { int a[2]; }; S s; s.a[1] = 4;').steps.at(-1)!.values, { 's.a.[0]': '?', 's.a.[1]': 4 });
+
+  const passed = trace(`
+    struct S { int a[2]; };
+    void byValue(S s) { s.a[0] = 8; }
+    void byPointer(S* s) { s->a[1] = 9; }
+    void first(int a[]) { *a = 3; }
+    int main() { S s{}; byValue(s); byPointer(&s); first(s.a); }
+  `).steps.at(-1)!.values;
+  assert.deepEqual([passed['s.a.[0]'], passed['s.a.[1]']], [3, 9]);
 });
 
 test('C arrays of pointers, structs, floats and aliased integers', () => {
@@ -310,7 +385,8 @@ test('the tracer rejects invalid array operations before execution', () => {
     ['int a[33]{};', /requires 1–32 elements/],
     ['char a[2]{};', /unsupported array element type char/],
     ['int a[2][2]{};', /only one-dimensional arrays/],
-    ['struct S { int a[2]; }; S s{};', /unsupported field type int\[2\]/],
+    ['struct S { int a[2][2]; }; S s{};', /unsupported field type int\[2\]\[2\]/],
+    ['struct S { int a[33]; }; S s{};', /requires 1–32 elements/],
     ['int a[2]{}; auto p = &a;', /only one-dimensional arrays/],
     ['int a[2]{}; int* p = a; p[1] = 1;', /indexing a pointer/],
     ['int a[2]{}; int* p = a + 1;', /pointer arithmetic/],
