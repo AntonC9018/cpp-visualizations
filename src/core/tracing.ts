@@ -4,7 +4,7 @@
 // The AST visitor picks reductions and names memory locations. Clang checks the resulting
 // snapshots by replaying the traced statements in a constant expression.
 
-import { arrayType, codeName, elementLabel, operatorName, resolveArrayAliases } from './arrays.ts';
+import { type ArrayType, arrayType, cArrayType, codeName, elementLabel, operatorName, resolveArrayAliases } from './arrays.ts';
 import { type ByteValue, encodeBytes, formatByteSlice } from './bytes.ts';
 import { type AstNode, type CompilerFrontend, IllFormed, NeedsFlag, Unsupported } from './errors.ts';
 import { ClangNumbers, drawnInteger, numberOperand, numberSpelling, verifyReplay, type ReplayStep } from './constants.ts';
@@ -340,7 +340,7 @@ export function pointerDepth(node: AstNode | null | undefined, records: unknown 
     throw new Unsupported('references are not supported');
   }
   if (qualified.includes('[')) {
-    throw new Unsupported('arrays are not supported');
+    throw new Unsupported(`only one-dimensional arrays of numbers, pointers or structs are supported, not ${qualified}`);
   }
   if (qualified.includes('*')) {
     throw new Unsupported(`only pointers to integers are supported, not ${qualified}`);
@@ -816,8 +816,14 @@ class Reductions {
     return value;
   }
 
-  private arrayAccess(node: AstNode): { object: AstNode; array: NonNullable<ReturnType<typeof arrayType>>; member: AstNode | null; args: AstNode[] } | null {
+  private arrayAccess(node: AstNode): { object: AstNode; array: ArrayType; member: AstNode | null; args: AstNode[] } | null {
     const [callee, ...operands] = node.inner ?? [];
+    if (node.kind === 'ArraySubscriptExpr') {
+      const object = decayed(callee);
+      const array = object && cArrayType(canonicalType(object));
+      if (!array) throw new Unsupported('indexing a pointer is not supported');
+      return { object, array, member: null, args: operands };
+    }
     if (node.kind === 'CXXOperatorCallExpr' && operatorName(node) === 'operator[]') {
       const [object, ...args] = operands;
       const array = arrayType(canonicalType(object));
@@ -844,6 +850,21 @@ class Reductions {
     return pointer.target;
   }
 
+  /** The element of the array `owner` that `node` designates. */
+  private element(node: AstNode, owner: string, index: number): string {
+    const name = `${owner}.${elementLabel(index)}`;
+    this.reduce(node, { kind: 'select', name });
+    return name;
+  }
+
+  /** The pointer to the first element of the array `owner` that `node` evaluates to. */
+  private firstAddress(node: AstNode, owner: string): Pointer {
+    pointerDepth(node, this.records);
+    const name = `${owner}.${elementLabel(0)}`;
+    this.reduce(node, { kind: 'addr', name });
+    return new Pointer(name);
+  }
+
   lvalue(node: AstNode, outer: AstNode | null = null): string {
     const kind = node?.kind;
     const children = node?.inner ?? [];
@@ -857,14 +878,12 @@ class Reductions {
     if (access && !access.member) {
       const owner = this.arrayObject(access.object);
       const indexNode = access.args[0];
-      // The library takes size_t. A negative index is outside the array before conversion.
+      // std::array takes size_t. A negative index is outside the array before conversion.
       const index = this.integerOperand(indexNode.castKind === 'IntegralCast' ? indexNode.inner![0] : indexNode);
       if (index < 0 || index >= access.array.count) {
-        throw new Unsupported(`std::array index ${index} is out of bounds`);
+        throw new Unsupported(`array index ${index} is out of bounds`);
       }
-      const name = `${owner}.${elementLabel(index)}`;
-      this.reduce(outer ?? node, { kind: 'select', name });
-      return name;
+      return this.element(outer ?? node, owner, index);
     }
     if (kind === 'MemberExpr' && children.length === 1) {
       if (node.isArrow) {
@@ -884,6 +903,8 @@ class Reductions {
       return `${this.lvalue(children[0])}.${node.name}`;
     }
     if (kind === 'UnaryOperator' && node.opcode === '*' && children.length === 1) {
+      const array = decayed(children[0]);
+      if (array) return this.element(outer ?? node, this.lvalue(array), 0);
       const [value, via] = this.rvalue(children[0]);
       if (via === null) {
         throw new Unsupported('only dereferencing a pointer variable is supported, not a computed address');
@@ -969,6 +990,8 @@ class Reductions {
       if (cast === 'NoOp') {
         return this.rvalue(children[0]);
       }
+      const array = decayed(node);
+      if (array) return [this.firstAddress(node, this.lvalue(array)), null];
       rejectPointerOperator(children[0]);
       if (
         cast === 'IntegralCast' ||
@@ -1051,10 +1074,7 @@ class Reductions {
           this.reduce(node, { kind: 'eval', value: array.count, record: null });
           return [array.count, null];
         }
-        const name = `${owner}.${elementLabel(0)}`;
-        pointerDepth(node, this.records);
-        this.reduce(node, { kind: 'addr', name });
-        return [new Pointer(name), null];
+        return [this.firstAddress(node, owner), null];
       }
     }
     const depth = pointerDepth(node, this.records);
@@ -1082,7 +1102,7 @@ class Reductions {
         const value: State = {};
         // The semantic list for std::array contains one backing C array. Clang's
         // JSON puts a filler followed by the explicit items in array_filler when short.
-        const storage = array ? children[0] : null;
+        const storage = cArrayType(record.name) ? node : children[0];
         const elements = array
           ? (storage?.array_filler?.slice(1) ?? storage?.inner ?? [])
           : children;
@@ -1329,6 +1349,12 @@ class Reductions {
 
 }
 
+/** The C array that `node` turns into a pointer to its first element, if it does. */
+function decayed(node: AstNode): AstNode | null {
+  const cast = stripParentheses(node);
+  return cast?.kind === 'ImplicitCastExpr' && cast.castKind === 'ArrayToPointerDecay' ? cast.inner![0] : null;
+}
+
 function stripParentheses(node: AstNode): AstNode {
   let cur = node;
   while (cur?.kind === 'ParenExpr' && (cur.inner ?? []).length === 1) {
@@ -1495,7 +1521,8 @@ function typedParts(
   records: Record<string, RecordInfo>,
   conversions: Span[] = []
 ): Typed[] {
-  if (node.kind === 'UnaryExprOrTypeTraitExpr') return [];
+  // An unevaluated operand, and a member the braces leave out, have no part of the pane.
+  if (node.kind === 'UnaryExprOrTypeTraitExpr' || node.kind === 'ImplicitValueInitExpr') return [];
   let plain = node;
   while (plain?.kind === 'MemberExpr' && !plain.isArrow && (plain.inner ?? []).length === 1) {
     plain = plain.inner![0];
@@ -1768,11 +1795,11 @@ function analyzeStatement(
     ) {
       root = root.inner![0];
     }
+    const array = record !== null && arrayType(record) !== null;
+    // A C array of scalars has no initializer at all; a struct or std::array is still constructed.
     if (
       record &&
-      root &&
-      root.kind === 'CXXConstructExpr' &&
-      (!root.inner || root.inner.length === 0)
+      (!root || (root.kind === 'CXXConstructExpr' && (!root.inner || root.inner.length === 0)))
     ) {
       const pane = source.replace(/;$/, '');
       return new Statement({
@@ -1791,7 +1818,7 @@ function analyzeStatement(
       root = root.inner![0];
     }
     emptyInitializer =
-      Boolean(root) && root!.kind === 'InitListExpr' && (!root!.inner || root!.inner.length === 0);
+      !array && Boolean(root) && root!.kind === 'InitListExpr' && (!root!.inner || root!.inner.length === 0);
   } else if (
     (cur.kind === 'BinaryOperator' && cur.opcode === '=') ||
     (cur.kind === 'CXXOperatorCallExpr' &&
@@ -1874,7 +1901,7 @@ function analyzeStatement(
   let [prefix, suffix] = paneParts(source, span, emptyInitializer);
   let removed = 0;
   if (record && arrayType(record)) {
-    if (prefix.trimEnd().endsWith(declared!)) prefix = prefix.trimEnd() + ' = ';
+    if (/[\w\]]$/.test(prefix.trimEnd())) prefix = prefix.trimEnd() + ' = ';
     // Long template spellings stay in the source, where they do not crowd the pane.
     const name = mapping[nameOffset! - start];
     if (name > 21) {
@@ -1984,7 +2011,8 @@ function analyzeStatement(
   let slot: Span | null = null;
   if (declared) {
     destination = [toPane(nameOffset!), toPane(nameOffset!) + written!.length];
-    slot = [0, destination[1]];
+    const extent = /^ ?\[[^\]]*\]/.exec(pane.slice(destination[1]))?.[0] ?? '';
+    slot = [0, destination[1] + extent.length];
   } else if (
     outSuffix !== null &&
     ((value instanceof PoisonedValue && value.bytes.some(b => typeof b === 'number')) || rhsTainted)
@@ -2806,7 +2834,7 @@ function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: Trace
   const [ast, globalCount, definitions, mainNode] = parsed;
   resolveArrayAliases(ast);
   definitions.forEach(resolveArrayAliases);
-  const records = layoutsFromFrontend(ast, file.program, frontend);
+  const records = layoutsFromFrontend(ast, file.program, frontend, { functions: definitions });
   const numbers = new ClangNumbers(frontend);
   const inner = ast.inner ?? [];
   const structs = Object.fromEntries(inner.slice(0, globalCount).flatMap(node => {

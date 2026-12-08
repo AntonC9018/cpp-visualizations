@@ -784,12 +784,28 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       document.removeEventListener("keydown", this.escape);
     }
   }
+  function withoutKeywords(spelling) {
+    return spelling.replace(/\b(?:struct|class|enum) /g, "");
+  }
   function arrayType(spelling) {
+    return stdArrayType(spelling) ?? cArrayType(spelling);
+  }
+  function cArrayType(spelling) {
+    const match = /^(const )?(\w[\w: ]*?|(?:std::)?array<.+>)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+    if (!match) return null;
+    const [, qualifier, base, stars = "", extent] = match;
+    if (qualifier && stars) return null;
+    const nested = stdArrayType(base);
+    if (nested && !stars) return null;
+    const element = ((nested == null ? void 0 : nested.name) ?? base) + stars;
+    return { name: `${element}[${extent}]`, element, count: Number(extent) };
+  }
+  function stdArrayType(spelling) {
     var _a;
-    const type = spelling.replace(/\b(?:struct|class|enum) /g, "").replace(/^const /, "");
+    const type = withoutKeywords(spelling).replace(/^const /, "");
     const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
     if (!match) return null;
-    const element = ((_a = arrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
+    const element = ((_a = stdArrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
     const count = Number(match[2]);
     return { name: `std::array<${element}, ${count}>`, element, count };
   }

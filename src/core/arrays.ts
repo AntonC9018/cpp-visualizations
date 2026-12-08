@@ -1,11 +1,37 @@
-// Clang's std::array specializations and the corresponding trace storage paths.
+// Arrays, `std::array` specializations and C arrays alike, and their trace storage paths.
 import { type AstNode, Unsupported } from './errors.ts';
 
-export function arrayType(spelling: string): { name: string; element: string; count: number } | null {
-  const type = spelling.replace(/\b(?:struct|class|enum) /g, '').replace(/^const /, '');
+export interface ArrayType {
+  name: string;
+  element: string;
+  count: number;
+}
+
+function withoutKeywords(spelling: string): string {
+  return spelling.replace(/\b(?:struct|class|enum) /g, '');
+}
+
+export function arrayType(spelling: string): ArrayType | null {
+  return stdArrayType(spelling) ?? cArrayType(spelling);
+}
+
+/** A one-dimensional `T[N]` of a named type, or of pointers to one that is not const. */
+export function cArrayType(spelling: string): ArrayType | null {
+  const match = /^(const )?(\w[\w: ]*?|(?:std::)?array<.+>)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+  if (!match) return null;
+  const [, qualifier, base, stars = '', extent] = match;
+  if (qualifier && stars) return null;
+  const nested = stdArrayType(base);
+  if (nested && !stars) return null;
+  const element = (nested?.name ?? base) + stars;
+  return { name: `${element}[${extent}]`, element, count: Number(extent) };
+}
+
+export function stdArrayType(spelling: string): ArrayType | null {
+  const type = withoutKeywords(spelling).replace(/^const /, '');
   const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
   if (!match) return null;
-  const element = arrayType(match[1])?.name ?? match[1];
+  const element = stdArrayType(match[1])?.name ?? match[1];
   const count = Number(match[2]);
   return { name: `std::array<${element}, ${count}>`, element, count };
 }
@@ -28,7 +54,7 @@ const libraryAlias = /\b(?:value_type|const_pointer|pointer)\b/;
 function needsConcreteType(spelling: string): boolean {
   return libraryAlias.test(spelling) || (
     /^(?:const )?(?:std::)?array</.test(spelling) &&
-    !arrayType(spelling.replace(/ [*&]+$/, ''))
+    !stdArrayType(spelling.replace(/ [*&]+$/, ''))
   );
 }
 
@@ -53,7 +79,7 @@ export function resolveArrayAliases(ast: AstNode): void {
       ) {
         const receiver = child.inner?.[0]?.type;
         const receiverType = receiver?.desugaredQualType ?? receiver?.qualType ?? '';
-        const array = arrayType(receiverType.replace(/ \*$/, ''));
+        const array = stdArrayType(receiverType.replace(/ \*$/, ''));
         if (array) {
           const qualified = receiverType.startsWith('const ');
           const element = array.element;
@@ -97,7 +123,7 @@ const MAX_ARRAY_CELLS = 64;
 export function checkArrayExtent(count: number, cells: number): void {
   if (count < 1 || count > MAX_ARRAY_ELEMENTS || cells > MAX_ARRAY_CELLS) {
     throw new Unsupported(
-      `std::array requires 1–${MAX_ARRAY_ELEMENTS} elements and at most ${MAX_ARRAY_CELLS} scalar cells`
+      `an array requires 1–${MAX_ARRAY_ELEMENTS} elements and at most ${MAX_ARRAY_CELLS} scalar cells`
     );
   }
 }

@@ -1,8 +1,8 @@
 // Clang-backed aggregate record validation and layout extraction (isomorphic core).
 
-import { arrayType, checkArrayExtent, elementLabel } from './arrays.ts';
+import { type ArrayType, arrayType, cArrayType, checkArrayExtent, elementLabel, stdArrayType } from './arrays.ts';
 import { type AstNode, type CompilerFrontend, Unsupported } from './errors.ts';
-import { integerSpelled } from './integers.ts';
+import { integerName, integerSpelled } from './integers.ts';
 import type { ScalarKind } from './trace_format.ts';
 
 export interface RecordFieldInfo {
@@ -132,7 +132,7 @@ function parseLayoutArray(qualified: string, canonical: string): LayoutArrayInfo
     if (!elemAllowed) return null;
     return { kind: 'c', count, isPtr: elemCanonical.endsWith('*'), elemCanonical };
   }
-  const top = arrayType(canonical);
+  const top = stdArrayType(canonical);
   if (!top) return null;
   let cur = top;
   let count = 1;
@@ -142,7 +142,7 @@ function parseLayoutArray(qualified: string, canonical: string): LayoutArrayInfo
     if (count > MAX_LAYOUT_ARRAY_ELEMENTS) {
       throw new Unsupported(`array fields in struct layouts support at most ${MAX_LAYOUT_ARRAY_ELEMENTS} elements`);
     }
-    const inner = arrayType(cur.element);
+    const inner = stdArrayType(cur.element);
     if (!inner) break;
     cur = inner;
   }
@@ -190,7 +190,7 @@ export function layoutsFromFrontend(
   ast: AstNode,
   program: string,
   frontend: CompilerFrontend,
-  { layoutOnly = false }: { layoutOnly?: boolean } = {}
+  { layoutOnly = false, functions = [] }: { layoutOnly?: boolean; functions?: AstNode[] } = {}
 ): Record<string, RecordLayout> {
   const definitions: Record<string, AstNode> = {};
   for (const statement of ast?.inner ?? []) {
@@ -206,10 +206,11 @@ export function layoutsFromFrontend(
     }
   }
   const arrayTypes = new Set<string>();
+  const cArrays = new Map<string, ArrayType>();
   const layoutArrays = new Map<AstNode, LayoutArrayInfo>();
   if (!layoutOnly) {
     function collectType(spelling: string): void {
-      const array = arrayType(spelling);
+      const array = stdArrayType(spelling);
       if (!array || arrayTypes.has(array.name)) return;
       checkArrayExtent(array.count, array.count);
       arrayTypes.add(array.name);
@@ -217,13 +218,18 @@ export function layoutsFromFrontend(
     }
     function collect(node: AstNode): void {
       collectType(canonicalType(node));
+      const array = node.kind === 'VarDecl' || node.kind === 'FieldDecl' ? cArrayType(canonicalType(node)) : null;
+      if (array) {
+        checkArrayExtent(array.count, array.count);
+        cArrays.set(array.name, array);
+      }
       if (node.argType) collectType(canonicalType({ type: node.argType }));
       for (const child of node.inner ?? []) collect(child);
       for (const child of node.array_filler ?? []) collect(child);
     }
-    collect(ast);
+    for (const node of [ast, ...functions]) collect(node);
   }
-  if (Object.keys(definitions).length === 0 && arrayTypes.size === 0) {
+  if (Object.keys(definitions).length === 0 && arrayTypes.size === 0 && cArrays.size === 0) {
     return {};
   }
   const floatSpelled = (spelling: string): boolean => spelling === 'float' || spelling === 'double';
@@ -248,9 +254,9 @@ export function layoutsFromFrontend(
           ((!shadowed && (Boolean(integerSpelled(base)) || floatSpelled(base))) ||
             base === 'void' ||
             Object.hasOwn(definitions, base) ||
-            Boolean(arrayType(base))));
+            Boolean(stdArrayType(base))));
       allowed ||= Object.hasOwn(definitions, qualified) && qualified !== name;
-      allowed ||= arrayTypes.has(recordName(child));
+      allowed ||= arrayTypes.has(recordName(child)) || cArrays.has(recordName(child));
       if (layoutOnly) {
         const arr = parseLayoutArray(qualified, canonical);
         allowed = isAllowedLayoutScalar(qualified, canonical) || arr !== null;
@@ -282,7 +288,7 @@ export function layoutsFromFrontend(
     if (!header) continue;
     const name = header[1].trimEnd();
     const sizes = /\[sizeof=(\d+), dsize=\d+, align=(\d+),/.exec(block);
-    const array = arrayType(name);
+    const array = stdArrayType(name);
     if (array && arrayTypes.has(array.name) && sizes) {
       arrayLayouts.set(array.name, { size: Number(sizes[1]), alignment: Number(sizes[2]) });
     }
@@ -306,7 +312,8 @@ export function layoutsFromFrontend(
       const spelling = typeSpelling(node);
       const arr = layoutOnly ? (layoutArrays.get(node) ?? null) : null;
       const nestedName = recordName(node);
-      const nested = !layoutOnly && (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName))
+      const nested = !layoutOnly &&
+        (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName) || cArrays.has(nestedName))
         ? nestedName
         : null;
       const item: RecordFieldInfo = {
@@ -349,15 +356,50 @@ export function layoutsFromFrontend(
     throw new Unsupported('Clang omitted a struct layout');
   }
 
+  /**
+   * The element type of an array, behind any alias: Clang leaves it in the spelling of a
+   * C array (`size_t[3]`). A struct of the snippet may have the name of one.
+   */
+  function elementType({ element }: ArrayType): string {
+    const [, base, stars] = /^(.*?)( \*+)?$/.exec(element)!;
+    if (base === 'std::byte' || Object.hasOwn(definitions, base)) return element;
+    return (integerName(base) ?? base) + (stars ?? '');
+  }
+  function elementKind(element: string): RecordFieldInfo['kind'] {
+    if (stdArrayType(element) || Object.hasOwn(records, element)) return 'struct';
+    const scalar = /^(?:(?:signed|unsigned) char|(?:unsigned )?(?:short|int|long(?: long)?)|float|double|std::byte)$/;
+    const pointee = /^(.*) \*+$/.exec(element)?.[1];
+    if (
+      pointee !== undefined &&
+      (scalar.test(pointee) || pointee === 'void' || Object.hasOwn(records, pointee) || stdArrayType(pointee))
+    ) {
+      return 'ptr';
+    }
+    if (!scalar.test(element)) throw new Unsupported(`unsupported array element type ${element}`);
+    return 'int';
+  }
+  /** The scalar type to measure for an array's element, or none for a struct, already laid out. */
+  function elementProbe(array: ArrayType): string | null {
+    const element = elementType(array);
+    const kind = elementKind(element);
+    return kind === 'struct' ? null : kind === 'ptr' ? 'void *' : sizeProbeType(element);
+  }
+
   const types = [
     ...new Set(
-      Object.values(canonicals)
-        .flat()
+      [...Object.values(canonicals).flat(), ...[...cArrays.values()].map(elementProbe)]
         .filter((v): v is string => Boolean(v))
     ),
   ].sort();
 
   const sizesMap = types.length ? frontend.typeSizes(types) : {};
+  for (const array of cArrays.values()) {
+    const probe = elementProbe(array);
+    const { size, alignment } = probe
+      ? { size: sizesMap[probe], alignment: sizesMap[probe] }
+      : records[array.element];
+    arrayLayouts.set(array.name, { size: size * array.count, alignment });
+  }
   const leafCounts = new Map<string, number>();
   function countCells(name: string): number {
     const known = leafCounts.get(name);
@@ -368,25 +410,19 @@ export function layoutsFromFrontend(
       if (!layout || layout.size % array.count !== 0) {
         throw new Unsupported(`Clang omitted a contiguous layout for ${name}`);
       }
-      const nested = arrayType(array.element) || Object.hasOwn(records, array.element);
-      const scalarElem = /^(?:(?:signed|unsigned) char|(?:unsigned )?(?:short|int|long(?: long)?)|float|double|std::byte)$/;
-      const pointee = /^(.*) \*+$/.exec(array.element)?.[1];
-      const pointer = pointee !== undefined && (
-        scalarElem.test(pointee) || pointee === 'void' || Object.hasOwn(records, pointee) || Boolean(arrayType(pointee))
-      );
-      if (!nested && !pointer && !scalarElem.test(array.element)) {
-        throw new Unsupported(`unsupported std::array element type ${array.element}`);
-      }
-      const count = array.count * (nested ? countCells(array.element) : 1);
+      const element = elementType(array);
+      const kind = elementKind(element);
+      const nested = kind === 'struct';
+      const count = array.count * (nested ? countCells(element) : 1);
       checkArrayExtent(array.count, count);
       const size = layout.size / array.count;
-      const isFloatElem = floatSpelled(array.element);
+      const isFloatElem = floatSpelled(element);
       const fields: RecordFieldInfo[] = Array.from({ length: array.count }, (_, index) => ({
         name: elementLabel(index),
         offset: index * size,
-        kind: nested ? 'struct' : pointer ? 'ptr' : 'int',
-        ...(nested ? { type: array.element } : {}),
-        ...(!layoutOnly ? { canonical: array.element } : {}),
+        kind,
+        ...(nested ? { type: element } : {}),
+        ...(!layoutOnly ? { canonical: element } : {}),
         ...(isFloatElem ? { floating: true } : {}),
         size,
       }));
@@ -401,7 +437,7 @@ export function layoutsFromFrontend(
     return count;
   }
   if (!layoutOnly) {
-    for (const name of arrayTypes) countCells(name);
+    for (const name of [...arrayTypes, ...cArrays.keys()]) countCells(name);
   }
   for (const [name, record] of Object.entries(records)) {
     const recCanonicals = canonicals[name];

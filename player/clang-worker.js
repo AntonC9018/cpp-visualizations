@@ -276,12 +276,28 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     inFlight.set(key, promise);
     return promise;
   }
+  function withoutKeywords(spelling) {
+    return spelling.replace(/\b(?:struct|class|enum) /g, "");
+  }
   function arrayType(spelling) {
+    return stdArrayType(spelling) ?? cArrayType(spelling);
+  }
+  function cArrayType(spelling) {
+    const match = /^(const )?(\w[\w: ]*?|(?:std::)?array<.+>)( \*+)? ?\[(\d+)\]$/.exec(withoutKeywords(spelling));
+    if (!match) return null;
+    const [, qualifier, base, stars = "", extent] = match;
+    if (qualifier && stars) return null;
+    const nested = stdArrayType(base);
+    if (nested && !stars) return null;
+    const element = ((nested == null ? void 0 : nested.name) ?? base) + stars;
+    return { name: `${element}[${extent}]`, element, count: Number(extent) };
+  }
+  function stdArrayType(spelling) {
     var _a;
-    const type = spelling.replace(/\b(?:struct|class|enum) /g, "").replace(/^const /, "");
+    const type = withoutKeywords(spelling).replace(/^const /, "");
     const match = /^(?:std::)?array<(.+), (\d+)>$/.exec(type);
     if (!match) return null;
-    const element = ((_a = arrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
+    const element = ((_a = stdArrayType(match[1])) == null ? void 0 : _a.name) ?? match[1];
     const count = Number(match[2]);
     return { name: `std::array<${element}, ${count}>`, element, count };
   }
@@ -297,7 +313,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   const libraryAlias = /\b(?:value_type|const_pointer|pointer)\b/;
   function needsConcreteType(spelling) {
-    return libraryAlias.test(spelling) || /^(?:const )?(?:std::)?array</.test(spelling) && !arrayType(spelling.replace(/ [*&]+$/, ""));
+    return libraryAlias.test(spelling) || /^(?:const )?(?:std::)?array</.test(spelling) && !stdArrayType(spelling.replace(/ [*&]+$/, ""));
   }
   function resolveArrayAliases(ast) {
     const locals = /* @__PURE__ */ new Map();
@@ -314,7 +330,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (node.kind === "CXXMemberCallExpr" && (child == null ? void 0 : child.kind) === "MemberExpr" && child.name === "data") {
           const receiver = (_c = (_b = child.inner) == null ? void 0 : _b[0]) == null ? void 0 : _c.type;
           const receiverType = (receiver == null ? void 0 : receiver.desugaredQualType) ?? (receiver == null ? void 0 : receiver.qualType) ?? "";
-          const array = arrayType(receiverType.replace(/ \*$/, ""));
+          const array = stdArrayType(receiverType.replace(/ \*$/, ""));
           if (array) {
             const qualified = receiverType.startsWith("const ");
             const element = array.element;
@@ -349,7 +365,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function checkArrayExtent(count, cells) {
     if (count < 1 || count > MAX_ARRAY_ELEMENTS || cells > MAX_ARRAY_CELLS) {
       throw new Unsupported(
-        `std::array requires 1–${MAX_ARRAY_ELEMENTS} elements and at most ${MAX_ARRAY_CELLS} scalar cells`
+        `an array requires 1–${MAX_ARRAY_ELEMENTS} elements and at most ${MAX_ARRAY_CELLS} scalar cells`
       );
     }
   }
@@ -529,7 +545,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (!elemAllowed) return null;
       return { kind: "c", count: count2, isPtr: elemCanonical2.endsWith("*"), elemCanonical: elemCanonical2 };
     }
-    const top = arrayType(canonical);
+    const top = stdArrayType(canonical);
     if (!top) return null;
     let cur = top;
     let count = 1;
@@ -539,7 +555,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (count > MAX_LAYOUT_ARRAY_ELEMENTS) {
         throw new Unsupported(`array fields in struct layouts support at most ${MAX_LAYOUT_ARRAY_ELEMENTS} elements`);
       }
-      const inner = arrayType(cur.element);
+      const inner = stdArrayType(cur.element);
       if (!inner) break;
       cur = inner;
     }
@@ -579,7 +595,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     return result;
   }
-  function layoutsFromFrontend(ast, program, frontend, { layoutOnly = false } = {}) {
+  function layoutsFromFrontend(ast, program, frontend, { layoutOnly = false, functions = [] } = {}) {
     const definitions = {};
     for (const statement of (ast == null ? void 0 : ast.inner) ?? []) {
       const inner = (statement == null ? void 0 : statement.kind) === "DeclStmt" ? statement.inner ?? [] : [];
@@ -594,23 +610,29 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     }
     const arrayTypes = /* @__PURE__ */ new Set();
+    const cArrays = /* @__PURE__ */ new Map();
     const layoutArrays = /* @__PURE__ */ new Map();
     if (!layoutOnly) {
       let collectType = function(spelling) {
-        const array = arrayType(spelling);
+        const array = stdArrayType(spelling);
         if (!array || arrayTypes.has(array.name)) return;
         checkArrayExtent(array.count, array.count);
         arrayTypes.add(array.name);
         collectType(array.element);
       }, collect = function(node) {
         collectType(canonicalType(node));
+        const array = node.kind === "VarDecl" || node.kind === "FieldDecl" ? cArrayType(canonicalType(node)) : null;
+        if (array) {
+          checkArrayExtent(array.count, array.count);
+          cArrays.set(array.name, array);
+        }
         if (node.argType) collectType(canonicalType({ type: node.argType }));
         for (const child of node.inner ?? []) collect(child);
         for (const child of node.array_filler ?? []) collect(child);
       };
-      collect(ast);
+      for (const node of [ast, ...functions]) collect(node);
     }
-    if (Object.keys(definitions).length === 0 && arrayTypes.size === 0) {
+    if (Object.keys(definitions).length === 0 && arrayTypes.size === 0 && cArrays.size === 0) {
       return {};
     }
     const floatSpelled = (spelling) => spelling === "float" || spelling === "double";
@@ -629,9 +651,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const base = canonical.replace(/^struct /, "").replace(/ \*+$/, "");
         const isPtr = canonical.endsWith("*") && !qualified.startsWith("const ");
         const shadowed = Object.hasOwn(definitions, qualified.replace(/^const /, "").replace(/^std::/, "").replace(/ \*+$/, ""));
-        let allowed = !shadowed && (Boolean(integerSpelled(canonical)) || floatSpelled(canonical)) && !qualified.startsWith("const ") || isPtr && (!shadowed && (Boolean(integerSpelled(base)) || floatSpelled(base)) || base === "void" || Object.hasOwn(definitions, base) || Boolean(arrayType(base)));
+        let allowed = !shadowed && (Boolean(integerSpelled(canonical)) || floatSpelled(canonical)) && !qualified.startsWith("const ") || isPtr && (!shadowed && (Boolean(integerSpelled(base)) || floatSpelled(base)) || base === "void" || Object.hasOwn(definitions, base) || Boolean(stdArrayType(base)));
         allowed || (allowed = Object.hasOwn(definitions, qualified) && qualified !== name);
-        allowed || (allowed = arrayTypes.has(recordName(child)));
+        allowed || (allowed = arrayTypes.has(recordName(child)) || cArrays.has(recordName(child)));
         if (layoutOnly) {
           const arr = parseLayoutArray(qualified, canonical);
           allowed = isAllowedLayoutScalar(qualified, canonical) || arr !== null;
@@ -662,7 +684,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (!header) continue;
       const name = header[1].trimEnd();
       const sizes = /\[sizeof=(\d+), dsize=\d+, align=(\d+),/.exec(block);
-      const array = arrayType(name);
+      const array = stdArrayType(name);
       if (array && arrayTypes.has(array.name) && sizes) {
         arrayLayouts.set(array.name, { size: Number(sizes[1]), alignment: Number(sizes[2]) });
       }
@@ -682,7 +704,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const spelling = typeSpelling(node);
         const arr = layoutOnly ? layoutArrays.get(node) ?? null : null;
         const nestedName = recordName(node);
-        const nested = !layoutOnly && (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName)) ? nestedName : null;
+        const nested = !layoutOnly && (Object.hasOwn(definitions, nestedName) || arrayTypes.has(nestedName) || cArrays.has(nestedName)) ? nestedName : null;
         const item = {
           name: member,
           offset,
@@ -721,15 +743,40 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (defKeys.length !== recKeys.length || !defKeys.every((k) => Object.hasOwn(records, k))) {
       throw new Unsupported("Clang omitted a struct layout");
     }
+    function elementType({ element }) {
+      const [, base, stars] = /^(.*?)( \*+)?$/.exec(element);
+      if (base === "std::byte" || Object.hasOwn(definitions, base)) return element;
+      return (integerName(base) ?? base) + (stars ?? "");
+    }
+    function elementKind(element) {
+      var _a;
+      if (stdArrayType(element) || Object.hasOwn(records, element)) return "struct";
+      const scalar2 = /^(?:(?:signed|unsigned) char|(?:unsigned )?(?:short|int|long(?: long)?)|float|double|std::byte)$/;
+      const pointee = (_a = /^(.*) \*+$/.exec(element)) == null ? void 0 : _a[1];
+      if (pointee !== void 0 && (scalar2.test(pointee) || pointee === "void" || Object.hasOwn(records, pointee) || stdArrayType(pointee))) {
+        return "ptr";
+      }
+      if (!scalar2.test(element)) throw new Unsupported(`unsupported array element type ${element}`);
+      return "int";
+    }
+    function elementProbe(array) {
+      const element = elementType(array);
+      const kind = elementKind(element);
+      return kind === "struct" ? null : kind === "ptr" ? "void *" : sizeProbeType(element);
+    }
     const types = [
       ...new Set(
-        Object.values(canonicals).flat().filter((v) => Boolean(v))
+        [...Object.values(canonicals).flat(), ...[...cArrays.values()].map(elementProbe)].filter((v) => Boolean(v))
       )
     ].sort();
     const sizesMap = types.length ? frontend.typeSizes(types) : {};
+    for (const array of cArrays.values()) {
+      const probe = elementProbe(array);
+      const { size, alignment } = probe ? { size: sizesMap[probe], alignment: sizesMap[probe] } : records[array.element];
+      arrayLayouts.set(array.name, { size: size * array.count, alignment });
+    }
     const leafCounts = /* @__PURE__ */ new Map();
     function countCells(name) {
-      var _a;
       const known = leafCounts.get(name);
       if (known !== void 0) return known;
       const array = arrayType(name);
@@ -738,23 +785,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (!layout || layout.size % array.count !== 0) {
           throw new Unsupported(`Clang omitted a contiguous layout for ${name}`);
         }
-        const nested = arrayType(array.element) || Object.hasOwn(records, array.element);
-        const scalarElem = /^(?:(?:signed|unsigned) char|(?:unsigned )?(?:short|int|long(?: long)?)|float|double|std::byte)$/;
-        const pointee = (_a = /^(.*) \*+$/.exec(array.element)) == null ? void 0 : _a[1];
-        const pointer = pointee !== void 0 && (scalarElem.test(pointee) || pointee === "void" || Object.hasOwn(records, pointee) || Boolean(arrayType(pointee)));
-        if (!nested && !pointer && !scalarElem.test(array.element)) {
-          throw new Unsupported(`unsupported std::array element type ${array.element}`);
-        }
-        const count2 = array.count * (nested ? countCells(array.element) : 1);
+        const element = elementType(array);
+        const kind = elementKind(element);
+        const nested = kind === "struct";
+        const count2 = array.count * (nested ? countCells(element) : 1);
         checkArrayExtent(array.count, count2);
         const size = layout.size / array.count;
-        const isFloatElem = floatSpelled(array.element);
+        const isFloatElem = floatSpelled(element);
         const fields = Array.from({ length: array.count }, (_, index) => ({
           name: elementLabel(index),
           offset: index * size,
-          kind: nested ? "struct" : pointer ? "ptr" : "int",
-          ...nested ? { type: array.element } : {},
-          ...!layoutOnly ? { canonical: array.element } : {},
+          kind,
+          ...nested ? { type: element } : {},
+          ...!layoutOnly ? { canonical: element } : {},
           ...isFloatElem ? { floating: true } : {},
           size
         }));
@@ -770,7 +813,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       return count;
     }
     if (!layoutOnly) {
-      for (const name of arrayTypes) countCells(name);
+      for (const name of [...arrayTypes, ...cArrays.keys()]) countCells(name);
     }
     for (const [name, record] of Object.entries(records)) {
       const recCanonicals = canonicals[name];
@@ -3482,7 +3525,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw new Unsupported("references are not supported");
     }
     if (qualified.includes("[")) {
-      throw new Unsupported("arrays are not supported");
+      throw new Unsupported(`only one-dimensional arrays of numbers, pointers or structs are supported, not ${qualified}`);
     }
     if (qualified.includes("*")) {
       throw new Unsupported(`only pointers to integers are supported, not ${qualified}`);
@@ -3828,6 +3871,12 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     arrayAccess(node) {
       const [callee, ...operands] = node.inner ?? [];
+      if (node.kind === "ArraySubscriptExpr") {
+        const object = decayed(callee);
+        const array = object && cArrayType(canonicalType(object));
+        if (!array) throw new Unsupported("indexing a pointer is not supported");
+        return { object, array, member: null, args: operands };
+      }
       if (node.kind === "CXXOperatorCallExpr" && operatorName(node) === "operator[]") {
         const [object, ...args] = operands;
         const array = arrayType(canonicalType(object));
@@ -3851,6 +3900,19 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       this.checkPointeeType(base, pointer.target);
       return pointer.target;
     }
+    /** The element of the array `owner` that `node` designates. */
+    element(node, owner, index) {
+      const name = `${owner}.${elementLabel(index)}`;
+      this.reduce(node, { kind: "select", name });
+      return name;
+    }
+    /** The pointer to the first element of the array `owner` that `node` evaluates to. */
+    firstAddress(node, owner) {
+      pointerDepth(node, this.records);
+      const name = `${owner}.${elementLabel(0)}`;
+      this.reduce(node, { kind: "addr", name });
+      return new Pointer(name);
+    }
     lvalue(node, outer = null) {
       const kind = node == null ? void 0 : node.kind;
       const children = (node == null ? void 0 : node.inner) ?? [];
@@ -3866,11 +3928,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         const indexNode = access.args[0];
         const index = this.integerOperand(indexNode.castKind === "IntegralCast" ? indexNode.inner[0] : indexNode);
         if (index < 0 || index >= access.array.count) {
-          throw new Unsupported(`std::array index ${index} is out of bounds`);
+          throw new Unsupported(`array index ${index} is out of bounds`);
         }
-        const name = `${owner}.${elementLabel(index)}`;
-        this.reduce(outer ?? node, { kind: "select", name });
-        return name;
+        return this.element(outer ?? node, owner, index);
       }
       if (kind === "MemberExpr" && children.length === 1) {
         if (node.isArrow) {
@@ -3890,6 +3950,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         return `${this.lvalue(children[0])}.${node.name}`;
       }
       if (kind === "UnaryOperator" && node.opcode === "*" && children.length === 1) {
+        const array = decayed(children[0]);
+        if (array) return this.element(outer ?? node, this.lvalue(array), 0);
         const [value, via] = this.rvalue(children[0]);
         if (via === null) {
           throw new Unsupported("only dereferencing a pointer variable is supported, not a computed address");
@@ -3971,6 +4033,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         if (cast === "NoOp") {
           return this.rvalue(children[0]);
         }
+        const array = decayed(node);
+        if (array) return [this.firstAddress(node, this.lvalue(array)), null];
         rejectPointerOperator(children[0]);
         if (cast === "IntegralCast" || cast === "IntegralToFloating" || cast === "FloatingToIntegral" || cast === "FloatingCast" || cast === "BitCast" && canonicalType(node) === "void *") {
           return [this.convert(node, children[0]), null];
@@ -4022,10 +4086,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
             this.reduce(node, { kind: "eval", value: array.count, record: null });
             return [array.count, null];
           }
-          const name = `${owner}.${elementLabel(0)}`;
-          pointerDepth(node, this.records);
-          this.reduce(node, { kind: "addr", name });
-          return [new Pointer(name), null];
+          return [this.firstAddress(node, owner), null];
         }
       }
       const depth = pointerDepth(node, this.records);
@@ -4044,7 +4105,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
             return this.rvalue(children[0]);
           }
           const value2 = {};
-          const storage = array ? children[0] : null;
+          const storage = cArrayType(record.name) ? node : children[0];
           const elements = array ? ((_g = storage == null ? void 0 : storage.array_filler) == null ? void 0 : _g.slice(1)) ?? (storage == null ? void 0 : storage.inner) ?? [] : children;
           for (const [i, item] of record.fields.entries()) {
             const child = elements[i];
@@ -4250,6 +4311,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       return value;
     }
   }
+  function decayed(node) {
+    const cast = stripParentheses(node);
+    return (cast == null ? void 0 : cast.kind) === "ImplicitCastExpr" && cast.castKind === "ArrayToPointerDecay" ? cast.inner[0] : null;
+  }
   function stripParentheses(node) {
     let cur = node;
     while ((cur == null ? void 0 : cur.kind) === "ParenExpr" && (cur.inner ?? []).length === 1) {
@@ -4358,7 +4423,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   }
   function typedParts(node, locate, names, records, conversions = []) {
     var _a, _b;
-    if (node.kind === "UnaryExprOrTypeTraitExpr") return [];
+    if (node.kind === "UnaryExprOrTypeTraitExpr" || node.kind === "ImplicitValueInitExpr") return [];
     let plain = node;
     while ((plain == null ? void 0 : plain.kind) === "MemberExpr" && !plain.isArrow && (plain.inner ?? []).length === 1) {
       plain = plain.inner[0];
@@ -4481,7 +4546,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     return (node.inner ?? []).map((child) => callEffects(file, child)).filter(Boolean).join(" ");
   }
   function analyzeStatement(node, file, state, records, references, storageTypes, numbers, punningMem = null, scope = null) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     const { cur, start, end, finish, source, mapping } = listed(file, node);
     let left = null;
     let declared = null;
@@ -4551,7 +4616,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       while (reference2 && root && root.castKind === "NoOp" && (root.inner ?? []).length === 1) {
         root = root.inner[0];
       }
-      if (record && root && root.kind === "CXXConstructExpr" && (!root.inner || root.inner.length === 0)) {
+      const array = record !== null && arrayType(record) !== null;
+      if (record && (!root || root.kind === "CXXConstructExpr" && (!root.inner || root.inner.length === 0))) {
         const pane2 = source.replace(/;$/, "");
         return new Statement({
           source,
@@ -4568,7 +4634,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       if (record && root && root.kind === "CXXConstructExpr" && (root.inner ?? []).length === 1) {
         root = root.inner[0];
       }
-      emptyInitializer = Boolean(root) && root.kind === "InitListExpr" && (!root.inner || root.inner.length === 0);
+      emptyInitializer = !array && Boolean(root) && root.kind === "InitListExpr" && (!root.inner || root.inner.length === 0);
     } else if (cur.kind === "BinaryOperator" && cur.opcode === "=" || cur.kind === "CXXOperatorCallExpr" && (cur.inner ?? []).length === 3 && operatorName(cur) === "operator=" && Object.hasOwn(records, recordName(cur))) {
       const inner = cur.inner;
       left = inner[inner.length - 2];
@@ -4634,7 +4700,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     let [prefix, suffix] = paneParts(source, span, emptyInitializer);
     let removed = 0;
     if (record && arrayType(record)) {
-      if (prefix.trimEnd().endsWith(declared)) prefix = prefix.trimEnd() + " = ";
+      if (/[\w\]]$/.test(prefix.trimEnd())) prefix = prefix.trimEnd() + " = ";
       const name = mapping[nameOffset - start];
       if (name > 21) {
         removed = name;
@@ -4725,12 +4791,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     let slot = null;
     if (declared) {
       destination = [toPane(nameOffset), toPane(nameOffset) + written.length];
-      slot = [0, destination[1]];
+      const extent = ((_i = /^ ?\[[^\]]*\]/.exec(pane.slice(destination[1]))) == null ? void 0 : _i[0]) ?? "";
+      slot = [0, destination[1] + extent.length];
     } else if (outSuffix !== null && (value instanceof PoisonedValue && value.bytes.some((b) => typeof b === "number") || rhsTainted)) {
       throw new Unsupported("printing an endian-dependent punned value is not supported");
     } else if (outSuffix !== null && isPlainObject(value)) {
       throw new Unsupported("only integer and pointer output is supported");
-    } else if (outSuffix !== null && ((_i = integerType(root)) == null ? void 0 : _i.size) === 1) {
+    } else if (outSuffix !== null && ((_j = integerType(root)) == null ? void 0 : _j.size) === 1) {
       throw new Unsupported("std::cout prints a one-byte integer as a character");
     }
     const statement = new Statement({
@@ -5329,7 +5396,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const [ast, globalCount, definitions, mainNode] = parsed;
     resolveArrayAliases(ast);
     definitions.forEach(resolveArrayAliases);
-    const records = layoutsFromFrontend(ast, file.program, frontend);
+    const records = layoutsFromFrontend(ast, file.program, frontend, { functions: definitions });
     const numbers = new ClangNumbers(frontend);
     const inner = ast.inner ?? [];
     const structs = Object.fromEntries(inner.slice(0, globalCount).flatMap((node) => {
