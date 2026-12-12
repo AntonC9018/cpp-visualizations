@@ -520,7 +520,7 @@ function litAt(m: PreparedModel, i: number): Set<string> {
     if (j === i || !handsOn) names.push(name);
   }
   const op = m.steps[i].op;
-  if (op?.kind === 'deref') names.push(op.via);
+  if (op?.kind === 'deref' && op.via) names.push(op.via);
   const shown = new Set(tops);
   for (const leaf of m.leaves) {
     if (!tops.has(topOf(leaf))) continue;

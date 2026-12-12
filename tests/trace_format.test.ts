@@ -937,11 +937,11 @@ describe('GenerateCommandTests', () => {
     ) as unknown;
     assert.deepEqual(supported, { supported: true, template: 'expression-timeline' });
     const rejected = JSON.parse(
-      runGenerate('probe', 'int a{1};\nint* p{&a};\nint* q = p + 1;\n')
+      runGenerate('probe', 'int a{1};\nint* p{&a};\nint* q = p + 2;\n')
     ) as unknown;
     assert.deepEqual(rejected, {
       supported: false,
-      reason: 'pointer arithmetic and comparison are not supported',
+      reason: 'pointer arithmetic that leaves a is undefined',
     });
   });
 

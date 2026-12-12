@@ -414,7 +414,6 @@ test('the tracer rejects invalid array operations before execution', () => {
     ['struct S { int a[33]; }; S s{};', /requires 1–32 elements/],
     ['int a[2]{}; auto p = &a;', /only one-dimensional arrays/],
     ['int a[2]{}; int* p = a; p[1] = 1;', /indexing a pointer/],
-    ['int a[2]{}; int* p = a + 1;', /pointer arithmetic/],
   ] as const) {
     assert.throws(() => trace(source), { name: Unsupported.name, message: reason });
   }
