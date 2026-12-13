@@ -123,6 +123,7 @@ export function arrival(op: TraceOperation): number {
 export function opSeconds(op: TraceOperation): number {
   if (op.kind === 'deref') return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
   if (op.kind === 'convert') return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+  if (opensScaling(op)) return arrival(op) + 1.0;
   if (op.kind === 'alloc' || op.kind === 'call') return arrival(op) + 0.45;
   if (op.kind === 'return') return arrival(op) + T.alloc;
   return arrival(op) + T.settle + (stores(op) ? 0.5 : 0) + (slides.has(op) ? T.slide : 0);
@@ -381,10 +382,13 @@ function recordSlides(m: PreparedModel): void {
   m.steps.forEach((step, j) => {
     const op = step.op;
     if (op?.kind !== 'write' || !m.leaves.some(leaf => leaf.name === op.name && leaf.kind === 'ptr')) return;
-    const sum = statementSteps(m.steps, j)
+    const same = statementSteps(m.steps, j);
+    const sum = same
       .filter(k => k < j && opensScaling(m.steps[k].op) && scalingOf(m.steps[k].op)!.pointers.length === 1)
       .at(-1);
     if (sum === undefined) return;
+    // A dereference or read after the scaling means the written pointer did not come from the sum.
+    if (same.some(k => k > sum && k < j && (m.steps[k].op?.kind === 'deref' || m.steps[k].op?.kind === 'read'))) return;
     const address = Number(m.steps[sum - 1].pane.slice(...scalingOf(m.steps[sum].op)!.pointers[0]));
     const from = m.leaves.find(leaf => leaf.address === address && leaf.kind !== 'struct')?.name;
     if (from && from !== step.targets[op.name]) slides.set(op, from);

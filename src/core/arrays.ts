@@ -90,12 +90,19 @@ export function resolveArrayAliases(ast: AstNode): void {
       } else if (node.kind === 'DeclRefExpr') {
         const id = node.referencedDecl?.id;
         resolved = id ? locals.get(id)?.replace(/ &$| &&$/, '') : undefined;
+      } else if (node.kind === 'BinaryOperator' && (node.opcode === '+' || node.opcode === '-') && spelling.endsWith('*')) {
+        const ptr = (node.inner ?? [])
+          .map(c => c.type?.desugaredQualType ?? c.type?.qualType ?? '')
+          .find(t => t.endsWith('*') && !needsConcreteType(t));
+        if (ptr) resolved = ptr;
       } else {
         const childType = child?.type?.desugaredQualType ?? child?.type?.qualType;
         if (childType && !needsConcreteType(childType)) {
           if (node.kind === 'UnaryOperator' && node.opcode === '&') {
             const pointee = childType.replace(/^([\w: ]+) const$/, 'const $1');
             resolved = pointee.endsWith('*') ? pointee + '*' : pointee + ' *';
+          } else if (node.kind === 'UnaryOperator' && node.opcode === '*' && childType.endsWith('*')) {
+            resolved = childType.replace(/\s*\*$/, '').trim();
           } else if (node.kind === 'VarDecl') {
             resolved = childType + (spelling.endsWith('&') ? ' &' : '');
           } else if (

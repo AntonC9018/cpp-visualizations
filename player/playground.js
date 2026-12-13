@@ -1210,6 +1210,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function opSeconds(op) {
     if (op.kind === "deref") return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
     if (op.kind === "convert") return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+    if (opensScaling(op)) return arrival(op) + 1;
     if (op.kind === "alloc" || op.kind === "call") return arrival(op) + 0.45;
     if (op.kind === "return") return arrival(op) + T.alloc;
     return arrival(op) + T.settle + (stores(op) ? 0.5 : 0) + (slides.has(op) ? T.slide : 0);
@@ -1366,8 +1367,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       var _a;
       const op = step.op;
       if ((op == null ? void 0 : op.kind) !== "write" || !m.leaves.some((leaf) => leaf.name === op.name && leaf.kind === "ptr")) return;
-      const sum = statementSteps(m.steps, j).filter((k) => k < j && opensScaling(m.steps[k].op) && scalingOf(m.steps[k].op).pointers.length === 1).at(-1);
+      const same = statementSteps(m.steps, j);
+      const sum = same.filter((k) => k < j && opensScaling(m.steps[k].op) && scalingOf(m.steps[k].op).pointers.length === 1).at(-1);
       if (sum === void 0) return;
+      if (same.some((k) => {
+        var _a2, _b;
+        return k > sum && k < j && (((_a2 = m.steps[k].op) == null ? void 0 : _a2.kind) === "deref" || ((_b = m.steps[k].op) == null ? void 0 : _b.kind) === "read");
+      })) return;
       const address = Number(m.steps[sum - 1].pane.slice(...scalingOf(m.steps[sum].op).pointers[0]));
       const from = (_a = m.leaves.find((leaf) => leaf.address === address && leaf.kind !== "struct")) == null ? void 0 : _a.name;
       if (from && from !== step.targets[op.name]) slides.set(op, from);
@@ -2954,14 +2960,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function pastTheEnd(c) {
     const { m, index, g } = c;
-    const outside = m.steps.findIndex((step, j) => {
-      var _a;
-      return j <= index && ((_a = step.op) == null ? void 0 : _a.kind) === "deref" && step.op.outside;
-    });
-    if (outside < 0) return "";
-    const op = m.steps[outside].op;
-    const cell = g.box(op.target);
-    return cell ? undefinedBadge(c, cell, c.animate && outside === index ? arrival(op) - 0.3 : null) : "";
+    const first = /* @__PURE__ */ new Map();
+    for (let j = 0; j <= index; j++) {
+      const op = m.steps[j].op;
+      if ((op == null ? void 0 : op.kind) === "deref" && op.outside && !first.has(op.target)) first.set(op.target, j);
+    }
+    return [...first.entries()].map(([target, j]) => {
+      const cell = g.box(target);
+      const op = m.steps[j].op;
+      return cell ? undefinedBadge(c, cell, c.animate && j === index ? arrival(op) - 0.3 : null) : "";
+    }).join("");
   }
   function chainHighlight(c, color, levels, at) {
     const { g } = c;

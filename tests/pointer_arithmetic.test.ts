@@ -111,3 +111,42 @@ test('arithmetic that leaves its array, or crosses objects, is refused', () => {
     assert.throws(() => trace(source), { name: Unsupported.name, message: reason }, source);
   }
 });
+
+test('one-past struct pointers use the aggregate stride, including padded records', () => {
+  const plain = trace('struct S { int x; }; S a[1]{{1}}; S* p = a + 1;');
+  const aAddr = plain.variables.find(v => v.name === 'a')!.address;
+  assert.equal(final(plain).p, aAddr + 4);
+  assert.deepEqual(final(plain, 'targets'), {});
+
+  const padded = trace('struct S { long x; int8_t c; }; S a[1]{{1, 2}}; S* p = a + 1;');
+  const paddedVar = padded.variables.find(v => v.name === 'a')!;
+  assert.equal(paddedVar.size, 16);
+  assert.equal(final(padded).p, paddedVar.address + 16);
+  assert.deepEqual(final(padded, 'targets'), {});
+});
+
+test('negative scaled bytes keep parentheses after minus, narrowing differences type as ptrdiff_t, and aggregate init types stay disjoint', () => {
+  const neg = trace('int a[2]{}; int* p = &a[1]; int* q = p-(-1);');
+  assert.ok(panes(neg, 2).includes('int* q = 84-(-4)'));
+  assert.ok(!panes(neg, 2).some(p => p.includes('--')));
+
+  const narrow = trace('int a[2]{}; int* p = a; int* q = a + 1; int d = q - p;', { types: true });
+  const conv = ops(narrow, 3).find(op => op.kind === 'convert');
+  assert.equal(conv?.kind === 'convert' && conv.from, 'ptrdiff_t');
+  assert.equal(final(narrow).d, 1);
+
+  const aggInit = trace('struct S { int* p; }; int a[2]{1,2}; S s{a+1};', { types: true });
+  assert.deepEqual(final(aggInit, 'targets'), { 's.p': 'a.[1]' });
+
+  const userType = trace('struct size_type { int x; }; size_type s{1};', { types: true });
+  assert.ok(userType.steps[0].types?.every(part => part.type === 'size_type'));
+});
+
+test('a one-past pointer does not link to a cell before that cell is declared', () => {
+  const result = trace('int* p=nullptr; signed char c=0; int a[1]{1}; p=a+1; int b=2; int x=*p;');
+  const beforeDecl = result.steps.filter(s => s.line === 3).at(-1)!;
+  assert.equal(beforeDecl.values.b, null);
+  assert.deepEqual(beforeDecl.targets, {});
+  assert.deepEqual(final(result, 'targets'), { p: 'b' });
+  assert.equal(final(result).x, 2);
+});

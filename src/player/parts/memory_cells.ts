@@ -227,14 +227,21 @@ function addressBadge(c: SceneContext): string {
     .join('');
 }
 
-/** Reading or writing past the end of an array is undefined: the cell it lands on says so. */
+/** Reading or writing past the end of an array is undefined: every cell it lands on says so. */
 function pastTheEnd(c: SceneContext): string {
   const { m, index, g } = c;
-  const outside = m.steps.findIndex((step, j) => j <= index && step.op?.kind === 'deref' && step.op.outside);
-  if (outside < 0) return '';
-  const op = m.steps[outside].op as Extract<TraceStep['op'], { kind: 'deref' }>;
-  const cell = g.box(op.target);
-  return cell ? undefinedBadge(c, cell, c.animate && outside === index ? arrival(op) - 0.3 : null) : '';
+  const first = new Map<string, number>();
+  for (let j = 0; j <= index; j++) {
+    const op = m.steps[j].op;
+    if (op?.kind === 'deref' && op.outside && !first.has(op.target)) first.set(op.target, j);
+  }
+  return [...first.entries()]
+    .map(([target, j]) => {
+      const cell = g.box(target);
+      const op = m.steps[j].op as Extract<TraceStep['op'], { kind: 'deref' }>;
+      return cell ? undefinedBadge(c, cell, c.animate && j === index ? arrival(op) - 0.3 : null) : '';
+    })
+    .join('');
 }
 
 /** Reading, writing or taking the address of `a.f[0]` outlines `a`, then `a.f`, then `a.f[0]`. */

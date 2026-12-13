@@ -522,6 +522,14 @@ export function addresses(variables: TraceVariable[]): Record<string, number> {
   return result;
 }
 
+export function sizes(variables: TraceVariable[]): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const [name, , item] of walk(variables)) {
+    result[name] = item.size;
+  }
+  return result;
+}
+
 export function cellsOf(variables: TraceVariable[], name: string): string[] {
   return Object.keys(leaves(variables)).filter(leaf => leaf === name || leaf.startsWith(name + '.'));
 }
@@ -1018,6 +1026,7 @@ interface StorageContext {
   variables: TraceVariable[];
   cells: Record<string, ScalarVariable | ScalarField>;
   addresses: Record<string, number>;
+  sizes: Record<string, number>;
   references: Set<string>;
   /** The reference cells of a frames trace, keyed by `name@frame`. */
   refCells: Set<string>;
@@ -1200,12 +1209,15 @@ function checkMemory(
   );
 }
 
-/** Whether `address` is just past a cell, with nothing there: one past the end of an array. */
-function pastTheEnd(address: number, storage: StorageContext): boolean {
-  const cells = Object.entries(storage.cells);
+/** Whether `address` is just past an object, with no live cell there: one past the end of an array. */
+function pastTheEnd(
+  address: number,
+  storage: StorageContext,
+  values: Record<string, StoredCellValue>
+): boolean {
   return (
-    cells.some(([name, cell]) => storage.addresses[name] + cell.size === address) &&
-    !cells.some(([name]) => storage.addresses[name] === address)
+    Object.entries(storage.sizes).some(([name, size]) => storage.addresses[name] + size === address) &&
+    !Object.keys(storage.cells).some(name => storage.addresses[name] === address && values[name] !== null)
   );
 }
 
@@ -1231,7 +1243,7 @@ function checkPointers(step: Record<string, any>, storage: StorageContext, where
       );
     } else {
       check(
-        typeof value !== 'number' || value === 0 || pastTheEnd(value, storage),
+        typeof value !== 'number' || value === 0 || pastTheEnd(value, storage, step.values),
         `${where}.targets.${name}`,
         `${name} holds the address ${value} but points nowhere`
       );
@@ -1803,8 +1815,15 @@ function checkChanges(
   }
   const targetNames = new Set([...Object.keys(step.targets), ...Object.keys(previous.targets)]);
   for (const name of targetNames) {
+    const target = step.targets[name];
+    // A one-past pointer already holding an address links once a variable is declared there.
+    const materialized =
+      previous.targets[name] === undefined &&
+      target !== undefined &&
+      step.values[name] === previous.values[name] &&
+      storage.cellsOf(target).every(cell => previous.values[cell] === null && step.values[cell] !== null);
     check(
-      step.targets[name] === previous.targets[name] || written.has(name),
+      target === previous.targets[name] || written.has(name) || materialized,
       `${where}.targets.${name}`,
       'only a write changes where a pointer points'
     );
@@ -2018,6 +2037,7 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
     variables,
     cells,
     addresses: addresses(variables),
+    sizes: sizes(variables),
     references,
     refCells,
     frames: framesById,
@@ -2465,9 +2485,20 @@ export class Builder {
     return this;
   }
 
-  evaluate(token: string, value: number | string, scaling?: Scaling): this {
+  evaluate(token: string, value: number | string, scaling?: Scaling, target?: string | null): this {
     const str = String(value);
-    this._add({ kind: 'eval', value: str, span: this._replace(token, str), ...(scaling ? { scaling } : {}) });
+    const span = this._replace(token, str);
+    if (target !== undefined) {
+      this._carry(span, target === null ? null : ['address', target]);
+    } else if (scaling) {
+      const resolved = /^-?\d+$/.test(str)
+        ? Object.keys(leaves(this.variables)).find(name => this._address(name) === Number(str)) ?? null
+        : undefined;
+      if (resolved !== undefined) {
+        this._carry(span, resolved === null ? null : ['address', resolved]);
+      }
+    }
+    this._add({ kind: 'eval', value: str, span, ...(scaling ? { scaling } : {}) });
     return this;
   }
 

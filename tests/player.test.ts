@@ -3066,4 +3066,68 @@ test('pointer arithmetic highlights pointee without resizing pill on a phone, sl
     [callOpen]
   );
   assert.equal(callClear, true, 'operand label in a callee sits below the active pane, clear of suspended callers');
+
+  // 6. Two outside dereferences on distinct cells both receive UB badges.
+  const doubleUb = await renderTrace(
+    page,
+    'int n1{ 1 }; std::array<int, 1> a{}; int n2{ 2 }; std::array<int, 1> b{}; *(a.data() + 1) = 3; *(b.data() + 1) = 4;',
+    false,
+    'dark'
+  );
+  const ubCount = await page.evaluate(
+    ([last]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(last, null as unknown as number);
+      return [...host.querySelectorAll('svg text')].filter(t => t.textContent?.includes('UB')).length;
+    },
+    [doubleUb.steps.length - 1]
+  );
+  assert.equal(ubCount, 2, 'each cell hit by an outside access displays its own UB badge');
+
+  // 7. Dereferencing a scaled pointer before writing does not falsely slide the written pointer's arc.
+  const derefWrite = await renderTrace(
+    page,
+    'int a = 1; int* p = &a; int** pp = &p; int* q = *(pp + 0);',
+    false,
+    'dark'
+  );
+  const qWriteIdx = derefWrite.steps.findIndex(s => s.op?.kind === 'write' && s.op.name === 'q');
+  assert.ok(qWriteIdx > 0);
+  const falseSlide = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx, 0.1);
+      return Boolean(host.querySelector('svg path animate[attributeName="d"]'));
+    },
+    [qWriteIdx]
+  );
+  assert.equal(falseSlide, false, 'pointer write fed by a dereference does not slide from the dereferenced pointer');
+
+  // 8. Opening scaling finishes its landed-text fade within its declared duration even with hold=0.
+  const zeroHold = traceSource('std::array<int, 2> arr{}; int* p = &arr[0]; p = p + 1;', { types: true });
+  const openZero = zeroHold.steps.findIndex(s => s.pane.includes('sizeof(int)'));
+  zeroHold.steps[openZero].hold = 0;
+  const htmlZero = PAGE.replace(
+    `<div class="course-visualization"><script type="application/json">${trace}</script></div>`,
+    `<div class="course-visualization"><script type="application/json">${JSON.stringify(zeroHold).replace(/</g, '\\u003c')}</script></div>`
+  );
+  await page.setContent(htmlZero);
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player svg');
+  const budgetOk = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx, 0.01);
+      const parseTime = (v: string | null) => (v && v.endsWith('s') ? Number.parseFloat(v) : 0);
+      let maxEnd = 0;
+      for (const el of host.querySelectorAll('svg animate, svg animateTransform, svg set')) {
+        const end = parseTime(el.getAttribute('begin')) + parseTime(el.getAttribute('dur'));
+        if (end > maxEnd) maxEnd = end;
+      }
+      const stepDur = (host.cvPlayer as unknown as { duration: number }).duration;
+      return maxEnd <= stepDur + 0.01;
+    },
+    [openZero]
+  );
+  assert.equal(budgetOk, true, 'opening scaling animations complete within stepDuration when hold is 0');
 });

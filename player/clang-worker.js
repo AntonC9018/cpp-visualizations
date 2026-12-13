@@ -339,12 +339,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         } else if (node.kind === "DeclRefExpr") {
           const id = (_d = node.referencedDecl) == null ? void 0 : _d.id;
           resolved = id ? (_e = locals.get(id)) == null ? void 0 : _e.replace(/ &$| &&$/, "") : void 0;
+        } else if (node.kind === "BinaryOperator" && (node.opcode === "+" || node.opcode === "-") && spelling.endsWith("*")) {
+          const ptr = (node.inner ?? []).map((c) => {
+            var _a2, _b2;
+            return ((_a2 = c.type) == null ? void 0 : _a2.desugaredQualType) ?? ((_b2 = c.type) == null ? void 0 : _b2.qualType) ?? "";
+          }).find((t) => t.endsWith("*") && !needsConcreteType(t));
+          if (ptr) resolved = ptr;
         } else {
           const childType = ((_f = child == null ? void 0 : child.type) == null ? void 0 : _f.desugaredQualType) ?? ((_g = child == null ? void 0 : child.type) == null ? void 0 : _g.qualType);
           if (childType && !needsConcreteType(childType)) {
             if (node.kind === "UnaryOperator" && node.opcode === "&") {
               const pointee = childType.replace(/^([\w: ]+) const$/, "const $1");
               resolved = pointee.endsWith("*") ? pointee + "*" : pointee + " *";
+            } else if (node.kind === "UnaryOperator" && node.opcode === "*" && childType.endsWith("*")) {
+              resolved = childType.replace(/\s*\*$/, "").trim();
             } else if (node.kind === "VarDecl") {
               resolved = childType + (spelling.endsWith("&") ? " &" : "");
             } else if (node.kind === "ImplicitCastExpr" && (node.castKind === "NoOp" || node.castKind === "LValueToRValue") || node.kind === "ParenExpr" || node.kind === "InitListExpr" && ((_h = node.inner) == null ? void 0 : _h.length) === 1) {
@@ -484,8 +492,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function displayedType(node) {
     const spelling = typeSpelling(node);
-    if (/^(?:std::array<.+>::)?size_type$/.test(spelling)) return "size_t";
     const canonical = canonicalType(node);
+    if (/^(?:std::array<.+>::)?size_type$/.test(spelling) && /^unsigned /.test(canonical)) return "size_t";
     return displayed(
       /^(?:const )?std::array</.test(canonical) || /\b(?:value_type|size_type|const_pointer|pointer)\b/.test(spelling) ? canonical : spelling
     );
@@ -684,15 +692,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const header = /^\s*0 \| struct (\S[^\n]*)$/m.exec(block);
       if (!header) continue;
       const name = header[1].trimEnd();
-      const sizes = /\[sizeof=(\d+), dsize=\d+, align=(\d+),/.exec(block);
+      const sizes2 = /\[sizeof=(\d+), dsize=\d+, align=(\d+),/.exec(block);
       const array = stdArrayType(name);
-      if (array && arrayTypes.has(array.name) && sizes) {
-        arrayLayouts.set(array.name, { size: Number(sizes[1]), alignment: Number(sizes[2]) });
+      if (array && arrayTypes.has(array.name) && sizes2) {
+        arrayLayouts.set(array.name, { size: Number(sizes2[1]), alignment: Number(sizes2[2]) });
       }
       if (!Object.hasOwn(definitions, name)) continue;
       const rows = [...block.matchAll(/^\s*(\d+) \|   (\S.*?) (\w+)\s*$/gm)];
       const nodes = (definitions[name].inner ?? []).filter((c) => c.kind === "FieldDecl");
-      if (!sizes || rows.length !== nodes.length || rows.some((row, i) => row[3] !== nodes[i].name)) {
+      if (!sizes2 || rows.length !== nodes.length || rows.some((row, i) => row[3] !== nodes[i].name)) {
         throw new Unsupported(`Clang returned an incomplete layout for ${name}`);
       }
       const fields = [];
@@ -732,8 +740,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
       records[name] = new RecordLayout(
         name,
-        Number.parseInt(sizes[1], 10),
-        Number.parseInt(sizes[2], 10),
+        Number.parseInt(sizes2[1], 10),
+        Number.parseInt(sizes2[2], 10),
         fields
       );
       canonicals[name] = recordCanonicals;
@@ -1637,6 +1645,13 @@ ${body2.join("\n")}
     }
     return result;
   }
+  function sizes(variables) {
+    const result = {};
+    for (const [name, , item] of walk(variables)) {
+      result[name] = item.size;
+    }
+    return result;
+  }
   function cellsOf(variables, name) {
     return Object.keys(leaves(variables)).filter((leaf) => leaf === name || leaf.startsWith(name + "."));
   }
@@ -2168,9 +2183,8 @@ ${body2.join("\n")}
       `${name} holds ${shown} ${when}, not ${pyRepr(op.value)}`
     );
   }
-  function pastTheEnd(address, storage) {
-    const cells = Object.entries(storage.cells);
-    return cells.some(([name, cell]) => storage.addresses[name] + cell.size === address) && !cells.some(([name]) => storage.addresses[name] === address);
+  function pastTheEnd(address, storage, values) {
+    return Object.entries(storage.sizes).some(([name, size]) => storage.addresses[name] + size === address) && !Object.keys(storage.cells).some((name) => storage.addresses[name] === address && values[name] !== null);
   }
   function checkPointers(step, storage, where) {
     var _a;
@@ -2195,7 +2209,7 @@ ${body2.join("\n")}
         );
       } else {
         check(
-          typeof value !== "number" || value === 0 || pastTheEnd(value, storage),
+          typeof value !== "number" || value === 0 || pastTheEnd(value, storage, step.values),
           `${where}.targets.${name}`,
           `${name} holds the address ${value} but points nowhere`
         );
@@ -2676,8 +2690,10 @@ ${body2.join("\n")}
     }
     const targetNames = /* @__PURE__ */ new Set([...Object.keys(step.targets), ...Object.keys(previous.targets)]);
     for (const name of targetNames) {
+      const target = step.targets[name];
+      const materialized = previous.targets[name] === void 0 && target !== void 0 && step.values[name] === previous.values[name] && storage.cellsOf(target).every((cell) => previous.values[cell] === null && step.values[cell] !== null);
       check(
-        step.targets[name] === previous.targets[name] || written.has(name),
+        target === previous.targets[name] || written.has(name) || materialized,
         `${where}.targets.${name}`,
         "only a write changes where a pointer points"
       );
@@ -2882,6 +2898,7 @@ ${body2.join("\n")}
       variables,
       cells,
       addresses: addresses(variables),
+      sizes: sizes(variables),
       references,
       refCells,
       frames: framesById,
@@ -3264,13 +3281,17 @@ ${body2.join("\n")}
     }
     return a.index - b.index;
   }
-  function addressOf(target, ahead, addresses2, cells) {
-    var _a;
-    return addresses2[target] + ahead * (((_a = cells[target]) == null ? void 0 : _a.size) ?? 0);
+  function addressOf(target, ahead, addresses2, sizes2) {
+    if (!ahead) return addresses2[target];
+    const size = sizes2[target];
+    if (size === void 0) {
+      throw new Error(`missing storage size for ${target}`);
+    }
+    return addresses2[target] + ahead * size;
   }
-  function pointedCell(target, ahead, addresses2, cells) {
+  function pointedCell(target, ahead, addresses2, sizes2, cells) {
     if (!ahead) return target;
-    const address = addressOf(target, ahead, addresses2, cells);
+    const address = addressOf(target, ahead, addresses2, sizes2);
     return Object.keys(cells).find((name) => addresses2[name] === address) ?? null;
   }
   const shifted = ([s, e], at, by) => s >= at ? [s + by, e + by] : [s, e];
@@ -3280,7 +3301,7 @@ ${body2.join("\n")}
     const after = text.slice(offset[1]);
     const opened = `(${n} × sizeof(${o.pointee}))`;
     const scaled = `(${n} × ${o.size})`;
-    const bytes = String(o.bytes);
+    const bytes = o.bytes < 0 && /[+-]$/.test(before.trimEnd()) ? `(${o.bytes})` : String(o.bytes);
     const at = (written) => shifted(pointer, offset[1], written.length - n.length);
     const typed = (span) => [{ span, type: o.type }];
     const sizeAt = offset[0] + `(${n} × `.length;
@@ -3742,6 +3763,15 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   function isPointerSum(node) {
     return isPointerArithmetic(node) && operandIsPointer(node);
   }
+  function isPointerDifference(node) {
+    var _a;
+    let inner = node;
+    while ((inner == null ? void 0 : inner.kind) === "ParenExpr") inner = (_a = inner.inner) == null ? void 0 : _a[0];
+    return isPointerArithmetic(inner) && !operandIsPointer(inner);
+  }
+  function exprDisplayedType(node) {
+    return isPointerDifference(node) ? DIFFERENCE_TYPE : displayedType(node);
+  }
   function rejectPointerOperator(node) {
     if ((node == null ? void 0 : node.kind) === "BinaryOperator" && !isPointerArithmetic(node) && (operandIsPointer(node) || (node.inner ?? []).some(operandIsPointer))) {
       throw new Unsupported("pointer comparison is not supported");
@@ -3888,12 +3918,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
      * one of `operator`'s conversions when given.
      */
     convertedAt(span, value, node, source, operator) {
-      if (displayedType(node) === displayedType(source)) return value;
+      const from = exprDisplayedType(source);
+      if (displayedType(node) === from) return value;
       const converted = this.convertNumber(value, node, source);
       this.reduceAt(span, node, {
         kind: "convert",
         value: converted,
-        source: displayedType(source),
+        source: from,
         ...operator ? { operator } : {}
       });
       return converted;
@@ -4471,7 +4502,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     /** The step that turns `operand` into `value` in the type of `node`, one of `operator`'s. */
     conversion(node, operand, value, operator) {
-      const source = displayedType(operand);
+      const source = exprDisplayedType(operand);
       if (source === displayedType(node)) {
         this.reduce(node, { kind: "eval", value, record: null });
       } else {
@@ -5343,7 +5374,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       }
       const pointed = (pointer) => {
         const { variables } = laidOut(statements, records, punningMem, false, ascending);
-        return pointedCell(pointer.target, pointer.ahead, addresses(variables), leaves(variables));
+        return pointedCell(
+          pointer.target,
+          pointer.ahead,
+          addresses(variables),
+          sizes(variables),
+          leaves(variables)
+        );
       };
       const statement = analyzeStatement(
         node,
@@ -5690,7 +5727,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       return variable;
     }));
     if (variables.length === 0) throw new Unsupported("a variable timeline requires at least one variable");
-    const renderer = new Renderer(addresses(variables), leaves(variables));
+    const renderer = new Renderer(addresses(variables), leaves(variables), sizes(variables));
     for (const run of executed) renderer.statement(run.line, run.statement, run.before, run.after);
     if (!returned) renderer.add(main.end, new Pane("return 0"), null, finished);
     renderer.steps[renderer.steps.length - 1].hold = 3;
@@ -5718,8 +5755,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   function pyMod(a, b) {
     return (a % b + b) % b;
   }
-  function normalizeAddresses(addresses2, sizes) {
-    const alignment = Math.max(...Object.values(sizes));
+  function normalizeAddresses(addresses2, sizes2) {
+    const alignment = Math.max(...Object.values(sizes2));
     const lowest = Math.min(...Object.values(addresses2));
     const base = lowest - pyMod(lowest, alignment);
     const result = {};
@@ -5859,9 +5896,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     return false;
   }
   class Renderer {
-    constructor(addresses2, cells, hasReferences = false, types = false) {
+    constructor(addresses2, cells, sizes2, hasReferences = false, types = false) {
       __publicField(this, "addresses");
       __publicField(this, "cells");
+      __publicField(this, "sizes");
       // Types are drawn only where an example asks for them: elsewhere they are noise.
       __publicField(this, "types");
       __publicField(this, "refs");
@@ -5873,6 +5911,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "stack", []);
       this.addresses = addresses2;
       this.cells = cells;
+      this.sizes = sizes2;
       this.types = types;
       this.refs = hasReferences ? {} : null;
       const keys = Object.keys(cells);
@@ -5886,7 +5925,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     /** The cell `pointer` points at: past the end of an array, whatever lies there, if anything. */
     pointedCell(pointer) {
-      return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.cells);
+      return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.sizes, this.cells);
     }
     /**
      * A value as the pane spells it. The records nested in it carry their names, as `{1, N{2, 3}}`,
@@ -5905,7 +5944,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     stored(value) {
       if (value instanceof Pointer) {
-        return value.target ? addressOf(value.target, value.ahead, this.addresses, this.cells) : 0;
+        return value.target ? addressOf(value.target, value.ahead, this.addresses, this.sizes) : 0;
       }
       if (value instanceof PoisonedValue) {
         return value.text;
@@ -5925,9 +5964,10 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         values[name] = !Object.hasOwn(flat, name) ? null : flat[name] === null ? UNKNOWN : this.stored(flat[name]);
       }
       const targets = {};
+      const live = (cell) => Object.hasOwn(flat, cell) || Object.keys(flat).some((k) => k.startsWith(cell + "."));
       for (const [name, value] of Object.entries(flat)) {
         const cell = value instanceof Pointer && this.pointedCell(value);
-        if (cell) targets[name] = cell;
+        if (cell && (!value.ahead || live(cell))) targets[name] = cell;
       }
       const step = {
         line,
@@ -6079,12 +6119,13 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       });
       const whole = expr && pane.locate(...expr);
       const outside = pane.types.filter(({ span: [s, e] }) => !(start <= s && e <= end));
+      const enclosed = outside.some(({ span: [s, e] }) => s <= start && end <= e);
       for (const frame of frames.slice(0, -1)) {
         const shift = (at2) => at2 >= end ? at2 + frame.text.length - written.length : at2;
         const moved2 = ([s, e]) => [shift(s), shift(e)];
         const types = [
           ...outside.map((part) => ({ ...part, span: moved2(part.span) })),
-          ...frame.typed.map((part) => ({ ...part, span: at(part.span) }))
+          ...enclosed ? [] : frame.typed.map((part) => ({ ...part, span: at(part.span) }))
         ].sort((a, b) => compareTyped([a.span, a.type], [b.span, b.type]));
         const view = { text: text.slice(0, start) + frame.text + text.slice(end), expr: whole && moved2(whole), types };
         this.push(line, view, before, opOf(frame));
@@ -6394,7 +6435,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       throw new Unsupported("a snippet of only struct definitions has nothing to step through");
     }
     const hasRefs = Object.keys(references).length > 0;
-    const renderer = new Renderer(addresses$1, leaves(variables), hasRefs, types);
+    const renderer = new Renderer(addresses$1, leaves(variables), sizes(variables), hasRefs, types);
     let previous = {};
     for (let line = 0; line < shown.length; line++) {
       const [statement, after] = shown[line];

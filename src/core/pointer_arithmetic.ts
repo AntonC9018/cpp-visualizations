@@ -59,9 +59,14 @@ export function addressOf(
   target: string,
   ahead: number,
   addresses: Record<string, number>,
-  cells: Record<string, { size: number }>
+  sizes: Record<string, number>
 ): number {
-  return addresses[target] + ahead * (cells[target]?.size ?? 0);
+  if (!ahead) return addresses[target];
+  const size = sizes[target];
+  if (size === undefined) {
+    throw new Error(`missing storage size for ${target}`);
+  }
+  return addresses[target] + ahead * size;
 }
 
 /** The cell a pointer to `target`, `ahead` elements past it, points at: none past the end. */
@@ -69,10 +74,11 @@ export function pointedCell(
   target: string,
   ahead: number,
   addresses: Record<string, number>,
-  cells: Record<string, { size: number }>
+  sizes: Record<string, number>,
+  cells: Record<string, unknown>
 ): string | null {
   if (!ahead) return target;
-  const address = addressOf(target, ahead, addresses, cells);
+  const address = addressOf(target, ahead, addresses, sizes);
   return Object.keys(cells).find(name => addresses[name] === address) ?? null;
 }
 
@@ -106,7 +112,7 @@ export function sumSteps(
   const after = text.slice(offset[1]);
   const opened = `(${n} × sizeof(${o.pointee}))`;
   const scaled = `(${n} × ${o.size})`;
-  const bytes = String(o.bytes);
+  const bytes = o.bytes < 0 && /[+-]$/.test(before.trimEnd()) ? `(${o.bytes})` : String(o.bytes);
   const at = (written: string): Span => shifted(pointer, offset[1], written.length - n.length);
   const typed = (span: Span): TypedPart[] => [{ span, type: o.type }];
   const sizeAt = offset[0] + `(${n} × `.length;
