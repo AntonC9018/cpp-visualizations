@@ -132,6 +132,26 @@ export const scaleAbout = (
   animateTransform({ type: 'scale', from, to, begin, dur }) +
   `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
 
+/** `a` mixed with `b` by `t`, both `#rrggbb`; `a` as it is otherwise. */
+export function mix(a: string, b: string, t: number): string {
+  const hex = /^#[0-9a-f]{6}$/i;
+  if (!hex.test(a) || !hex.test(b)) return a;
+  const rgb = (h: string): number[] => [1, 3, 5].map(k => parseInt(h.slice(k, k + 2), 16));
+  const [x, y] = [rgb(a), rgb(b)];
+  return `#${x.map((v, k) => Math.round(v + (y[k] - v) * t).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** Letters in `markup` drawn bold, with a halo in `halo` that keeps them clear of what is under. */
+export const bold = (markup: string, halo: string, size: number, weight = 700): string =>
+  `<g font-weight="${weight}" stroke="${halo}" stroke-width="${round(size * 0.22)}" ` +
+  `stroke-linejoin="round" paint-order="stroke">${markup}</g>`;
+
+/** A rect with `attrs` that sweeps left to right from `begin` over `dur`, as a highlighter draws. */
+export const swept = (x: number, y: number, w: number, h: number, attrs: string, begin: number, dur: number): string =>
+  `<rect x="${round(x)}" y="${round(y)}" height="${round(h)}" width="0" ${attrs}>` +
+  animateValue({ attributeName: 'width', from: 0, to: round(w), dur, begin }) +
+  '</rect>';
+
 /** Pulses `markup` about `(cx, cy)` starting at `Math.max(0, begin)` seconds. */
 export const pulseAbout = (cx: number, cy: number, markup: string, begin: number): string =>
   `<g transform="translate(${round(cx)} ${round(cy)})"><g>${pulse(Math.max(0, begin))}` +

@@ -38,6 +38,9 @@ export function describe(c: SceneContext): string {
       slot: step.pane.slice(...op.destination),
     });
   }
+  if (op.kind === 'deref' && !op.via && c.prev) {
+    return format(S.derefAddress, { ...op, address: c.prev.pane.slice(op.span[0] + 1, op.span[1]) });
+  }
   if (op.kind === 'read' && op.compound) return format(S.compound, { ...op, name: codeName(op.name) });
   return format(S[op.kind], op as unknown as Record<string, unknown>);
 }

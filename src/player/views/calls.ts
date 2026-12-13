@@ -9,7 +9,7 @@ import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_
 import { transfers, valueToken } from '../parts/flights.ts';
 import { type SceneContext, dim, previousLine, weakMemo } from '../parts/focus.ts';
 import { arrows } from '../parts/links.ts';
-import { gaps, memory } from '../parts/memory_cells.ts';
+import { gaps, memory, undefinedBadge } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
 import { type CopyFlight, colored, exprBackground, pane, replaceSpan } from '../parts/pane.ts';
 import {
@@ -315,20 +315,10 @@ function unghosted(c: SceneContext): SceneContext {
 
 /** Reading a cell no one wrote is undefined behaviour: a badge says so over it. */
 function undefinedRead(c: SceneContext): string {
-  const { P } = c;
   const op = c.step.op;
   if (op?.kind !== 'read' || !op.indeterminate) return '';
   const cell = c.g.box(op.name);
-  if (!cell) return '';
-  const w = 46;
-  const x = cell.x + cell.w - w - 2;
-  const y = cell.y - 26;
-  return (
-    `<g opacity="${c.animate ? 0 : 1}">${c.animate ? fade(0, 1, 0.3, arrival(op) - 0.3) : ''}` +
-    `<rect x="${round(x)}" y="${round(y)}" width="${w}" height="18" rx="4" fill="${P.bg}" stroke="${P.error}" stroke-width="1.5"/>` +
-    text(x + w / 2, y + 13.5, '⚠ UB', 12, P.error, 'middle') +
-    '</g>'
-  );
+  return cell ? undefinedBadge(c, cell, c.animate ? arrival(op) - 0.3 : null) : '';
 }
 
 /** `g` with only the cells, structs and type labels whose names `keep` keeps. */
