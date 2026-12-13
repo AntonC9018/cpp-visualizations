@@ -81,6 +81,17 @@ test('a pointer one past an array points at whatever lies there, and writing thr
     kind: 'deref', target: 'neighbor', via: 'past', outside: true, span: [0, 3],
   });
   assert.equal(final(result).neighbor, 7);
+
+  // A neighbor declared after the array also lands past its end when descending order puts nothing there.
+  const lab12 = trace(
+    'std::array<int, 2> arr{}; int neighbor{ 6 }; int* past{ arr.data() + arr.size() }; *past = 7; std::cout << neighbor << std::endl;'
+  );
+  assert.ok(panes(lab12, 2).includes('int* past = 64 + (2 × sizeof(int))'));
+  assert.deepEqual(final(lab12, 'targets'), { past: 'neighbor' });
+  assert.deepEqual(ops(lab12, 3).find(op => op.kind === 'deref'), {
+    kind: 'deref', target: 'neighbor', via: 'past', outside: true, span: [0, 3],
+  });
+  assert.equal(final(lab12).neighbor, 7);
 });
 
 test('a computed address need not come from arithmetic', () => {

@@ -77,6 +77,7 @@ const FIRST_ADDRESS = 64;
 const POINTER_SIZE = 8;
 const MAX_STATEMENTS = 20;
 const MAX_VARIABLES = 8;
+const NOTHING_PAST_END = 'dereferencing a pointer past the end of an array is undefined, and nothing is there';
 // Values -----------------------------------------------------------------------------------
 
 const FLOATINGS: Readonly<Record<string, { size: number }>> = Object.freeze({
@@ -1322,7 +1323,7 @@ class Reductions {
     if (!pointer.ahead) return pointer.target!;
     const cell = this.pointedCell?.(pointer);
     if (!cell) {
-      throw new Unsupported('dereferencing a pointer past the end of an array is undefined, and nothing is there');
+      throw new Unsupported(NOTHING_PAST_END);
     }
     return cell;
   }
@@ -2552,7 +2553,8 @@ function analyzeSource(
   file: SourceFile,
   frontend: CompilerFrontend,
   punning = false,
-  [ast, globalCount] = file.ast(frontend)
+  [ast, globalCount] = file.ast(frontend),
+  ascending = false
 ): [Statement[], Record<string, RecordInfo>, Record<string, string>, PunningMemory | null, State[]] {
   resolveArrayAliases(ast);
   const records = layoutsFromFrontend(ast, file.program, frontend);
@@ -2585,7 +2587,7 @@ function analyzeSource(
     }
     // Past the end of an array lies whatever the variables declared so far put there.
     const pointed = (pointer: Pointer): string | null => {
-      const { variables } = laidOut(statements, records, punningMem);
+      const { variables } = laidOut(statements, records, punningMem, false, ascending);
       return pointedCell(pointer.target!, pointer.ahead, storageAddresses(variables), leaves(variables));
     };
     const statement = analyzeStatement(
@@ -3731,12 +3733,19 @@ function laidOut(
   statements: readonly Statement[],
   records: Record<string, RecordInfo>,
   punningMem: PunningMemory | null,
-  typed = false
+  typed = false,
+  ascending = false
 ): { variables: TraceVariable[]; references: Record<string, TraceReference> } {
   const declarations = statements.filter(s => s.declared);
   const variables: TraceVariable[] = [];
   const references: Record<string, TraceReference> = {};
-  let top = -8;
+  let top = ascending ? 0 : -8;
+  const place = (size: number, alignment: number): number => {
+    if (!ascending) return (top = floorDiv(top - size, alignment) * alignment);
+    const at = alignUp(top, alignment);
+    top = at + size;
+    return at;
+  };
   const fieldColors: Record<string, number> = {};
   for (let color = 0; color < declarations.length; color++) {
     const declaration = declarations[color];
@@ -3748,7 +3757,7 @@ function laidOut(
     const record = declaration.record ? records[declaration.record] : undefined;
     const size = record ? record.size : declaration.size!;
     const alignment = record ? record.alignment : size;
-    const addr = punningMem ? punningMem.addresses[name] : (top = floorDiv(top - size, alignment) * alignment);
+    const addr = punningMem ? punningMem.addresses[name] : place(size, alignment);
     if (record) {
       variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
     } else {
@@ -3790,9 +3799,20 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
   let punningMem: PunningMemory | null;
   let analyzedStates: State[];
   let predicted: State[];
+  let ascending = false;
   try {
     try {
-      [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning, parsed);
+      try {
+        [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning, parsed);
+      } catch (error) {
+        // When a past-the-end dereference hits nothing under descending stack order, try ascending
+        // so a neighbor declared after the array sits right past its end.
+        if (punning || !(error instanceof Unsupported) || error.message !== NOTHING_PAST_END) throw error;
+        ascending = true;
+        [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(
+          file, frontend, punning, parsed, true
+        );
+      }
     } catch (error) {
       if (!(error instanceof IllFormed)) throw error;
       if (!types) {
@@ -3835,7 +3855,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
     throw error;
   }
   const declarations = statements.filter(s => s.declared);
-  const { variables, references } = laidOut(statements, records, punningMem, types || punning);
+  const { variables, references } = laidOut(statements, records, punningMem, types || punning, ascending);
   if (
     bits &&
     (Object.keys(references).length > 0 ||
