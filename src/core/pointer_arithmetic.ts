@@ -69,7 +69,7 @@ export function addressOf(
   return addresses[target] + ahead * size;
 }
 
-/** The cell a pointer to `target`, `ahead` elements past it, points at: none past the end. */
+/** The object or cell a pointer to `target`, `ahead` elements past it, points at: none past the end. */
 export function pointedCell(
   target: string,
   ahead: number,
@@ -79,7 +79,12 @@ export function pointedCell(
 ): string | null {
   if (!ahead) return target;
   const address = addressOf(target, ahead, addresses, sizes);
-  return Object.keys(cells).find(name => addresses[name] === address) ?? null;
+  const stride = sizes[target];
+  const live = (name: string): boolean =>
+    Object.hasOwn(cells, name) || Object.keys(cells).some(k => k.startsWith(name + '.'));
+  // Prefer an object of the pointee's size (so an adjacent struct resolves to itself, not its first field).
+  const sized = Object.keys(sizes).find(name => addresses[name] === address && sizes[name] === stride && live(name));
+  return sized ?? Object.keys(cells).find(name => addresses[name] === address) ?? null;
 }
 
 /**

@@ -2490,13 +2490,25 @@ export class Builder {
     const span = this._replace(token, str);
     if (target !== undefined) {
       this._carry(span, target === null ? null : ['address', target]);
-    } else if (scaling) {
-      const resolved = /^-?\d+$/.test(str)
-        ? Object.keys(leaves(this.variables)).find(name => this._address(name) === Number(str)) ?? null
-        : undefined;
-      if (resolved !== undefined) {
-        this._carry(span, resolved === null ? null : ['address', resolved]);
-      }
+    } else if (scaling && scaling.pointers.every(([ps, pe]) => span[0] <= ps && pe <= span[1])) {
+      // The final step consumes the pointer operand(s) and produces a new address or a count.
+      const prev = Array.isArray(this.carry)
+        ? this.carry[1]
+        : typeof this.carry === 'string'
+          ? this.targets[this.carry]
+          : undefined;
+      const allAddresses = addresses(this.variables);
+      const allSizes = sizes(this.variables);
+      const stride = prev !== undefined ? allSizes[prev] : undefined;
+      const resolved =
+        scaling.pointers.length === 1 && /^-?\d+$/.test(str)
+          ? (stride !== undefined
+              ? Object.keys(allSizes).find(name => allAddresses[name] === Number(str) && allSizes[name] === stride)
+              : undefined) ??
+            Object.keys(leaves(this.variables)).find(name => allAddresses[name] === Number(str)) ??
+            null
+          : null;
+      this._carry(span, resolved === null ? null : ['address', resolved]);
     }
     this._add({ kind: 'eval', value: str, span, ...(scaling ? { scaling } : {}) });
     return this;

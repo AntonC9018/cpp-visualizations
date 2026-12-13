@@ -68,6 +68,7 @@ test('byte-sized elements scale by one', () => {
     'std::array<uint8_t, 5> arr{}; uint8_t* first{ &arr[0] }; uint8_t* last{ &arr[4] }; ptrdiff_t d{ last - first };'
   );
   assert.ok(panes(result, 3).includes('ptrdiff_t d = (95 - 91) / sizeof(uint8_t)'));
+  assert.ok(panes(result, 3).includes('ptrdiff_t d = (95 - 91) / 1'));
   assert.equal(final(result).d, 4);
 });
 
@@ -149,4 +150,17 @@ test('a one-past pointer does not link to a cell before that cell is declared', 
   assert.deepEqual(beforeDecl.targets, {});
   assert.deepEqual(final(result, 'targets'), { p: 'b' });
   assert.equal(final(result).x, 2);
+});
+
+test('one-past struct pointers resolve adjacent structs and arrow accesses, including in function traces', () => {
+  const arrow = trace('struct S { int x; }; S a[1]{{1}}; S b{2}; S* p = a + 1; int y = p->x;');
+  assert.deepEqual(final(arrow, 'targets'), { p: 'b' });
+  assert.equal(final(arrow).y, 2);
+  assert.ok(ops(arrow, 3).some(op => op.kind === 'deref' && op.target === 'b.x' && op.outside));
+
+  const fnTrace = trace(
+    '#include <array>\nint* advance(int* p) { return p + 1; }\nint main() { std::array<int, 1> a{ 5 }; int neighbor{ 6 }; int* past = advance(a.data()); int y = *past; return 0; }'
+  );
+  assert.equal(final(fnTrace).y, 6);
+  assert.ok(fnTrace.steps.some(s => s.op?.kind === 'deref' && s.op.target === 'neighbor' && s.op.outside));
 });

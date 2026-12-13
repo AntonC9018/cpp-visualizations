@@ -78,7 +78,12 @@ const FIRST_ADDRESS = 64;
 const POINTER_SIZE = 8;
 const MAX_STATEMENTS = 20;
 const MAX_VARIABLES = 8;
-const NOTHING_PAST_END = 'dereferencing a pointer past the end of an array is undefined, and nothing is there';
+
+class NothingPastEnd extends Unsupported {
+  constructor() {
+    super('dereferencing a pointer past the end of an array is undefined, and nothing is there');
+  }
+}
 // Values -----------------------------------------------------------------------------------
 
 const FLOATINGS: Readonly<Record<string, { size: number }>> = Object.freeze({
@@ -102,6 +107,9 @@ export class Pointer {
   ahead: number;
 
   constructor(target: string | null = null, ahead = 0) {
+    if (!Number.isInteger(ahead) || ahead < 0 || (target === null && ahead !== 0)) {
+      throw new RangeError(`invalid pointer offset ${ahead} for target ${String(target)}`);
+    }
     this.target = target;
     this.ahead = ahead;
     Object.freeze(this);
@@ -914,8 +922,9 @@ class Reductions {
     if (via === null || pointer.target === null) {
       throw new Unsupported('array member access requires a non-null pointer variable');
     }
-    this.checkPointeeType(base, pointer.target);
-    return pointer.target;
+    const target = this.pointee(pointer);
+    this.checkPointeeType(base, target);
+    return target;
   }
 
   /** The element of the array `owner` that `node` designates. */
@@ -963,9 +972,16 @@ class Reductions {
         if (pointer.target === null) {
           throw new Unsupported(`dereferencing the null pointer ${via} is undefined`);
         }
-        this.checkPointeeType(children[0], pointer.target);
-        const name = `${pointer.target}.${node.name}`;
-        this.reduce(outer ?? node, { kind: 'deref', name: via, value: new Pointer(name) });
+        const target = this.pointee(pointer);
+        const outside = target !== pointer.target;
+        this.checkPointeeType(children[0], target);
+        const name = `${target}.${node.name}`;
+        this.reduce(outer ?? node, {
+          kind: 'deref',
+          name: via,
+          value: new Pointer(name),
+          ...(outside ? { outside: true as const } : {}),
+        });
         return name;
       }
       return `${this.lvalue(children[0])}.${node.name}`;
@@ -1336,7 +1352,7 @@ class Reductions {
     if (!pointer.ahead) return pointer.target!;
     const cell = this.pointedCell?.(pointer);
     if (!cell) {
-      throw new Unsupported(NOTHING_PAST_END);
+      throw new NothingPastEnd();
     }
     return cell;
   }
@@ -1558,7 +1574,11 @@ export class Statement {
 
   /** Whether it reaches past an array into whatever lies there: Clang cannot replay it. */
   get undefined(): boolean {
-    return this.reductions.some(reduction => reduction.kind === 'deref' && reduction.outside);
+    return this.reductions.some(
+      reduction =>
+        (reduction.kind === 'deref' && reduction.outside) ||
+        (reduction.kind === 'call' && reduction.activation.statements.some(run => run.statement.undefined))
+    );
   }
 
   constructor({
@@ -2775,6 +2795,8 @@ class Program {
   indeterminate = false;
   /** Each scalar variable's size, by its key. */
   private readonly sizes: Record<string, number> = {};
+  /** Every placed object's size, including aggregates, by its key. */
+  private readonly objectSizes: Record<string, number> = {};
   /** What gone frames left in memory: a number at an address, of a size. */
   private readonly left = new Map<number, { size: number; value: number }>();
   private readonly storageTypes: Record<string, string> = {};
@@ -2911,7 +2933,12 @@ class Program {
     };
     limit(state);
     fn.body.forEach((node, i) => {
-      const statement = analyzeStatement(node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope);
+      const live = flatten(state);
+      const pointed = (pointer: Pointer): string | null =>
+        pointedCell(pointer.target!, pointer.ahead, this.addresses, this.objectSizes, live);
+      const statement = analyzeStatement(
+        node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope, pointed
+      );
       statement.opensStd = opensStd.has(node);
       if (statement.typeOnly) throw new Unsupported('a struct definition inside a function is not supported');
       if (statement.returns && i !== fn.body.length - 1) {
@@ -2950,6 +2977,7 @@ class Program {
       cursor = alignUp(cursor, slot.alignment);
       const key = scope.key(slot.name);
       this.addresses[key] = cursor;
+      this.objectSizes[key] = slot.size;
       if (slot.record) {
         this.placeFields(key, cursor, this.records[slot.record]);
       } else {
@@ -2965,6 +2993,7 @@ class Program {
       const path = `${prefix}.${field.name}`;
       const address = base + field.offset;
       this.addresses[path] = address;
+      this.objectSizes[path] = field.size;
       if (field.kind === 'struct' && field.type && Object.hasOwn(this.records, field.type)) {
         this.placeFields(path, address, this.records[field.type]);
       } else {
@@ -3018,10 +3047,12 @@ function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: Trace
   }
   const main = program.define(mainNode, statements);
   const { statements: executed, returned, finished } = program.run(main, opensStd);
+  const defined = executed.findIndex(run => run.statement.undefined);
+  const replayed = defined < 0 ? executed : executed.slice(0, defined);
   if (!program.indeterminate) verifyReplay(
     frontend,
     file.replayPreambleWith(definitions, program.silenced),
-    replaySteps(executed.map(run => run.statement), executed.map(run => run.after))
+    replaySteps(replayed.map(run => run.statement), replayed.map(run => run.after))
   );
 
   const colors = new Map<string, number>();
@@ -3829,7 +3860,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
       } catch (error) {
         // When a past-the-end dereference hits nothing under descending stack order, try ascending
         // so a neighbor declared after the array sits right past its end.
-        if (punning || !(error instanceof Unsupported) || error.message !== NOTHING_PAST_END) throw error;
+        if (punning || !(error instanceof NothingPastEnd)) throw error;
         ascending = true;
         [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(
           file, frontend, punning, parsed, true

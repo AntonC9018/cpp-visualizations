@@ -2962,6 +2962,18 @@ test('pointer arithmetic highlights pointee without resizing pill on a phone, sl
     for (const box of pillBoxes.slice(1)) {
       assert.deepEqual(box, pillBoxes[0], 'int* pill must not resize or shift during pointee highlight');
     }
+    const highlightRendered = await phone.evaluate(
+      ([open]) => {
+        const host = document.querySelector('.course-visualization') as PlayerElement;
+        host.cvPlayer.inspect(open, 0.85);
+        return Boolean(
+          host.querySelector('svg clipPath[id^="cv-pointee-"]') &&
+            host.querySelector('svg g[font-weight="700"] text')
+        );
+      },
+      [openIdx]
+    );
+    assert.equal(highlightRendered, true, 'pointee highlight renders bold clipped text during the opening step');
 
     // Arc slide animates `d` when writing the computed address into p.
     const hasArcSlide = await phone.evaluate(
