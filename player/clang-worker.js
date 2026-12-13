@@ -2256,9 +2256,27 @@ ${body2.join("\n")}
     }
   }
   const DEREF_ADDR = /^\*\s*(?:\(\s*)?(\d+)(?:\s*\))?$/;
+  function unwrapBalancedParens(text) {
+    let out = text.trim();
+    while (out.startsWith("(") && out.endsWith(")")) {
+      let depth = 0;
+      let wrapsWhole = true;
+      for (let i = 0; i < out.length - 1; i++) {
+        if (out[i] === "(") depth++;
+        else if (out[i] === ")") depth--;
+        if (depth === 0) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+      if (!wrapsWhole) break;
+      out = out.slice(1, -1).trim();
+    }
+    return out;
+  }
   function matchesDereferencedAddress(pane, span, addr) {
     const [start, end] = span;
-    const covered = pane.slice(start, end).trim();
+    const covered = unwrapBalancedParens(pane.slice(start, end));
     const match = DEREF_ADDR.exec(covered);
     if (!match || match[1] !== addr) return false;
     return !/^\d/.test(pane[end] ?? "");
@@ -5963,8 +5981,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       return address ? `0x${address.toString(16).padStart(16, "0")}` : "0";
     }
     /** The cell `pointer` points at: past the end of an array, whatever lies there, if anything. */
-    pointedCell(pointer) {
-      return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.sizes, this.cells);
+    pointedCell(pointer, cells = this.cells) {
+      return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.sizes, cells);
     }
     /**
      * A value as the pane spells it. The records nested in it carry their names, as `{1, N{2, 3}}`,
@@ -6003,10 +6021,9 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         values[name] = !Object.hasOwn(flat, name) ? null : flat[name] === null ? UNKNOWN : this.stored(flat[name]);
       }
       const targets = {};
-      const live = (cell) => Object.hasOwn(flat, cell) || Object.keys(flat).some((k) => k.startsWith(cell + "."));
       for (const [name, value] of Object.entries(flat)) {
-        const cell = value instanceof Pointer && this.pointedCell(value);
-        if (cell && (!value.ahead || live(cell))) targets[name] = cell;
+        const cell = value instanceof Pointer && this.pointedCell(value, flat);
+        if (cell) targets[name] = cell;
       }
       const step = {
         line,

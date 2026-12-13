@@ -1300,9 +1300,28 @@ function checkReferenceOp(
 
 const DEREF_ADDR = /^\*\s*(?:\(\s*)?(\d+)(?:\s*\))?$/;
 
+function unwrapBalancedParens(text: string): string {
+  let out = text.trim();
+  while (out.startsWith('(') && out.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < out.length - 1; i++) {
+      if (out[i] === '(') depth++;
+      else if (out[i] === ')') depth--;
+      if (depth === 0) {
+        wrapsWhole = false;
+        break;
+      }
+    }
+    if (!wrapsWhole) break;
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
 function matchesDereferencedAddress(pane: string, span: Span, addr: string): boolean {
   const [start, end] = span;
-  const covered = pane.slice(start, end).trim();
+  const covered = unwrapBalancedParens(pane.slice(start, end));
   const match = DEREF_ADDR.exec(covered);
   if (!match || match[1] !== addr) return false;
   return !/^\d/.test(pane[end] ?? '');

@@ -39,7 +39,8 @@ export function describe(c: SceneContext): string {
     });
   }
   if (op.kind === 'deref' && !op.via && c.prev) {
-    return format(S.derefAddress, { ...op, address: c.prev.pane.slice(op.span[0] + 1, op.span[1]) });
+    const address = c.prev.pane.slice(...op.span).match(/\d+/)?.[0] ?? '';
+    return format(S.derefAddress, { ...op, address });
   }
   if (op.kind === 'read' && op.compound) return format(S.compound, { ...op, name: codeName(op.name) });
   return format(S[op.kind], op as unknown as Record<string, unknown>);

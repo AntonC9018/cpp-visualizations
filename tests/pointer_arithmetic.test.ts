@@ -163,4 +163,13 @@ test('one-past struct pointers resolve adjacent structs and arrow accesses, incl
   );
   assert.equal(final(fnTrace).y, 6);
   assert.ok(fnTrace.steps.some(s => s.op?.kind === 'deref' && s.op.target === 'neighbor' && s.op.outside));
+
+  const repeated = trace(
+    'int f() { int a[1]{1}; int b{2}; int* p = a + 1; int x = *p; return x; }\nint main() { int r1 = f(); int r2 = f(); return 0; }'
+  );
+  assert.equal(final(repeated).r1, 2);
+  assert.equal(final(repeated).r2, 2);
+
+  const parenDeref = trace('int a{5}; int b = (*(&a));');
+  assert.equal(final(parenDeref).b, 5);
 });

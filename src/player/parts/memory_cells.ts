@@ -219,7 +219,7 @@ function addressBadge(c: SceneContext): string {
       const op = m.steps[j].op as Extract<TraceStep['op'], { kind: 'deref' }>;
       const cell = g.box(op.target);
       if (op.via || !cell || j === 0) return '';
-      const address = m.steps[j - 1].pane.slice(op.span[0] + 1, op.span[1]);
+      const address = String(cell.address);
       const box = { x: cell.x - 1, y: cell.y - 30, w: address.length * 16 * CHAR + 8, h: 24 };
       const style = { fill: P.derefFill, stroke: P.fg, ink: P.fg, width: 2 };
       return badge(box, address, 16, style, c.animate && j === index ? 0.15 : null);

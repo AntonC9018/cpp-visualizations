@@ -3314,8 +3314,8 @@ class Renderer {
   }
 
   /** The cell `pointer` points at: past the end of an array, whatever lies there, if anything. */
-  pointedCell(pointer: Pointer): string | null {
-    return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.sizes, this.cells);
+  pointedCell(pointer: Pointer, cells: Record<string, unknown> = this.cells): string | null {
+    return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.sizes, cells);
   }
 
   /**
@@ -3371,12 +3371,9 @@ class Renderer {
           : this.stored(flat[name]);
     }
     const targets: Record<string, string> = {};
-    const live = (cell: string): boolean =>
-      Object.hasOwn(flat, cell) || Object.keys(flat).some(k => k.startsWith(cell + '.'));
     for (const [name, value] of Object.entries(flat)) {
-      const cell = value instanceof Pointer && this.pointedCell(value);
-      // A one-past pointer links to whatever lies there only once that storage is live.
-      if (cell && (!value.ahead || live(cell))) targets[name] = cell;
+      const cell = value instanceof Pointer && this.pointedCell(value, flat);
+      if (cell) targets[name] = cell;
     }
     const step: TraceStep = {
       line,

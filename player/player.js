@@ -2844,7 +2844,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const op = m.steps[j].op;
       const cell = g.box(op.target);
       if (op.via || !cell || j === 0) return "";
-      const address = m.steps[j - 1].pane.slice(op.span[0] + 1, op.span[1]);
+      const address = String(cell.address);
       const box = { x: cell.x - 1, y: cell.y - 30, w: address.length * 16 * CHAR + 8, h: 24 };
       const style = { fill: P.derefFill, stroke: P.fg, ink: P.fg, width: 2 };
       return badge(box, address, 16, style, c.animate && j === index ? 0.15 : null);
@@ -4357,6 +4357,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory$1(c) + pane(c, copying) + output(c) + transfers(c);
   }
   function describe$1(c) {
+    var _a;
     const { m, S, step } = c;
     const op = step.op;
     if (!op) return format(S.copy, { line: step.line + 1, code: m.source[step.line] });
@@ -4369,7 +4370,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       });
     }
     if (op.kind === "deref" && !op.via && c.prev) {
-      return format(S.derefAddress, { ...op, address: c.prev.pane.slice(op.span[0] + 1, op.span[1]) });
+      const address = ((_a = c.prev.pane.slice(...op.span).match(/\d+/)) == null ? void 0 : _a[0]) ?? "";
+      return format(S.derefAddress, { ...op, address });
     }
     if (op.kind === "read" && op.compound) return format(S.compound, { ...op, name: codeName(op.name) });
     return format(S[op.kind], op);
