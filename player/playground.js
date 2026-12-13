@@ -157,7 +157,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     enter: 1.6,
     leave: 1.75,
     // Instant playback: how long each settled state shows before the next.
-    instantHold: 0.8
+    instantHold: 0.8,
+    // Pointer arithmetic: the pointee is highlighted before its size scales the count, and a
+    // pointer written a computed address slides its arc there.
+    pointee: 1.2,
+    sweep: 0.35,
+    slide: 0.8
   };
   const KEYWORDS = /* @__PURE__ */ new Set(["int", "std", "cout", "endl", "struct", "auto", "const"]);
   const PALETTE = [
@@ -179,7 +184,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     "gap-stroke",
     "tether",
     "error",
-    "type-label"
+    "type-label",
+    "pointee",
+    "pointee-halo",
+    "pointee-landed"
   ];
   const VARIABLE_COLOURS = 5;
   const FIELD_COLOURS = 4;
@@ -209,6 +217,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       compound: "Read {name}: {value}; {name} {compound}= … becomes {name} = {value} {compound} …",
       addr: "Take the address of {name}: {value}",
       deref: "Follow the address in {via} to {target}",
+      derefAddress: "Follow the address {address} to {target}",
       eval: "Evaluate: {value}",
       write: "Store {value} in {name}",
       print: "Print {value}",
@@ -250,6 +259,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       compound: "Чтение {name}: {value}; {name} {compound}= … превращается в {name} = {value} {compound} …",
       addr: "Адрес {name}: {value}",
       deref: "Переход по адресу из {via} к {target}",
+      derefAddress: "Переход по адресу {address} к {target}",
       eval: "Вычисление: {value}",
       write: "Запись {value} в {name}",
       print: "Вывод {value}",
@@ -629,6 +639,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const settle = (markup, from, begin) => from ? `<g transform="translate(${round(from)} 0)">` + animateTransform({ type: "translate", from: `${round(from)} 0`, to: "0 0", begin, dur: 0.3 }) + `${markup}</g>` : markup;
   const glide = (markup, dx, begin, dur) => dx ? `<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} 0`, begin, dur }) + `${markup}</g>` : markup;
   const scaleAbout = (markup, x, y, from, to, begin, dur) => `<g transform="translate(${round(x)} ${round(y)})"><g transform="scale(${from})">` + animateTransform({ type: "scale", from, to, begin, dur }) + `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
+  function mix(a, b, t) {
+    const hex = /^#[0-9a-f]{6}$/i;
+    if (!hex.test(a) || !hex.test(b)) return a;
+    const rgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
+    const [x, y] = [rgb(a), rgb(b)];
+    return `#${x.map((v, k) => Math.round(v + (y[k] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+  }
+  const bold = (markup, halo, size, weight = 700) => `<g font-weight="${weight}" stroke="${halo}" stroke-width="${round(size * 0.22)}" stroke-linejoin="round" paint-order="stroke">${markup}</g>`;
+  const swept = (x, y, w, h, attrs, begin, dur) => `<rect x="${round(x)}" y="${round(y)}" height="${round(h)}" width="0" ${attrs}>` + animateValue({ attributeName: "width", from: 0, to: round(w), dur, begin }) + "</rect>";
   const pulseAbout = (cx, cy, markup, begin) => `<g transform="translate(${round(cx)} ${round(cy)})"><g>${pulse(Math.max(0, begin))}<g transform="translate(${round(-cx)} ${round(-cy)})">${markup}</g></g></g>`;
   const swapAt = (at, before, after, animate = true) => {
     if (!animate) return after;
@@ -1150,8 +1169,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const shortWalks = /* @__PURE__ */ new WeakMap();
   const walkOf = (op) => shortWalks.get(op) ?? chainOf(op.name);
   const landing = (op) => memoryWalk(walkOf(op), arrival(op)).at(-1)[0];
-  const opening = /* @__PURE__ */ new WeakSet();
-  const lead = (op) => opening.has(op) ? T.operator : 0;
+  const opening$1 = /* @__PURE__ */ new WeakSet();
+  const scalingOf = (op) => (op == null ? void 0 : op.kind) === "eval" ? op.scaling ?? null : null;
+  const opensScaling = (op) => Boolean(scalingOf(op)) && op.kind === "eval" && op.value.includes("sizeof(");
+  const lead = (op) => opening$1.has(op) ? T.operator : opensScaling(op) ? T.pointee : 0;
+  const slides = /* @__PURE__ */ new WeakMap();
+  const slideOf = (op) => (op && slides.get(op)) ?? null;
   function continuesOperator(steps, i) {
     var _a, _b;
     const op = (_a = steps[i]) == null ? void 0 : _a.op;
@@ -1187,9 +1210,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function opSeconds(op) {
     if (op.kind === "deref") return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
     if (op.kind === "convert") return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+    if (opensScaling(op)) return arrival(op) + 1;
     if (op.kind === "alloc" || op.kind === "call") return arrival(op) + 0.45;
     if (op.kind === "return") return arrival(op) + T.alloc;
-    return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+    return arrival(op) + T.settle + (stores(op) ? 0.5 : 0) + (slides.has(op) ? T.slide : 0);
   }
   const opensStatement = (steps, i) => i === 0 || !steps[i].op || steps[i - 1].line !== steps[i].line;
   function statementSteps(steps, i) {
@@ -1297,9 +1321,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     const continuations = model.steps.map((_, j) => continuation(model, j));
     recordShortWalks(model, continuations);
+    recordSlides(model);
     model.steps.forEach((step, i) => {
       var _a;
-      if (((_a = step.op) == null ? void 0 : _a.kind) === "convert" && step.op.operator && !continuesOperator(model.steps, i)) opening.add(step.op);
+      if (((_a = step.op) == null ? void 0 : _a.kind) === "convert" && step.op.operator && !continuesOperator(model.steps, i)) opening$1.add(step.op);
     });
     model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
     return model;
@@ -1337,12 +1362,34 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (op.kind === "addr" && ((_b = m.steps[j - 1]) == null ? void 0 : _b.pane[op.span[0]]) !== "&") shortWalks.set(op, [op.name]);
     });
   }
+  function recordSlides(m) {
+    m.steps.forEach((step, j) => {
+      var _a;
+      const op = step.op;
+      if ((op == null ? void 0 : op.kind) !== "write" || !m.leaves.some((leaf) => leaf.name === op.name && leaf.kind === "ptr")) return;
+      const same = statementSteps(m.steps, j);
+      const sum = same.filter((k) => k < j && opensScaling(m.steps[k].op) && scalingOf(m.steps[k].op).pointers.length === 1).at(-1);
+      if (sum === void 0) return;
+      if (same.some((k) => {
+        var _a2, _b;
+        return k > sum && k < j && (((_a2 = m.steps[k].op) == null ? void 0 : _a2.kind) === "deref" || ((_b = m.steps[k].op) == null ? void 0 : _b.kind) === "read");
+      })) return;
+      const address = Number(m.steps[sum - 1].pane.slice(...scalingOf(m.steps[sum].op).pointers[0]));
+      const from = (_a = m.leaves.find((leaf) => leaf.address === address && leaf.kind !== "struct")) == null ? void 0 : _a.name;
+      if (from && from !== step.targets[op.name]) slides.set(op, from);
+    });
+  }
   function typeColours(trace) {
     const types = new Set(
       [
         "int",
         ...trace.variables.map((variable) => variable.type),
-        ...trace.steps.flatMap((step) => (step.types ?? []).map((part) => part.type))
+        ...trace.steps.flatMap((step) => (step.types ?? []).map((part) => part.type)),
+        // Labelled over the pane through a scaling, even without types.
+        ...trace.steps.map((step) => {
+          var _a;
+          return (_a = scalingOf(step.op)) == null ? void 0 : _a.type;
+        })
       ].filter((type) => Boolean(type))
     );
     const colours = /* @__PURE__ */ new Map();
@@ -1458,7 +1505,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (j === i || !handsOn) names.push(name);
     }
     const op = m.steps[i].op;
-    if ((op == null ? void 0 : op.kind) === "deref") names.push(op.via);
+    if ((op == null ? void 0 : op.kind) === "deref" && op.via) names.push(op.via);
     const shown = new Set(tops);
     for (const leaf of m.leaves) {
       if (!tops.has(topOf(leaf))) continue;
@@ -2705,6 +2752,27 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return `<g opacity="${from}">` + animateValue({ attributeName: "opacity", from, to: on ? 1 : DIM, dur: 0.35, begin }) + `${markup}</g>`;
   }
   const typeColour = (c, type) => c.P.types[c.m.typeColours.get(type) ?? 0];
+  const labelInk = (c, color) => c.P.typeLabel === "fill" ? { ink: c.P.bg, under: color } : { ink: color, under: c.P.pane };
+  const pointeeOf = (type) => type.replace(/\s*\*$/, "");
+  let clips = 0;
+  function pointeeHighlight(c, cx, top, type, size, color, begin) {
+    const { P } = c;
+    const { ink, under } = labelInk(c, color);
+    const left = cx - type.length * size * CHAR / 2;
+    const w = pointeeOf(type).length * size * CHAR;
+    const pad = size * 0.2;
+    const [y, h] = [top - pad, size + 7 + 2 * pad];
+    const id = `cv-pointee-${clips++}`;
+    const letters = (fill, halo, weight) => bold(text(cx, top + size + 1, type, size, fill, "middle"), halo, size, weight);
+    const box = (x, width) => `x="${round(x)}" y="${round(y)}" height="${round(h)}" width="${round(width)}"`;
+    const rest = type.length * size * CHAR - w + pad;
+    return `<clipPath id="${id}-rest"><rect ${box(left + w, rest)}/></clipPath><g opacity="0" clip-path="url(#${id}-rest)">${fade(0, 1, 0.2, begin + T.sweep)}${letters(mix(ink, under, 0.5), under, 400)}</g><clipPath id="${id}">${swept(left - pad, y, w + pad, h, "", begin, T.sweep)}</clipPath>` + pulseAbout(
+      left + w / 2,
+      top + (size + 7) / 2,
+      `<g clip-path="url(#${id})">${letters(P.pointee, P.pointeeHalo)}</g>`,
+      begin + T.sweep - 0.1
+    );
+  }
   function typeLabel(c, cx, top, type, size, color) {
     const w = typeLabelWidth(type, size);
     const h = size + 7;
@@ -2848,8 +2916,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     if (walks(op)) out += chainHighlight(c, fills(op) ? P.write : P.read, walkOf(op), at);
     if (op && op.kind === "deref") {
-      out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target), P.fg)}</g>`;
+      const lit = op.via ? at - 0.15 : 0.15;
+      out += `<g opacity="0">${fade(0, 1, 0.2, lit)}${outline(c, g.box(op.target), P.fg)}</g>`;
     }
+    out += addressBadge(c) + pastTheEnd(c);
     if (op && op.kind === "alias") {
       out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target), P.fg)}</g>`;
     }
@@ -2862,6 +2932,44 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       out += dim(c, label.name, typeLabel(c, label.cx, label.top, label.type, LABEL.memory, color));
     }
     return out + tags(c, at);
+  }
+  function badge(box, label, size, style, begin) {
+    const { x, y, w, h } = box;
+    return `<g opacity="${begin === null ? 1 : 0}">${begin === null ? "" : fade(0, 1, 0.3, begin)}<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="${round(h / 4.5)}" fill="${style.fill}" stroke="${style.stroke}" stroke-width="${style.width}"/>` + text(x + w / 2, y + h / 2 + size * 0.375, label, size, style.ink, "middle") + "</g>";
+  }
+  function undefinedBadge(c, cell, begin) {
+    const { P } = c;
+    const box = { x: cell.x + cell.w - 48, y: cell.y - 26, w: 46, h: 18 };
+    return badge(box, "⚠ UB", 12, { fill: P.bg, stroke: P.error, ink: P.error, width: 1.5 }, begin);
+  }
+  function addressBadge(c) {
+    const { m, index, g, P } = c;
+    const derefs = statementSteps(m.steps, index).filter((j) => {
+      var _a;
+      return j <= index && ((_a = m.steps[j].op) == null ? void 0 : _a.kind) === "deref";
+    });
+    return derefs.map((j) => {
+      const op = m.steps[j].op;
+      const cell = g.box(op.target);
+      if (op.via || !cell || j === 0) return "";
+      const address = String(cell.address);
+      const box = { x: cell.x - 1, y: cell.y - 30, w: address.length * 16 * CHAR + 8, h: 24 };
+      const style = { fill: P.derefFill, stroke: P.fg, ink: P.fg, width: 2 };
+      return badge(box, address, 16, style, c.animate && j === index ? 0.15 : null);
+    }).join("");
+  }
+  function pastTheEnd(c) {
+    const { m, index, g } = c;
+    const first = /* @__PURE__ */ new Map();
+    for (let j = 0; j <= index; j++) {
+      const op = m.steps[j].op;
+      if ((op == null ? void 0 : op.kind) === "deref" && op.outside && !first.has(op.target)) first.set(op.target, j);
+    }
+    return [...first.entries()].map(([target, j]) => {
+      const cell = g.box(target);
+      const op = m.steps[j].op;
+      return cell ? undefinedBadge(c, cell, c.animate && j === index ? arrival(op) - 0.3 : null) : "";
+    }).join("");
   }
   function chainHighlight(c, color, levels, at) {
     const { g } = c;
@@ -2941,7 +3049,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   const settledPane = (c, step, x, y) => exprBackground(c, x, y, step.expr) + paneText(c, x, y, step.pane, 0, step.pane.length, step.expr);
   const labelTop = (y, label) => y - 70 - label.row * LABEL.row + (LABEL.pane - label.size) / 2;
-  function paneTypes(c, step, x, y) {
+  const underline = (c, x, y, [s, e], type) => `<path d="M ${round(x + s * c.g.paneChar)} ${y + 14} H ${round(x + e * c.g.paneChar)}" stroke="${typeColour(c, type)}" stroke-width="3" stroke-linecap="round"/>`;
+  const paneTypes = (c, step, x, y) => paneTypePieces(c, step, x, y).join("");
+  function paneTypePieces(c, step, x, y) {
     const { P } = c;
     const op = step.op;
     const clash = (op == null ? void 0 : op.kind) === "clash";
@@ -2949,10 +3059,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const opStart = op && "span" in op ? op.span[0] : void 0;
     const value = labels.find((label) => !label.slot && label.start === opStart);
     const slot2 = labels.find((label) => label.slot);
-    let out = "";
-    for (const part of step.types ?? []) {
-      out += `<path d="M ${round(x + part.span[0] * c.g.paneChar)} ${y + 14} H ${round(x + part.span[1] * c.g.paneChar)}" stroke="${typeColour(c, part.type)}" stroke-width="3" stroke-linecap="round"/>`;
-    }
+    const out = (step.types ?? []).map((part) => underline(c, x, y, part.span, part.type));
     for (const label of labels) {
       const top = labelTop(y, label);
       const middle = top + (label.size + 7) / 2;
@@ -2971,27 +3078,100 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           dur: T.clash - 0.4
         }) + `${mark}</g>`;
       }
-      out += `<g class="cv-pane-type">${mark}</g>`;
+      out.push(`<g class="cv-pane-type">${mark}</g>`);
       if (clash && (label === value || label === slot2)) {
         const w = typeLabelWidth(label.type, label.size);
         const h = label.size + 7;
-        out += rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, "none", P.error, h / 2 + 4, 2.5);
+        out.push(rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, "none", P.error, h / 2 + 4, 2.5));
       }
     }
-    if (clash && value && slot2) out += text((slot2.cx + value.cx) / 2, y - 48, "≠", 26, P.error, "middle");
+    if (clash && value && slot2) out.push(text((slot2.cx + value.cx) / 2, y - 48, "≠", 26, P.error, "middle"));
     return out;
   }
   function pane(c, copying, flight2 = {}) {
+    return paneBody(c, copying, flight2) + paneTypeLayer(c, copying) + scalingLabels(c);
+  }
+  function paneTypeLayer(c, copying) {
     const { g, step, prev, op, animate } = c;
-    const out = paneBody(c, copying, flight2);
-    if (!c.m.typed) return out;
+    if (!c.m.typed) return "";
     const types = (shown) => paneTypes(c, shown, g.tx, g.ty);
-    if (!animate) return out + types(step);
+    const pieces = (shown) => paneTypePieces(c, shown, g.tx, g.ty);
+    if (!animate) return types(step);
     const appear = (at, shown) => `<g opacity="0">${fade(0, 1, 0.25, at)}${types(shown)}</g>`;
-    if (copying) return out + appear(copyBegin(c.m.steps, c.index) + T.copyTravel, step);
-    if ((op == null ? void 0 : op.kind) === "clash") return out + appear(0.15, step);
-    if (!op || !prev || stores(op) || op.kind === "print") return out + types(step);
-    return out + `<g>${fade(1, 0, 0.2, Math.max(0, arrival(op) - 0.35))}${types(prev)}</g>` + appear(arrival(op) + 0.2, step);
+    if (copying) return appear(copyBegin(c.m.steps, c.index) + T.copyTravel, step);
+    if ((op == null ? void 0 : op.kind) === "clash") return appear(0.15, step);
+    if (!op || !prev || stores(op) || op.kind === "print") return types(step);
+    const [before, after] = [pieces(prev), pieces(step)];
+    const kept = after.filter((piece) => before.includes(piece));
+    const gone = before.filter((piece) => !kept.includes(piece));
+    const fresh = after.filter((piece) => !kept.includes(piece));
+    const leaves = opensScaling(op) ? arrival(op) - 0.1 : Math.max(0, arrival(op) - 0.35);
+    return kept.join("") + `<g>${fade(1, 0, 0.2, leaves)}${gone.join("")}</g><g opacity="0">${fade(0, 1, 0.25, arrival(op) + 0.2)}${fresh.join("")}</g>`;
+  }
+  function operandLabels(c, shown, pointers, type) {
+    var _a;
+    const { g } = c;
+    const out = [];
+    if (c.m.typed) {
+      const labels = paneLabels(shown, g.paneChar);
+      for (const [start] of pointers) {
+        const label = labels.filter((l) => l.type === type && l.start <= start).at(-1);
+        if (!label || out.some((l) => l.cx === g.tx + label.cx)) continue;
+        out.push({ cx: g.tx + label.cx, top: labelTop(g.ty, label), size: label.size, type, under: [] });
+      }
+      return out;
+    }
+    const size = LABEL.memory;
+    const width = typeLabelWidth(type, size) + 12;
+    const top = ((_a = shown.stack) == null ? void 0 : _a.length) ? g.pane.y + g.pane.h + 8 : g.pane.y - (size + 7) - 12;
+    for (const span of pointers) {
+      const cx = g.tx + (span[0] + span[1]) / 2 * g.paneChar;
+      const last = out.at(-1);
+      if (last && cx - last.cx < width) {
+        last.cx = (last.cx * last.under.length + cx) / (last.under.length + 1);
+        last.under.push(span);
+      } else {
+        out.push({ cx, top, size, type, under: [span] });
+      }
+    }
+    return out;
+  }
+  const operandLabel = (c, l) => l.under.map((span) => underline(c, c.g.tx, c.g.ty, span, l.type)).join("") + typeLabel(c, l.cx, l.top, l.type, l.size, typeColour(c, l.type));
+  function scalingLabels(c) {
+    const { m, step, prev, op, index } = c;
+    const next = index + 1 < m.steps.length && !opensStatement(m.steps, index + 1) ? scalingOf(m.steps[index + 1].op) : null;
+    const settled = scalingOf(step.op) && next ? operandLabels(c, step, next.pointers, next.type) : [];
+    const own = (labels) => m.typed ? "" : labels.map((l) => operandLabel(c, l)).join("");
+    const scaling = scalingOf(op);
+    if (!prev || !scaling) return own(settled);
+    const at = arrival(op);
+    const before = operandLabels(c, prev, scaling.pointers, scaling.type);
+    const taken = !settled.length;
+    const opens = opensScaling(op);
+    let out = "";
+    if (taken) out += `<g>${fade(1, 0, 0.15, at - 0.2)}${own(before)}</g>`;
+    else {
+      const moved = settled.length === before.length && before.length ? [settled[0].cx - before[0].cx, settled[0].top - before[0].top] : [0, 0];
+      const shown = opens ? `<g opacity="0">${fade(0, 1, 0.25, 0.1)}${own(before)}</g>` : own(before);
+      out += moved[0] || moved[1] ? `<g>${animateTransform({ type: "translate", from: "0 0", to: `${round(moved[0])} ${round(moved[1])}`, begin: at, dur: 0.3 })}${shown}</g>` : shown;
+    }
+    if (!opens || !before.length) return out;
+    const leaves = at - 0.1;
+    const highlighted = before.map((l) => pointeeHighlight(c, l.cx, l.top, l.type, l.size, typeColour(c, l.type), 0.4)).join("");
+    return out + `<g>${fade(1, 0, 0.01, leaves)}${highlighted}</g>` + pointeeFlight(c, before[0], leaves, at + 0.45);
+  }
+  function pointeeFlight(c, from, begin, land) {
+    const { g, P, step } = c;
+    const pointee = pointeeOf(from.type);
+    const at = step.pane.indexOf(`sizeof(${pointee})`);
+    if (at < 0) return "";
+    const [x, y] = [g.tx + (at + "sizeof(".length) * g.paneChar, g.ty];
+    const [fx, fy] = [from.cx - from.type.length * from.size * CHAR / 2, from.top + from.size + 1];
+    const scale = round(from.size / g.paneSize);
+    const dur = land - begin;
+    const recolour = (attributeName, from2, to) => animateValue({ attributeName, from: from2, to, dur, begin });
+    const word = `<g fill="${P.pointee}" stroke="${P.pointeeHalo}">` + recolour("fill", P.pointee, P.pointeeLanded) + recolour("stroke", P.pointeeHalo, P.pane) + bold(text(0, 0, pointee, g.paneSize, "inherit"), "inherit", g.paneSize) + "</g>";
+    return `<g opacity="0">${fade(0, 1, 0.01, begin)}${fade(1, 0, 0.01, land)}<g transform="translate(${round(fx)} ${round(fy)})">` + animateTransform({ type: "translate", from: `${round(fx)} ${round(fy)}`, to: `${round(x)} ${round(y)}`, begin, dur }) + `<g transform="scale(${scale})">${animateTransform({ type: "scale", from: scale, to: 1, begin, dur })}${word}</g></g></g><g opacity="0">${fade(0, 1, 0.01, land)}${fade(1, 0, 0.15, land + 0.4)}<g transform="translate(${round(x)} ${round(y)})">${word}</g></g>`;
   }
   function replaceSpan(c, prev, [s, e], at, gather) {
     const { g, step } = c;
@@ -3007,6 +3187,26 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       fresh = scaleAbout(fresh, sx + length * g.paneChar / 2, ty - 11, 0.45, 1, at, 0.25);
     }
     return paneText(c, tx, ty, before, 0, s, prev.expr) + `<g>${hide(at)}${old}</g><g opacity="0">${show(at)}${settle(fresh, (e - s - length) / 2 * g.paneChar, at + 0.1)}</g>` + glide(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3);
+  }
+  function opening(c, prev, op) {
+    const { g, P, step } = c;
+    const { tx, ty, paneChar } = g;
+    const before = prev.pane;
+    const [s, e] = op.span;
+    const length = step.pane.length - before.length + (e - s);
+    const k = step.pane.slice(s, s + length).indexOf(before.slice(s, e));
+    const at = arrival(op);
+    const sx = tx + s * paneChar;
+    const lit = swept(
+      sx - 2,
+      ty - g.paneSize * 0.95,
+      (e - s) * paneChar + 4,
+      g.paneSize * 1.25,
+      `rx="2" fill="${P.fg}" fill-opacity="0.2"`,
+      lead(op),
+      T.sweep
+    );
+    return exprBackground(c, tx, ty, step.expr, prev.expr, at + 0.1) + `<g>${fade(1, 0, 0.2, at - 0.1)}${lit}</g>` + paneText(c, tx, ty, before, 0, s, prev.expr) + glide(paneText(c, sx, ty, before, s, e, prev.expr), k * paneChar, at, 0.3) + `<g opacity="0">${fade(0, 1, 0.3, at + 0.15)}` + paneText(c, sx, ty, step.pane, s, s + k, step.expr) + paneText(c, sx + (k + e - s) * paneChar, ty, step.pane, s + k + (e - s), s + length, step.expr) + "</g>" + glide(paneText(c, tx + e * paneChar, ty, before, e, before.length, prev.expr), (length - (e - s)) * paneChar, at, 0.3);
   }
   function writeDestination(c, op, tight) {
     const { g, P, step } = c;
@@ -3071,6 +3271,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       );
       return out;
     }
+    if (op && prev && opensScaling(op)) return out + opening(c, prev, op);
     if (op && prev && (op.kind === "read" || op.kind === "addr" || op.kind === "deref" || op.kind === "eval" || op.kind === "alias" || op.kind === "convert")) {
       const before = prev.pane;
       const [s, e] = op.span;
@@ -3706,6 +3907,24 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       `<g>` + (fadeOut !== null ? fade(1, 0, 0.3, fadeOut) : "") + `<path d="${l.d}" fill="none" stroke="${c.P.bg}" stroke-width="9"${growing}/><path d="${l.d}" fill="none" stroke="${color}" stroke-width="2.5"${growing}${dash}/>` + (grow !== null ? `<g opacity="0">${fade(0, 1, 0.15, grow + 0.5)}${head}</g>` : head) + "</g>"
     );
   }
+  function slide(c, moving, from) {
+    const { g, step, prev } = c;
+    const name = moving.from.name;
+    const old = links(g, { ...step, targets: { ...step.targets, [name]: from } }).find((l) => l.from.name === name);
+    const shape = (l) => l.d.replace(/-?[\d.]+/g, "#");
+    if (!old || shape(old) !== shape(moving)) return null;
+    const stays = (prev == null ? void 0 : prev.targets[name]) === from;
+    const at = arrival(c.op);
+    const begin = at + (stays ? 0 : 0.35);
+    const morph = animateValue({ attributeName: "d", from: old.d, to: moving.d, dur: 0.7, begin });
+    const [hx, hy] = moving.head;
+    const offset = `${round(old.head[0] - hx)} ${round(old.head[1] - hy)}`;
+    return dim(
+      c,
+      name,
+      `<g${stays ? "" : ' opacity="0"'}>${stays ? "" : fade(0, 1, 0.25, at)}<path d="${old.d}" fill="none" stroke="${c.P.bg}" stroke-width="9">${morph}</path><path d="${old.d}" fill="none" stroke="${moving.from.color}" stroke-width="2.5">${morph}</path><g transform="translate(${offset})">` + animateTransform({ type: "translate", from: offset, to: "0 0", begin, dur: 0.7 }) + `${arrowhead(hx, hy, 90, moving.from.color, 11, 6.5)}</g></g>`
+    );
+  }
   function arrows(c) {
     const { g, step, prev, op } = c;
     const now = links(g, step);
@@ -3713,12 +3932,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (writesPointer && prev) {
       const at = arrival(op);
       const changed = new Set(g.cellsOf(op.name).map((l) => l.name));
+      const from = slideOf(op);
+      const slid = new Map(
+        now.flatMap((l) => from && changed.has(l.from.name) ? [[l.from.name, slide(c, l, from)]] : [])
+      );
       let out2 = "";
       for (const l of links(g, prev)) {
+        if (slid.get(l.from.name) && prev.targets[l.from.name] === from) continue;
         out2 += linkMarkup(c, l, changed.has(l.from.name) ? { fadeOut: at } : {});
       }
       for (const l of now) {
-        if (changed.has(l.from.name)) out2 += linkMarkup(c, l, { grow: at + 0.1 });
+        if (changed.has(l.from.name)) out2 += slid.get(l.from.name) ?? linkMarkup(c, l, { grow: at + 0.1 });
       }
       return out2;
     }
@@ -4241,6 +4465,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return code(c, oldLine) + tether(c, oldLine) + arrows(c) + memory$1(c) + pane(c, copying) + output(c) + transfers(c);
   }
   function describe$1(c) {
+    var _a;
     const { m, S, step } = c;
     const op = step.op;
     if (!op) return format(S.copy, { line: step.line + 1, code: m.source[step.line] });
@@ -4251,6 +4476,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         value: step.pane.slice(...op.span),
         slot: step.pane.slice(...op.destination)
       });
+    }
+    if (op.kind === "deref" && !op.via && c.prev) {
+      const address = ((_a = c.prev.pane.slice(...op.span).match(/\d+/)) == null ? void 0 : _a[0]) ?? "";
+      return format(S.derefAddress, { ...op, address });
     }
     if (op.kind === "read" && op.compound) return format(S.compound, { ...op, name: codeName(op.name) });
     return format(S[op.kind], op);
@@ -4473,15 +4702,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return { ...c, step: { ...c.step, values }, prev };
   }
   function undefinedRead(c) {
-    const { P } = c;
     const op = c.step.op;
     if ((op == null ? void 0 : op.kind) !== "read" || !op.indeterminate) return "";
     const cell = c.g.box(op.name);
-    if (!cell) return "";
-    const w = 46;
-    const x = cell.x + cell.w - w - 2;
-    const y = cell.y - 26;
-    return `<g opacity="${c.animate ? 0 : 1}">${c.animate ? fade(0, 1, 0.3, arrival(op) - 0.3) : ""}<rect x="${round(x)}" y="${round(y)}" width="${w}" height="18" rx="4" fill="${P.bg}" stroke="${P.error}" stroke-width="1.5"/>` + text(x + w / 2, y + 13.5, "⚠ UB", 12, P.error, "middle") + "</g>";
+    return cell ? undefinedBadge(c, cell, c.animate ? arrival(op) - 0.3 : null) : "";
   }
   const only = (g, keep) => ({
     ...g,
@@ -5660,7 +5884,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (sim.activePun) activeArcPtrs.add(sim.activePun.pun.via);
     if (sim.storeAfterPunRead) activeArcPtrs.add(sim.storeAfterPunRead.pun.via);
     if ((op == null ? void 0 : op.kind) === "write" && punNames.has(op.name)) activeArcPtrs.add(op.name);
-    if ((op == null ? void 0 : op.kind) === "deref" && punNames.has(op.via)) activeArcPtrs.add(op.via);
+    if ((op == null ? void 0 : op.kind) === "deref" && op.via && punNames.has(op.via)) activeArcPtrs.add(op.via);
     return routedArrows(c, {
       posOf,
       byteW,

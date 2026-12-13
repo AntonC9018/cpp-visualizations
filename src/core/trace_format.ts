@@ -176,16 +176,32 @@ export type AddrOperation = {
 export type DerefOperation = {
   kind: 'deref';
   target: string;
-  via: string;
+  /** The pointer variable dereferenced; absent for a computed address, as `*76` of `*(p + 1)`. */
+  via?: string;
   span: Span;
   /** Present on a punning trace when dereferencing a pointer to another integer type. */
   pun?: PunningAccess;
+  /** The address lies outside the array it was computed from: the access is undefined. */
+  outside?: true;
 };
+
+/**
+ * A step of pointer arithmetic, which counts in elements of the pointee: `72 + 1` scales the
+ * offset, `72 + (1 × sizeof(int))`; `100 - 96` scales the difference, `(100 - 96) / sizeof(int)`.
+ */
+export interface Scaling {
+  /** The pointer operands' type, `int*`; `sizeof` measures its pointee. */
+  type: string;
+  /** Where the pointer operands stand in the pane before the step. */
+  pointers: Span[];
+}
 
 export type EvalOperation = {
   kind: 'eval';
   value: string;
   span: Span;
+  /** A step of pointer arithmetic's scaling. */
+  scaling?: Scaling;
 };
 
 export type WriteOperation = {
@@ -502,6 +518,14 @@ export function addresses(variables: TraceVariable[]): Record<string, number> {
   const result: Record<string, number> = {};
   for (const [name, address] of walk(variables)) {
     result[name] = address;
+  }
+  return result;
+}
+
+export function sizes(variables: TraceVariable[]): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const [name, , item] of walk(variables)) {
+    result[name] = item.size;
   }
   return result;
 }
@@ -1002,6 +1026,7 @@ interface StorageContext {
   variables: TraceVariable[];
   cells: Record<string, ScalarVariable | ScalarField>;
   addresses: Record<string, number>;
+  sizes: Record<string, number>;
   references: Set<string>;
   /** The reference cells of a frames trace, keyed by `name@frame`. */
   refCells: Set<string>;
@@ -1184,6 +1209,18 @@ function checkMemory(
   );
 }
 
+/** Whether `address` is just past an object, with no live cell there: one past the end of an array. */
+function pastTheEnd(
+  address: number,
+  storage: StorageContext,
+  values: Record<string, StoredCellValue>
+): boolean {
+  return (
+    Object.entries(storage.sizes).some(([name, size]) => storage.addresses[name] + size === address) &&
+    !Object.keys(storage.cells).some(name => storage.addresses[name] === address && values[name] !== null)
+  );
+}
+
 function checkPointers(step: Record<string, any>, storage: StorageContext, where: string): void {
   for (const [name, target] of Object.entries(step.targets)) {
     check(storage.cells[name]?.kind === 'ptr', `${where}.targets.${name}`, 'only pointers have targets');
@@ -1206,7 +1243,7 @@ function checkPointers(step: Record<string, any>, storage: StorageContext, where
       );
     } else {
       check(
-        typeof value !== 'number' || value === 0,
+        typeof value !== 'number' || value === 0 || pastTheEnd(value, storage, step.values),
         `${where}.targets.${name}`,
         `${name} holds the address ${value} but points nowhere`
       );
@@ -1263,12 +1300,44 @@ function checkReferenceOp(
 
 const DEREF_ADDR = /^\*\s*(?:\(\s*)?(\d+)(?:\s*\))?$/;
 
+function unwrapBalancedParens(text: string): string {
+  let out = text.trim();
+  while (out.startsWith('(') && out.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < out.length - 1; i++) {
+      if (out[i] === '(') depth++;
+      else if (out[i] === ')') depth--;
+      if (depth === 0) {
+        wrapsWhole = false;
+        break;
+      }
+    }
+    if (!wrapsWhole) break;
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
 function matchesDereferencedAddress(pane: string, span: Span, addr: string): boolean {
   const [start, end] = span;
-  const covered = pane.slice(start, end).trim();
+  const covered = unwrapBalancedParens(pane.slice(start, end));
   const match = DEREF_ADDR.exec(covered);
   if (!match || match[1] !== addr) return false;
   return !/^\d/.test(pane[end] ?? '');
+}
+
+/** A step of pointer arithmetic's scaling: a pointer type, and its operands, addresses in `pane`. */
+function checkScaling(scaling: unknown, pane: string, span: Span, where: string): void {
+  checkKeys(scaling, where, ['type', 'pointers']);
+  check(typeof scaling.type === 'string' && /\*$/.test(scaling.type), `${where}.type`, 'expected a pointer type');
+  check(Array.isArray(scaling.pointers), `${where}.pointers`, 'expected a list');
+  scaling.pointers.forEach((pointer: unknown, k: number) => {
+    const [start, end] = checkSpan(pointer, pane, `${where}.pointers[${k}]`);
+    check(/^\d+$/.test(pane.slice(start, end)), `${where}.pointers[${k}]`, 'does not cover an address');
+    check(end <= span[0] || start >= span[1] || (start >= span[0] && end <= span[1]), `${where}.pointers[${k}]`,
+      'crosses the rewritten part');
+  });
 }
 
 function checkPunningAccess(
@@ -1576,7 +1645,7 @@ function checkOperation(
   const fieldMap: Record<OperationKind, string[]> = {
     read: ['name', 'value', 'span'],
     addr: ['name', 'value', 'span'],
-    deref: ['target', 'via', 'span'],
+    deref: ['target', 'span'],
     eval: ['value', 'span'],
     write: ['name', 'value', 'span', 'destination'],
     print: ['value', 'span'],
@@ -1593,7 +1662,8 @@ function checkOperation(
   const fields = fieldMap[kind];
   const optional: Partial<Record<OperationKind, string[]>> = {
     read: ['compound', 'grouped', 'pun', 'indeterminate'],
-    deref: ['pun'],
+    deref: ['via', 'pun', 'outside'],
+    eval: ['scaling'],
     write: ['pun'],
     convert: ['operator'],
     pass: ['target'],
@@ -1640,13 +1710,23 @@ function checkOperation(
       `${where}.target`,
       `unknown variable ${pyRepr(op.target)}`
     );
-    check(storage.cells[op.via]?.kind === 'ptr', `${where}.via`, 'must be a pointer');
-    const pointee = previous.targets[op.via];
-    check(
-      pointee !== undefined && (op.target === pointee || op.target.startsWith(pointee + '.')),
-      where,
-      `${op.via} does not point to ${op.target}`
-    );
+    if (Object.hasOwn(op, 'outside')) check(op.outside === true, `${where}.outside`, 'expected true');
+    if (!Object.hasOwn(op, 'via')) {
+      // A computed address stands in the pane as `*76`, and becomes what is there.
+      check(!Object.hasOwn(op, 'pun'), `${where}.pun`, 'a computed address is not punned');
+      const span = checkSpan(op.span, previous.pane, `${where}.span`);
+      const addr = String(storage.addresses[op.target]);
+      check(matchesDereferencedAddress(previous.pane, span, addr), `${where}.span`, `does not cover *${addr}`);
+    } else {
+      check(typeof op.via === 'string' && op.via.length > 0, `${where}.via`, 'expected text');
+      check(storage.cells[op.via]?.kind === 'ptr', `${where}.via`, 'must be a pointer');
+      const pointee = previous.targets[op.via];
+      check(
+        pointee !== undefined && (op.target === pointee || op.target.startsWith(pointee + '.')),
+        where,
+        `${op.via} does not point to ${op.target}`
+      );
+    }
     if (Object.hasOwn(op, 'pun')) {
       check(op.pun.via === op.via, `${where}.pun.via`, `expected ${op.via}`);
       check(step.pane === previous.pane, where, 'a punning deref keeps the dereferenced address in the pane');
@@ -1668,6 +1748,7 @@ function checkOperation(
       where,
       `the replacement ${pyRepr(replaced)} is not ${expected.map(pyRepr).join(' or ')}`
     );
+    if (Object.hasOwn(op, 'scaling')) checkScaling(op.scaling, previous.pane, span, `${where}.scaling`);
     if (kind === 'convert') {
       check(convertedFrom(previous, span) === op.from, `${where}.from`, 'is not the type of the converted value');
       check(
@@ -1753,8 +1834,15 @@ function checkChanges(
   }
   const targetNames = new Set([...Object.keys(step.targets), ...Object.keys(previous.targets)]);
   for (const name of targetNames) {
+    const target = step.targets[name];
+    // A one-past pointer already holding an address links once a variable is declared there.
+    const materialized =
+      previous.targets[name] === undefined &&
+      target !== undefined &&
+      step.values[name] === previous.values[name] &&
+      storage.cellsOf(target).every(cell => previous.values[cell] === null && step.values[cell] !== null);
     check(
-      step.targets[name] === previous.targets[name] || written.has(name),
+      target === previous.targets[name] || written.has(name) || materialized,
       `${where}.targets.${name}`,
       'only a write changes where a pointer points'
     );
@@ -1968,6 +2056,7 @@ export function validate(trace: unknown): asserts trace is AnyTrace {
     variables,
     cells,
     addresses: addresses(variables),
+    sizes: sizes(variables),
     references,
     refCells,
     frames: framesById,
@@ -2405,16 +2494,42 @@ export class Builder {
     return addresses(this.variables)[name];
   }
 
-  deref(token: string, target: string, via: string): this {
+  /** `token` becomes `target`, through the pointer `via`, or a computed address without it. */
+  deref(token: string, target: string, via: string | null, outside = false): this {
     const span = this._replace(token, codeName(target));
     this._carry(span, null);
-    this._add({ kind: 'deref', target, via, span });
+    this._add({
+      kind: 'deref', target, ...(via !== null ? { via } : {}), span, ...(outside ? { outside: true as const } : {}),
+    });
     return this;
   }
 
-  evaluate(token: string, value: number | string): this {
+  evaluate(token: string, value: number | string, scaling?: Scaling, target?: string | null): this {
     const str = String(value);
-    this._add({ kind: 'eval', value: str, span: this._replace(token, str) });
+    const span = this._replace(token, str);
+    if (target !== undefined) {
+      this._carry(span, target === null ? null : ['address', target]);
+    } else if (scaling && scaling.pointers.every(([ps, pe]) => span[0] <= ps && pe <= span[1])) {
+      // The final step consumes the pointer operand(s) and produces a new address or a count.
+      const prev = Array.isArray(this.carry)
+        ? this.carry[1]
+        : typeof this.carry === 'string'
+          ? this.targets[this.carry]
+          : undefined;
+      const allAddresses = addresses(this.variables);
+      const allSizes = sizes(this.variables);
+      const stride = prev !== undefined ? allSizes[prev] : undefined;
+      const resolved =
+        scaling.pointers.length === 1 && /^-?\d+$/.test(str)
+          ? (stride !== undefined
+              ? Object.keys(allSizes).find(name => allAddresses[name] === Number(str) && allSizes[name] === stride)
+              : undefined) ??
+            Object.keys(leaves(this.variables)).find(name => allAddresses[name] === Number(str)) ??
+            null
+          : null;
+      this._carry(span, resolved === null ? null : ['address', resolved]);
+    }
+    this._add({ kind: 'eval', value: str, span, ...(scaling ? { scaling } : {}) });
     return this;
   }
 

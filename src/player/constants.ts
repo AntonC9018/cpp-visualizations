@@ -72,6 +72,11 @@ export const T = {
   leave: 1.75,
   // Instant playback: how long each settled state shows before the next.
   instantHold: 0.8,
+  // Pointer arithmetic: the pointee is highlighted before its size scales the count, and a
+  // pointer written a computed address slides its arc there.
+  pointee: 1.2,
+  sweep: 0.35,
+  slide: 0.8,
 } as const;
 
 export const KEYWORDS = new Set(['int', 'std', 'cout', 'endl', 'struct', 'auto', 'const']);
@@ -97,6 +102,9 @@ export const PALETTE = [
   'tether',
   'error',
   'type-label',
+  'pointee',
+  'pointee-halo',
+  'pointee-landed',
 ] as const;
 
 export const VARIABLE_COLOURS = 5;
@@ -129,6 +137,10 @@ export interface Palette {
   error: string;
   // Type labels are filled on the light palette and outlined on the dark one.
   typeLabel: 'fill' | 'outline';
+  /** The pointee in a pointer type's label, highlighted, its halo, and once it lands in the pane. */
+  pointee: string;
+  pointeeHalo: string;
+  pointeeLanded: string;
   vars: string[];
   fields: string[];
   types: string[];
@@ -157,6 +169,7 @@ export interface PlayerStrings {
   compound: string;
   addr: string;
   deref: string;
+  derefAddress: string;
   eval: string;
   write: string;
   print: string;
@@ -200,6 +213,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     compound: 'Read {name}: {value}; {name} {compound}= … becomes {name} = {value} {compound} …',
     addr: 'Take the address of {name}: {value}',
     deref: 'Follow the address in {via} to {target}',
+    derefAddress: 'Follow the address {address} to {target}',
     eval: 'Evaluate: {value}',
     write: 'Store {value} in {name}',
     print: 'Print {value}',
@@ -241,6 +255,7 @@ export const STRINGS: Record<string, PlayerStrings> = {
     compound: 'Чтение {name}: {value}; {name} {compound}= … превращается в {name} = {value} {compound} …',
     addr: 'Адрес {name}: {value}',
     deref: 'Переход по адресу из {via} к {target}',
+    derefAddress: 'Переход по адресу {address} к {target}',
     eval: 'Вычисление: {value}',
     write: 'Запись {value} в {name}',
     print: 'Вывод {value}',

@@ -937,11 +937,11 @@ describe('GenerateCommandTests', () => {
     ) as unknown;
     assert.deepEqual(supported, { supported: true, template: 'expression-timeline' });
     const rejected = JSON.parse(
-      runGenerate('probe', 'int a{1};\nint* p{&a};\nint* q = p + 1;\n')
+      runGenerate('probe', 'int a{1};\nint* p{&a};\nint* q = p + 2;\n')
     ) as unknown;
     assert.deepEqual(rejected, {
       supported: false,
-      reason: 'pointer arithmetic and comparison are not supported',
+      reason: 'pointer arithmetic that leaves a is undefined',
     });
   });
 
@@ -959,5 +959,26 @@ describe('GenerateCommandTests', () => {
     assert.equal(decoded[0], 1);
     assert.equal(decoded[1], null);
     assert.equal(Object.is(decoded[2], -0), true);
+  });
+
+  test('Builder.evaluate updates carried target across pointer scaling', () => {
+    const b = new Builder(
+      ['int a[2]{};', 'int* p = &a[0] + 1;'],
+      [
+        scalar('p', 64, 8, 'ptr', 0),
+        struct('a', 'int[2]', 72, 8, [field('[0]', 0, 4, 'int', 0), field('[1]', 4, 4, 'int', 0)], 1),
+      ],
+      'builder scaling'
+    );
+    b.statement(0, 'int a = {0, 0}').write('a');
+    b.statement(1)
+      .address('a.[0]')
+      .evaluate('1', '(1 × sizeof(int))', { type: 'int*', pointers: [[9, 11]] })
+      .evaluate('sizeof(int)', 4, { type: 'int*', pointers: [[9, 11]] })
+      .evaluate('(1 × 4)', 4, { type: 'int*', pointers: [[9, 11]] })
+      .evaluate('72 + 4', 76, { type: 'int*', pointers: [[9, 11]] })
+      .write('p');
+    const built = b.build();
+    assert.deepEqual(built.steps.at(-1)!.targets, { p: 'a.[1]' });
   });
 });

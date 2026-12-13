@@ -1,7 +1,8 @@
 // Pointer arrows, standard overhead arcs, and cross-row routed arcs for flush byte views.
+import { animateTransform, animateValue } from '../anim/track.ts';
 import { T } from '../constants.ts';
 import { type PointerLink, links } from '../geometry.ts';
-import { arrival, fills } from '../model.ts';
+import { arrival, fills, slideOf } from '../model.ts';
 import { arrowhead, fade, round } from '../svg.ts';
 import { type SceneContext, dim } from './focus.ts';
 
@@ -29,6 +30,37 @@ export function linkMarkup(
   );
 }
 
+/**
+ * A pointer written a computed address, as `p = p + 1`, slides its arc from the cell its operand
+ * pointed at, `from`, to where it points now; null when the arcs differ in shape, which the
+ * written pointer then grows as any other does.
+ */
+function slide(c: SceneContext, moving: PointerLink, from: string): string | null {
+  const { g, step, prev } = c;
+  const name = moving.from.name;
+  const old = links(g, { ...step, targets: { ...step.targets, [name]: from } }).find(l => l.from.name === name);
+  const shape = (l: PointerLink): string => l.d.replace(/-?[\d.]+/g, '#');
+  if (!old || shape(old) !== shape(moving)) return null;
+  // A pointer that pointed elsewhere, or nowhere, shows its arc at the operand's target first.
+  const stays = prev?.targets[name] === from;
+  const at = arrival(c.op!);
+  const begin = at + (stays ? 0 : 0.35);
+  const morph = animateValue({ attributeName: 'd', from: old.d, to: moving.d, dur: 0.7, begin });
+  const [hx, hy] = moving.head;
+  const offset = `${round(old.head[0] - hx)} ${round(old.head[1] - hy)}`;
+  return dim(
+    c,
+    name,
+    `<g${stays ? '' : ' opacity="0"'}>${stays ? '' : fade(0, 1, 0.25, at)}` +
+      `<path d="${old.d}" fill="none" stroke="${c.P.bg}" stroke-width="9">${morph}</path>` +
+      `<path d="${old.d}" fill="none" stroke="${moving.from.color}" stroke-width="2.5">${morph}</path>` +
+      `<g transform="translate(${offset})">` +
+      animateTransform({ type: 'translate', from: offset, to: '0 0', begin, dur: 0.7 }) +
+      `${arrowhead(hx, hy, 90, moving.from.color, 11, 6.5)}</g>` +
+      '</g>'
+  );
+}
+
 export function arrows(c: SceneContext): string {
   const { g, step, prev, op } = c;
   const now = links(g, step);
@@ -36,12 +68,18 @@ export function arrows(c: SceneContext): string {
   if (writesPointer && prev) {
     const at = arrival(op);
     const changed = new Set(g.cellsOf(op.name).map(l => l.name));
+    const from = slideOf(op);
+    const slid = new Map(
+      now.flatMap(l => (from && changed.has(l.from.name) ? [[l.from.name, slide(c, l, from)] as const] : []))
+    );
     let out = '';
     for (const l of links(g, prev)) {
+      // The arc that slides is the one that stood there.
+      if (slid.get(l.from.name) && prev.targets[l.from.name] === from) continue;
       out += linkMarkup(c, l, changed.has(l.from.name) ? { fadeOut: at } : {});
     }
     for (const l of now) {
-      if (changed.has(l.from.name)) out += linkMarkup(c, l, { grow: at + 0.1 });
+      if (changed.has(l.from.name)) out += slid.get(l.from.name) ?? linkMarkup(c, l, { grow: at + 0.1 });
     }
     return out;
   }

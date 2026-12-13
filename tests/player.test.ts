@@ -2916,3 +2916,230 @@ test('touch tap on a type target keeps its tooltip open after release, measures 
     await ctx.close();
   }
 });
+
+test('pointer arithmetic highlights pointee without resizing pill on a phone, slides arc, badges computed deref and UB', async () => {
+  const renderTrace = async (target: Page, source: string, typed: boolean, theme: 'dark' | 'light' = 'dark') => {
+    const built = traceSource(source, { types: typed });
+    const html = PAGE.replace('data-theme="dark"', `data-theme="${theme}"`).replace(
+      `<div class="course-visualization"><script type="application/json">${trace}</script></div>`,
+      `<div class="course-visualization"><script type="application/json">${JSON.stringify(built).replace(/</g, '\\u003c')}</script></div>`
+    );
+    await target.setContent(html);
+    await target.evaluate(() => window.CourseVisualization!.scan());
+    await target.waitForSelector('.cv-player svg');
+    return built;
+  };
+
+  // 1. Narrow viewport (phone): pill keeps exact geometry before, during, and after highlight.
+  const phone = await browser!.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const moveSource = 'std::array<int, 2> arr{};\nint* p = &arr[0];\np = p + 1;\n*p = 2;\n';
+    const moveTyped = await renderTrace(phone, moveSource, true, 'light');
+    const openIdx = moveTyped.steps.findIndex(s => s.pane.includes('sizeof(int)'));
+    const writeIdx = moveTyped.steps.findIndex((s, i) => i > openIdx && s.op?.kind === 'write');
+    assert.ok(openIdx > 0 && writeIdx > openIdx);
+
+    const pillBoxes = await phone.evaluate(
+      ([open]) => {
+        const host = document.querySelector('.course-visualization') as PlayerElement;
+        const measure = (step: number, sec: number | null) => {
+          host.cvPlayer.inspect(step, sec as unknown as number);
+          const pills = [...host.querySelectorAll('svg .cv-pane-type')].filter(g => g.textContent?.trim() === 'int*');
+          const r = pills[0]?.querySelector('rect')?.getBoundingClientRect();
+          return r ? { x: +r.x.toFixed(2), y: +r.y.toFixed(2), w: +r.width.toFixed(2), h: +r.height.toFixed(2) } : null;
+        };
+        return [
+          measure(open - 1, null),
+          measure(open, 0.05),
+          measure(open, 0.85),
+          measure(open, 1.3),
+          measure(open, null),
+        ];
+      },
+      [openIdx]
+    );
+    assert.ok(pillBoxes[0], 'int* pill rendered before opening');
+    for (const box of pillBoxes.slice(1)) {
+      assert.deepEqual(box, pillBoxes[0], 'int* pill must not resize or shift during pointee highlight');
+    }
+    const highlightRendered = await phone.evaluate(
+      ([open]) => {
+        const host = document.querySelector('.course-visualization') as PlayerElement;
+        host.cvPlayer.inspect(open, 0.85);
+        return Boolean(
+          host.querySelector('svg clipPath[id^="cv-pointee-"]') &&
+            host.querySelector('svg g[font-weight="700"] text')
+        );
+      },
+      [openIdx]
+    );
+    assert.equal(highlightRendered, true, 'pointee highlight renders bold clipped text during the opening step');
+
+    // Arc slide animates `d` when writing the computed address into p.
+    const hasArcSlide = await phone.evaluate(
+      ([write]) => {
+        const host = document.querySelector('.course-visualization') as PlayerElement;
+        host.cvPlayer.inspect(write, 0.1);
+        return Boolean(host.querySelector('svg path animate[attributeName="d"]'));
+      },
+      [writeIdx]
+    );
+    assert.equal(hasArcSlide, true, 'computed pointer write slides its arc');
+  } finally {
+    await phone.close();
+  }
+
+  // 2. Types off: int* operand label appears during scaling and disappears once consumed.
+  const moveOff = await renderTrace(
+    page,
+    'std::array<int, 2> arr{};\nint* p = &arr[0];\np = p + 1;\n*p = 2;\n',
+    false,
+    'dark'
+  );
+  const openOff = moveOff.steps.findIndex(s => s.pane.includes('sizeof(int)'));
+  const sumOff = moveOff.steps.findIndex((s, i) => i > openOff && s.pane === 'p = 76');
+  const offLabels = await page.evaluate(
+    ([open, sum]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      const count = (step: number, sec: number | null) => {
+        host.cvPlayer.inspect(step, sec as unknown as number);
+        return [...host.querySelectorAll('svg text')].filter(t => t.textContent === 'int*').length;
+      };
+      return {
+        before: count(open - 1, null),
+        during: count(open, 0.85),
+        settledOpen: count(open, null),
+        afterSum: count(sum, null),
+      };
+    },
+    [openOff, sumOff]
+  );
+  assert.equal(offLabels.before, 0, 'no int* pill before scaling with types off');
+  assert.ok(offLabels.during >= 1 && offLabels.settledOpen >= 1, 'int* pill appears during scaling with types off');
+  assert.equal(offLabels.afterSum, 0, 'int* pill disappears once scaling finishes');
+
+  // 3. Computed-address deref badges target cell address early in the step.
+  const derefTrace = await renderTrace(
+    page,
+    'std::array<int, 2> arr{};\nint* p = &arr[0];\n*(p + 1) = 6;\nstd::cout << *p << std::endl;\n',
+    true,
+    'dark'
+  );
+  const derefIdx = derefTrace.steps.findIndex(s => s.op?.kind === 'deref' && !s.op.via);
+  assert.ok(derefIdx > 0);
+  const badgeShown = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx, 0.5);
+      return [...host.querySelectorAll('svg text')].some(t => t.textContent === '76');
+    },
+    [derefIdx]
+  );
+  assert.equal(badgeShown, true, 'computed-address deref badges the target cell with its address');
+
+  // 4. Writing past an array (lab example 12 order) displays the UB badge on neighbor.
+  const ubTrace = await renderTrace(
+    page,
+    'std::array<int, 2> arr{};\nint neighbor{ 6 };\nint* past{ arr.data() + arr.size() };\n*past = 7;\nstd::cout << neighbor << std::endl;\n',
+    false,
+    'light'
+  );
+  const ubIdx = ubTrace.steps.findIndex(s => s.op?.kind === 'deref' && s.op.outside);
+  assert.ok(ubIdx > 0);
+  const hasUb = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx + 1, null as unknown as number);
+      return [...host.querySelectorAll('svg text')].some(t => t.textContent?.includes('UB'));
+    },
+    [ubIdx]
+  );
+  assert.equal(hasUb, true, 'writing past an array renders a UB badge on the overwritten cell');
+
+  // 5. Inside a function call, the types-off operand label clears the suspended caller pane.
+  const callTrace = await renderTrace(
+    page,
+    '#include <array>\n#include <iostream>\nint* nextElement(int* current) { return current + 1; }\n' +
+      'int main() { std::array<int, 3> arr{ 4, 7, 9 }; int* next{ nextElement(&arr[0]) }; *next = 8; std::cout << arr[1] << std::endl; }\n',
+    false,
+    'dark'
+  );
+  const callOpen = callTrace.steps.findIndex(s => s.pane.includes('sizeof(int)'));
+  assert.ok(callOpen > 0);
+  const callClear = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx, null as unknown as number);
+      const pill = [...host.querySelectorAll('svg text')].find(t => t.textContent === 'int*');
+      const paneRect = host.querySelector('svg .cv-pane rect');
+      if (!pill || !paneRect) return false;
+      return pill.getBoundingClientRect().top > paneRect.getBoundingClientRect().bottom;
+    },
+    [callOpen]
+  );
+  assert.equal(callClear, true, 'operand label in a callee sits below the active pane, clear of suspended callers');
+
+  // 6. Two outside dereferences on distinct cells both receive UB badges.
+  const doubleUb = await renderTrace(
+    page,
+    'int n1{ 1 }; std::array<int, 1> a{}; int n2{ 2 }; std::array<int, 1> b{}; *(a.data() + 1) = 3; *(b.data() + 1) = 4;',
+    false,
+    'dark'
+  );
+  const ubCount = await page.evaluate(
+    ([last]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(last, null as unknown as number);
+      return [...host.querySelectorAll('svg text')].filter(t => t.textContent?.includes('UB')).length;
+    },
+    [doubleUb.steps.length - 1]
+  );
+  assert.equal(ubCount, 2, 'each cell hit by an outside access displays its own UB badge');
+
+  // 7. Dereferencing a scaled pointer before writing does not falsely slide the written pointer's arc.
+  const derefWrite = await renderTrace(
+    page,
+    'int a = 1; int* p = &a; int** pp = &p; int* q = *(pp + 0);',
+    false,
+    'dark'
+  );
+  const qWriteIdx = derefWrite.steps.findIndex(s => s.op?.kind === 'write' && s.op.name === 'q');
+  assert.ok(qWriteIdx > 0);
+  const falseSlide = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx, 0.1);
+      return Boolean(host.querySelector('svg path animate[attributeName="d"]'));
+    },
+    [qWriteIdx]
+  );
+  assert.equal(falseSlide, false, 'pointer write fed by a dereference does not slide from the dereferenced pointer');
+
+  // 8. Opening scaling finishes its landed-text fade within its declared duration even with hold=0.
+  const zeroHold = traceSource('std::array<int, 2> arr{}; int* p = &arr[0]; p = p + 1;', { types: true });
+  const openZero = zeroHold.steps.findIndex(s => s.pane.includes('sizeof(int)'));
+  zeroHold.steps[openZero].hold = 0;
+  const htmlZero = PAGE.replace(
+    `<div class="course-visualization"><script type="application/json">${trace}</script></div>`,
+    `<div class="course-visualization"><script type="application/json">${JSON.stringify(zeroHold).replace(/</g, '\\u003c')}</script></div>`
+  );
+  await page.setContent(htmlZero);
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player svg');
+  const budgetOk = await page.evaluate(
+    ([idx]) => {
+      const host = document.querySelector('.course-visualization') as PlayerElement;
+      host.cvPlayer.inspect(idx, 0.01);
+      const parseTime = (v: string | null) => (v && v.endsWith('s') ? Number.parseFloat(v) : 0);
+      let maxEnd = 0;
+      for (const el of host.querySelectorAll('svg animate, svg animateTransform, svg set')) {
+        const end = parseTime(el.getAttribute('begin')) + parseTime(el.getAttribute('dur'));
+        if (end > maxEnd) maxEnd = end;
+      }
+      const stepDur = (host.cvPlayer as unknown as { duration: number }).duration;
+      return maxEnd <= stepDur + 0.01;
+    },
+    [openZero]
+  );
+  assert.equal(budgetOk, true, 'opening scaling animations complete within stepDuration when hold is 0');
+});

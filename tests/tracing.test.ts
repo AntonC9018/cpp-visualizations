@@ -363,11 +363,8 @@ describe('StaticPointerTraceTests', () => {
 
   test('unsupported_pointer_constructs_never_execute', () => {
     const cases: Record<string, RegExp> = {
-      'int a{1}; int* p{&a}; int* q = p + 1;': /pointer arithmetic/,
-      'int a{1}; int* p{&a}; int d = *(p + 0);': /pointer arithmetic/,
-      'int a{1}; int* p{&a}; int* q{&a}; int d = p - q;': /pointer arithmetic/,
       'int a{1}; int* p{&a}; int d = p[0];': /indexing a pointer/,
-      'int a{1}; int* p{&a}; int* q{&a}; int e = p == q;': /pointer arithmetic and comparison/,
+      'int a{1}; int* p{&a}; int* q{&a}; int e = p == q;': /pointer comparison/,
       'int a{1}; int&& r = 1;': /references/,
       'int a{1}; int* p = (int*)&a;': /CStyleCastExpr/,
       'int a{1}; long* p = reinterpret_cast<long*>(&a);': /unsupported expression: CXXReinterpretCastExpr/,
@@ -378,7 +375,6 @@ describe('StaticPointerTraceTests', () => {
       'struct A { int x; }; struct B { float x; }; A a{ 1 }; void* p = &a; B* bp = static_cast<B*>(p); float y = bp->x;': /dereferencing a pointer to B when a holds A/,
       'const int a{1}; const int* p = &a;': /pointers to int/,
       'int a{1}; int* const p = &a;': /pointers to int/,
-      'int a{5}; int b = *(&a);': /pointer variable/,
       'int a{5}; int* p{&a}; int* q = &*p;': /address of a variable/,
       'int* p{}; *p = 1;': /null pointer p/,
       'int* p; *p = 1;': /uninitialized variable p/,

@@ -163,8 +163,11 @@ export function memory(c: SceneContext): string {
   }
   if (walks(op)) out += chainHighlight(c, fills(op) ? P.write : P.read, walkOf(op), at);
   if (op && op.kind === 'deref') {
-    out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target)!, P.fg)}</g>`;
+    // Following a computed address lights the cell with the pane's `*76`, from the start.
+    const lit = op.via ? at - 0.15 : 0.15;
+    out += `<g opacity="0">${fade(0, 1, 0.2, lit)}${outline(c, g.box(op.target)!, P.fg)}</g>`;
   }
+  out += addressBadge(c) + pastTheEnd(c);
   if (op && op.kind === 'alias') {
     out += `<g opacity="0">${fade(0, 1, 0.2, at - 0.15)}${outline(c, g.box(op.target)!, P.fg)}</g>`;
   }
@@ -177,6 +180,68 @@ export function memory(c: SceneContext): string {
     out += dim(c, label.name, typeLabel(c, label.cx, label.top, label.type, LABEL.memory, color));
   }
   return out + tags(c, at);
+}
+
+/** A badge in `box` over the top edge of a cell, saying `label`, that fades in at `begin`. */
+function badge(
+  box: { x: number; y: number; w: number; h: number },
+  label: string,
+  size: number,
+  style: { fill: string; stroke: string; ink: string; width: number },
+  begin: number | null
+): string {
+  const { x, y, w, h } = box;
+  return (
+    `<g opacity="${begin === null ? 1 : 0}">${begin === null ? '' : fade(0, 1, 0.3, begin)}` +
+    `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="${round(h / 4.5)}" ` +
+    `fill="${style.fill}" stroke="${style.stroke}" stroke-width="${style.width}"/>` +
+    text(x + w / 2, y + h / 2 + size * 0.375, label, size, style.ink, 'middle') +
+    '</g>'
+  );
+}
+
+/** A badge saying the code did something undefined, over the right end of `cell`. */
+export function undefinedBadge(c: SceneContext, cell: PlacedBox, begin: number | null): string {
+  const { P } = c;
+  const box = { x: cell.x + cell.w - 48, y: cell.y - 26, w: 46, h: 18 };
+  return badge(box, '⚠ UB', 12, { fill: P.bg, stroke: P.error, ink: P.error, width: 1.5 }, begin);
+}
+
+/**
+ * Through a statement, the cell it reached by following a computed address, as `*(p + 1)`, wears
+ * that address, from the step that follows it on.
+ */
+function addressBadge(c: SceneContext): string {
+  const { m, index, g, P } = c;
+  const derefs = statementSteps(m.steps, index).filter(j => j <= index && m.steps[j].op?.kind === 'deref');
+  return derefs
+    .map(j => {
+      const op = m.steps[j].op as Extract<TraceStep['op'], { kind: 'deref' }>;
+      const cell = g.box(op.target);
+      if (op.via || !cell || j === 0) return '';
+      const address = String(cell.address);
+      const box = { x: cell.x - 1, y: cell.y - 30, w: address.length * 16 * CHAR + 8, h: 24 };
+      const style = { fill: P.derefFill, stroke: P.fg, ink: P.fg, width: 2 };
+      return badge(box, address, 16, style, c.animate && j === index ? 0.15 : null);
+    })
+    .join('');
+}
+
+/** Reading or writing past the end of an array is undefined: every cell it lands on says so. */
+function pastTheEnd(c: SceneContext): string {
+  const { m, index, g } = c;
+  const first = new Map<string, number>();
+  for (let j = 0; j <= index; j++) {
+    const op = m.steps[j].op;
+    if (op?.kind === 'deref' && op.outside && !first.has(op.target)) first.set(op.target, j);
+  }
+  return [...first.entries()]
+    .map(([target, j]) => {
+      const cell = g.box(target);
+      const op = m.steps[j].op as Extract<TraceStep['op'], { kind: 'deref' }>;
+      return cell ? undefinedBadge(c, cell, c.animate && j === index ? arrival(op) - 0.3 : null) : '';
+    })
+    .join('');
 }
 
 /** Reading, writing or taking the address of `a.f[0]` outlines `a`, then `a.f`, then `a.f[0]`. */

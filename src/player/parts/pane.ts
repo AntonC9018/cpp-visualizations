@@ -1,13 +1,14 @@
 // Evaluation pane rendering: syntax-coloured expression text, rewrites, and type labels.
 import type { Span, TraceOperation, TraceStep } from '../../core/trace_format.ts';
-import { LINEAR, STANDARD, animateMotion, animateTransform } from '../anim/track.ts';
+import { LINEAR, STANDARD, animateMotion, animateTransform, animateValue } from '../anim/track.ts';
 import { CHAR, CODE_CHAR, CODE_GUTTER, CODE_SIZE, KEYWORDS, LABEL, T } from '../constants.ts';
 import { type PaneLabel, paneLabels, typeLabelWidth } from '../geometry.ts';
-import { arrival, copyBegin, fills, lead, stores, walkOf } from '../model.ts';
+import { arrival, copyBegin, fills, lead, opensScaling, opensStatement, scalingOf, stores, walkOf } from '../model.ts';
 import { paneLevels } from '../storage_path.ts';
 import {
   animateAttr,
   animated,
+  bold,
   fade,
   glide,
   hide,
@@ -19,9 +20,10 @@ import {
   settle,
   show,
   swapAt,
+  swept,
   text,
 } from '../svg.ts';
-import { type SceneContext, inContext, typeColour, typeLabel } from './focus.ts';
+import { type SceneContext, inContext, pointeeHighlight, pointeeOf, typeColour, typeLabel } from './focus.ts';
 import { operatorMark, walkBoxes } from './memory_cells.ts';
 
 export { typeColour, typeLabel };
@@ -112,8 +114,17 @@ export const settledPane = (c: SceneContext, step: TraceStep, x: number, y: numb
 const labelTop = (y: number, label: PaneLabel): number =>
   y - 70 - label.row * LABEL.row + (LABEL.pane - label.size) / 2;
 
+/** The line under a typed part of the pane's text, which starts at (x, y). */
+const underline = (c: SceneContext, x: number, y: number, [s, e]: Span, type: string): string =>
+  `<path d="M ${round(x + s * c.g.paneChar)} ${y + 14} H ${round(x + e * c.g.paneChar)}" ` +
+  `stroke="${typeColour(c, type)}" stroke-width="3" stroke-linecap="round"/>`;
+
 /** The types of one step's pane, settled, with the pane's text starting at (x, y). */
-export function paneTypes(c: SceneContext, step: TraceStep, x: number, y: number): string {
+export const paneTypes = (c: SceneContext, step: TraceStep, x: number, y: number): string =>
+  paneTypePieces(c, step, x, y).join('');
+
+/** The types of one step's pane, one piece per underline, label or mark. */
+function paneTypePieces(c: SceneContext, step: TraceStep, x: number, y: number): string[] {
   const { P } = c;
   const op = step.op;
   const clash = op?.kind === 'clash';
@@ -121,12 +132,7 @@ export function paneTypes(c: SceneContext, step: TraceStep, x: number, y: number
   const opStart = op && 'span' in op ? op.span[0] : undefined;
   const value = labels.find(label => !label.slot && label.start === opStart);
   const slot = labels.find(label => label.slot);
-  let out = '';
-  for (const part of step.types ?? []) {
-    out +=
-      `<path d="M ${round(x + part.span[0] * c.g.paneChar)} ${y + 14} H ${round(x + part.span[1] * c.g.paneChar)}" ` +
-      `stroke="${typeColour(c, part.type)}" stroke-width="3" stroke-linecap="round"/>`;
-  }
+  const out = (step.types ?? []).map(part => underline(c, x, y, part.span, part.type));
   for (const label of labels) {
     const top = labelTop(y, label);
     const middle = top + (label.size + 7) / 2;
@@ -149,18 +155,17 @@ export function paneTypes(c: SceneContext, step: TraceStep, x: number, y: number
         }) +
         `${mark}</g>`;
     }
-    out += `<g class="cv-pane-type">${mark}</g>`;
+    out.push(`<g class="cv-pane-type">${mark}</g>`);
     if (clash && (label === value || label === slot)) {
       const w = typeLabelWidth(label.type, label.size);
       const h = label.size + 7;
-      out += rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, 'none', P.error, h / 2 + 4, 2.5);
+      out.push(rect(label.cx - w / 2 - 4, top - 4, w + 8, h + 8, 'none', P.error, h / 2 + 4, 2.5));
     }
   }
-  if (clash && value && slot) out += text((slot.cx + value.cx) / 2, y - 48, '≠', 26, P.error, 'middle');
+  if (clash && value && slot) out.push(text((slot.cx + value.cx) / 2, y - 48, '≠', 26, P.error, 'middle'));
   return out;
 }
 
-/** The pane, and over it the types of its parts: the old pane's give way to the new one's. */
 /** Where a copied line flies from, at what size, and when; the step's code line by default. */
 export interface CopyFlight {
   x?: number;
@@ -169,21 +174,149 @@ export interface CopyFlight {
   begin?: number;
 }
 
+/** The pane, and over it the types of its parts. */
 export function pane(c: SceneContext, copying: boolean, flight: CopyFlight = {}): string {
+  return paneBody(c, copying, flight) + paneTypeLayer(c, copying) + scalingLabels(c);
+}
+
+/** The types over the pane: the old pane's give way to the new one's. */
+export function paneTypeLayer(c: SceneContext, copying: boolean): string {
   const { g, step, prev, op, animate } = c;
-  const out = paneBody(c, copying, flight);
-  if (!c.m.typed) return out;
+  if (!c.m.typed) return '';
   const types = (shown: TraceStep): string => paneTypes(c, shown, g.tx, g.ty);
-  if (!animate) return out + types(step);
+  const pieces = (shown: TraceStep): string[] => paneTypePieces(c, shown, g.tx, g.ty);
+  if (!animate) return types(step);
   const appear = (at: number, shown: TraceStep): string =>
     `<g opacity="0">${fade(0, 1, 0.25, at)}${types(shown)}</g>`;
-  if (copying) return out + appear(copyBegin(c.m.steps, c.index) + T.copyTravel, step);
-  if (op?.kind === 'clash') return out + appear(0.15, step);
-  if (!op || !prev || stores(op) || op.kind === 'print') return out + types(step);
+  if (copying) return appear(copyBegin(c.m.steps, c.index) + T.copyTravel, step);
+  if (op?.kind === 'clash') return appear(0.15, step);
+  if (!op || !prev || stores(op) || op.kind === 'print') return types(step);
+  // What stands the same in both panes stays put; the rest of the old gives way to the new, but
+  // only once the pointee of a scaling has left its label.
+  const [before, after] = [pieces(prev), pieces(step)];
+  const kept = after.filter(piece => before.includes(piece));
+  const gone = before.filter(piece => !kept.includes(piece));
+  const fresh = after.filter(piece => !kept.includes(piece));
+  const leaves = opensScaling(op) ? arrival(op) - 0.1 : Math.max(0, arrival(op) - 0.35);
   return (
-    out +
-    `<g>${fade(1, 0, 0.2, Math.max(0, arrival(op) - 0.35))}${types(prev)}</g>` +
-    appear(arrival(op) + 0.2, step)
+    kept.join('') +
+    `<g>${fade(1, 0, 0.2, leaves)}${gone.join('')}</g>` +
+    `<g opacity="0">${fade(0, 1, 0.25, arrival(op) + 0.2)}${fresh.join('')}</g>`
+  );
+}
+
+/** A pointer operand's label over the pane, at `cx` and `top`, and the parts it underlines. */
+interface OperandLabel {
+  cx: number;
+  top: number;
+  size: number;
+  type: string;
+  under: Span[];
+}
+
+/**
+ * The labels of the pointer operands at `pointers` in `shown`'s pane: the pane's own when it is
+ * typed; else ones just above the pane, each underlining its operands, neighbours sharing one.
+ */
+function operandLabels(c: SceneContext, shown: TraceStep, pointers: Span[], type: string): OperandLabel[] {
+  const { g } = c;
+  const out: OperandLabel[] = [];
+  if (c.m.typed) {
+    const labels = paneLabels(shown, g.paneChar);
+    for (const [start] of pointers) {
+      // A label shared by neighbours of one type keeps the first one's start.
+      const label = labels.filter(l => l.type === type && l.start <= start).at(-1);
+      if (!label || out.some(l => l.cx === g.tx + label.cx)) continue;
+      out.push({ cx: g.tx + label.cx, top: labelTop(g.ty, label), size: label.size, type, under: [] });
+    }
+    return out;
+  }
+  const size = LABEL.memory;
+  const width = typeLabelWidth(type, size) + 12;
+  // Suspended caller panes sit directly above the active pane, so put the operand label below it.
+  const top = shown.stack?.length ? g.pane.y + g.pane.h + 8 : g.pane.y - (size + 7) - 12;
+  for (const span of pointers) {
+    const cx = g.tx + ((span[0] + span[1]) / 2) * g.paneChar;
+    const last = out.at(-1);
+    if (last && cx - last.cx < width) {
+      last.cx = (last.cx * last.under.length + cx) / (last.under.length + 1);
+      last.under.push(span);
+    } else {
+      out.push({ cx, top, size, type, under: [span] });
+    }
+  }
+  return out;
+}
+
+const operandLabel = (c: SceneContext, l: OperandLabel): string =>
+  l.under.map(span => underline(c, c.g.tx, c.g.ty, span, l.type)).join('') +
+  typeLabel(c, l.cx, l.top, l.type, l.size, typeColour(c, l.type));
+
+/**
+ * The pointer operands' labels through a scaling. With types off they show up over the pane as
+ * it opens, and go as the sum or difference takes the operands in. As it opens, the pointee in
+ * them is highlighted and flies down into `sizeof(T)`.
+ */
+function scalingLabels(c: SceneContext): string {
+  const { m, step, prev, op, index } = c;
+  const next = index + 1 < m.steps.length && !opensStatement(m.steps, index + 1) ? scalingOf(m.steps[index + 1].op) : null;
+  // A step of the scaling shows the operands the next step scales on.
+  const settled = scalingOf(step.op) && next ? operandLabels(c, step, next.pointers, next.type) : [];
+  const own = (labels: OperandLabel[]): string => (m.typed ? '' : labels.map(l => operandLabel(c, l)).join(''));
+  const scaling = scalingOf(op);
+  if (!prev || !scaling) return own(settled);
+  const at = arrival(op!);
+  const before = operandLabels(c, prev, scaling.pointers, scaling.type);
+  // The operands are taken in once no step after scales on them.
+  const taken = !settled.length;
+  const opens = opensScaling(op);
+  let out = '';
+  if (taken) out += `<g>${fade(1, 0, 0.15, at - 0.2)}${own(before)}</g>`;
+  else {
+    const moved = settled.length === before.length && before.length ? [settled[0].cx - before[0].cx, settled[0].top - before[0].top] : [0, 0];
+    const shown = opens ? `<g opacity="0">${fade(0, 1, 0.25, 0.1)}${own(before)}</g>` : own(before);
+    out += moved[0] || moved[1]
+      ? `<g>${animateTransform({ type: 'translate', from: '0 0', to: `${round(moved[0])} ${round(moved[1])}`, begin: at, dur: 0.3 })}${shown}</g>`
+      : shown;
+  }
+  if (!opens || !before.length) return out;
+  const leaves = at - 0.1;
+  const highlighted = before
+    .map(l => pointeeHighlight(c, l.cx, l.top, l.type, l.size, typeColour(c, l.type), 0.4))
+    .join('');
+  return out + `<g>${fade(1, 0, 0.01, leaves)}${highlighted}</g>` + pointeeFlight(c, before[0], leaves, at + 0.45);
+}
+
+/**
+ * The highlighted pointee leaves the label `from` at `begin` and flies down into `sizeof(T)`,
+ * landing at `land`, where it fades back into the pane's text.
+ */
+function pointeeFlight(c: SceneContext, from: OperandLabel, begin: number, land: number): string {
+  const { g, P, step } = c;
+  const pointee = pointeeOf(from.type);
+  const at = step.pane.indexOf(`sizeof(${pointee})`);
+  if (at < 0) return '';
+  const [x, y] = [g.tx + (at + 'sizeof('.length) * g.paneChar, g.ty];
+  const [fx, fy] = [from.cx - (from.type.length * from.size * CHAR) / 2, from.top + from.size + 1];
+  const scale = round(from.size / g.paneSize);
+  const dur = land - begin;
+  // It leaves in the label's colours and lands in the pane's.
+  const recolour = (attributeName: string, from: string, to: string): string =>
+    animateValue({ attributeName, from, to, dur, begin });
+  const word =
+    `<g fill="${P.pointee}" stroke="${P.pointeeHalo}">` +
+    recolour('fill', P.pointee, P.pointeeLanded) +
+    recolour('stroke', P.pointeeHalo, P.pane) +
+    bold(text(0, 0, pointee, g.paneSize, 'inherit'), 'inherit', g.paneSize) +
+    '</g>';
+  return (
+    `<g opacity="0">${fade(0, 1, 0.01, begin)}${fade(1, 0, 0.01, land)}` +
+    `<g transform="translate(${round(fx)} ${round(fy)})">` +
+    animateTransform({ type: 'translate', from: `${round(fx)} ${round(fy)}`, to: `${round(x)} ${round(y)}`, begin, dur }) +
+    `<g transform="scale(${scale})">${animateTransform({ type: 'scale', from: scale, to: 1, begin, dur })}${word}</g>` +
+    '</g></g>' +
+    `<g opacity="0">${fade(0, 1, 0.01, land)}${fade(1, 0, 0.15, land + 0.4)}` +
+    `<g transform="translate(${round(x)} ${round(y)})">${word}</g></g>`
   );
 }
 
@@ -212,6 +345,34 @@ export function replaceSpan(
     `<g>${hide(at)}${old}</g>` +
     `<g opacity="0">${show(at)}${settle(fresh, ((e - s - length) / 2) * g.paneChar, at + 0.1)}</g>` +
     glide(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3)
+  );
+}
+
+/**
+ * `1` opening into `(1 × sizeof(int))`: lit first, it slides to where it now stands, and what is
+ * new around it shows up as it settles.
+ */
+function opening(c: SceneContext, prev: TraceStep, op: TraceOperation & { span: Span }): string {
+  const { g, P, step } = c;
+  const { tx, ty, paneChar } = g;
+  const before = prev.pane;
+  const [s, e] = op.span;
+  const length = step.pane.length - before.length + (e - s);
+  const k = step.pane.slice(s, s + length).indexOf(before.slice(s, e));
+  const at = arrival(op);
+  const sx = tx + s * paneChar;
+  const lit = swept(sx - 2, ty - g.paneSize * 0.95, (e - s) * paneChar + 4, g.paneSize * 1.25,
+    `rx="2" fill="${P.fg}" fill-opacity="0.2"`, lead(op), T.sweep);
+  return (
+    exprBackground(c, tx, ty, step.expr, prev.expr, at + 0.1) +
+    `<g>${fade(1, 0, 0.2, at - 0.1)}${lit}</g>` +
+    paneText(c, tx, ty, before, 0, s, prev.expr) +
+    glide(paneText(c, sx, ty, before, s, e, prev.expr), k * paneChar, at, 0.3) +
+    `<g opacity="0">${fade(0, 1, 0.3, at + 0.15)}` +
+    paneText(c, sx, ty, step.pane, s, s + k, step.expr) +
+    paneText(c, sx + (k + e - s) * paneChar, ty, step.pane, s + k + (e - s), s + length, step.expr) +
+    '</g>' +
+    glide(paneText(c, tx + e * paneChar, ty, before, e, before.length, prev.expr), (length - (e - s)) * paneChar, at, 0.3)
   );
 }
 
@@ -297,6 +458,7 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
     );
     return out;
   }
+  if (op && prev && opensScaling(op)) return out + opening(c, prev, op);
   if (
     op &&
     prev &&

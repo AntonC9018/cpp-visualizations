@@ -50,6 +50,8 @@ export function displayed(spelling: string): string {
 export function displayedType(node: AstNode | null | undefined): string {
   const spelling = typeSpelling(node);
   const canonical = canonicalType(node);
+  // A standard container counts its elements in `size_t`.
+  if (/^(?:std::array<.+>::)?size_type$/.test(spelling) && /^unsigned /.test(canonical)) return 'size_t';
   return displayed(
     /^(?:const )?std::array</.test(canonical) || /\b(?:value_type|size_type|const_pointer|pointer)\b/.test(spelling)
       ? canonical

@@ -5,6 +5,18 @@
 // snapshots by replaying the traced statements in a constant expression.
 
 import { type ArrayType, arrayType, cArrayType, codeName, elementLabel, operatorName, resolveArrayAliases } from './arrays.ts';
+import {
+  DIFFERENCE_TYPE,
+  type Position,
+  type ScaleStep,
+  addressOf,
+  differenceSteps,
+  distance,
+  moved,
+  pointedCell,
+  positionOf,
+  sumSteps,
+} from './pointer_arithmetic.ts';
 import { type ByteValue, encodeBytes, formatByteSlice } from './bytes.ts';
 import { type AstNode, type CompilerFrontend, IllFormed, NeedsFlag, Unsupported } from './errors.ts';
 import { ClangNumbers, drawnInteger, numberOperand, numberSpelling, verifyReplay, type ReplayStep } from './constants.ts';
@@ -40,6 +52,7 @@ import {
   type TraceOperation,
   UNKNOWN,
   addresses as storageAddresses,
+  sizes as storageSizes,
   field as traceField,
   leaves,
   reference as traceReference,
@@ -65,6 +78,12 @@ const FIRST_ADDRESS = 64;
 const POINTER_SIZE = 8;
 const MAX_STATEMENTS = 20;
 const MAX_VARIABLES = 8;
+
+class NothingPastEnd extends Unsupported {
+  constructor() {
+    super('dereferencing a pointer past the end of an array is undefined, and nothing is there');
+  }
+}
 // Values -----------------------------------------------------------------------------------
 
 const FLOATINGS: Readonly<Record<string, { size: number }>> = Object.freeze({
@@ -84,9 +103,15 @@ function floatType(node: AstNode | null | undefined, records: unknown = {}): { s
 
 export class Pointer {
   target: string | null;
+  /** How many elements past `target` it points: 1 one past the end of an array. */
+  ahead: number;
 
-  constructor(target: string | null = null) {
+  constructor(target: string | null = null, ahead = 0) {
+    if (!Number.isInteger(ahead) || ahead < 0 || (target === null && ahead !== 0)) {
+      throw new RangeError(`invalid pointer offset ${ahead} for target ${String(target)}`);
+    }
     this.target = target;
+    this.ahead = ahead;
     Object.freeze(this);
   }
 }
@@ -406,10 +431,28 @@ export type Reduction = { readonly span: Span; readonly type: string; readonly s
       readonly indeterminate?: true;
     }
   | { readonly kind: 'addr'; readonly name: string }
-  | { readonly kind: 'deref'; readonly name: string; readonly value: Pointer | null; readonly pun?: PunningAccess }
+  | {
+      readonly kind: 'deref';
+      // The pointer variable, or none for a computed address.
+      readonly name: string | null;
+      readonly value: Pointer | null;
+      readonly pun?: PunningAccess;
+      readonly outside?: true;
+    }
   | { readonly kind: 'alias'; readonly name: string; readonly target: string }
   | { readonly kind: 'select'; readonly name: string }
   | { readonly kind: 'eval'; readonly value: Value; readonly record: string | null }
+  | {
+      // Pointer arithmetic, scaled a step at a time: `p + n` with the offset at `offset`, or
+      // `p - q` without one; the pointer operands of type `pointerType` at `pointers`.
+      readonly kind: 'scale';
+      readonly value: Pointer | number;
+      readonly pointerType: string;
+      readonly size: number;
+      readonly bytes: number;
+      readonly offset: Span | null;
+      readonly pointers: readonly Span[];
+    }
   | {
       readonly kind: 'convert';
       readonly value: number | Pointer | PoisonedValue;
@@ -504,14 +547,43 @@ function operandOf(node: AstNode): Operand {
   return { inner, casts };
 }
 
+/** `p + n`, `n + p`, `p - n` or `p - q`: arithmetic that counts in elements of the pointee. */
+function isPointerArithmetic(node: AstNode | null | undefined): boolean {
+  return (
+    node?.kind === 'BinaryOperator' &&
+    (node.opcode === '+' || node.opcode === '-') &&
+    (node.inner ?? []).some(operandIsPointer)
+  );
+}
+
+/** A sum or difference that gives a pointer, not a count: the parentheses around it drop with it. */
+function isPointerSum(node: AstNode | null | undefined): boolean {
+  return isPointerArithmetic(node) && operandIsPointer(node);
+}
+
+/** A pointer difference (`p - q`), which the lessons label `ptrdiff_t` rather than Clang's `long`. */
+function isPointerDifference(node: AstNode | null | undefined): boolean {
+  let inner = node;
+  while (inner?.kind === 'ParenExpr') inner = inner.inner?.[0];
+  return isPointerArithmetic(inner) && !operandIsPointer(inner);
+}
+
+function exprDisplayedType(node: AstNode | null | undefined): string {
+  return isPointerDifference(node) ? DIFFERENCE_TYPE : displayedType(node);
+}
+
 function rejectPointerOperator(node: AstNode | null | undefined): void {
   if (
     node?.kind === 'BinaryOperator' &&
+    !isPointerArithmetic(node) &&
     (operandIsPointer(node) || (node.inner ?? []).some(operandIsPointer))
   ) {
-    throw new Unsupported('pointer arithmetic and comparison are not supported');
+    throw new Unsupported('pointer comparison is not supported');
   }
 }
+
+/** The cell a pointer points at in the memory laid out so far, if any: none past the end. */
+type PointedCell = (pointer: Pointer) => string | null;
 
 /** Follows the AST to choose and label reductions. Clang computes their numeric values. */
 class Reductions {
@@ -526,6 +598,7 @@ class Reductions {
   private readonly file: SourceFile;
   private readonly punningMem: PunningMemory | null;
   private readonly scope: Scope | null;
+  private readonly pointedCell: PointedCell | null;
   private pendingPun: { access: PunningAccess; signed: boolean } | null = null;
   exprTainted = false;
 
@@ -538,9 +611,11 @@ class Reductions {
     numbers: ClangNumbers,
     file: SourceFile,
     punningMem: PunningMemory | null = null,
-    scope: Scope | null = null
+    scope: Scope | null = null,
+    pointedCell: PointedCell | null = null
   ) {
     this.scope = scope;
+    this.pointedCell = pointedCell;
     this.state = state;
     this.numbers = numbers;
     this.file = file;
@@ -640,7 +715,7 @@ class Reductions {
       throw new Unsupported('arithmetic on an endian-dependent punned value is not supported');
     }
     if (typeof held !== 'number') {
-      throw new Unsupported('pointer arithmetic and comparison are not supported');
+      throw new Unsupported('compound pointer arithmetic is not supported');
     }
     this.reduceAt(copy, left, { kind: 'read', name: target, record: null, compound: operator, grouped: group !== null });
     const computation: AstNode = { type: node.computeLHSType };
@@ -681,10 +756,11 @@ class Reductions {
    * one of `operator`'s conversions when given.
    */
   private convertedAt(span: Span, value: number, node: AstNode, source: AstNode, operator?: Span): number {
-    if (displayedType(node) === displayedType(source)) return value;
+    const from = exprDisplayedType(source);
+    if (displayedType(node) === from) return value;
     const converted = this.convertNumber(value, node, source);
     this.reduceAt(span, node, {
-      kind: 'convert', value: converted, source: displayedType(source), ...(operator ? { operator } : {}),
+      kind: 'convert', value: converted, source: from, ...(operator ? { operator } : {}),
     });
     return converted;
   }
@@ -846,8 +922,9 @@ class Reductions {
     if (via === null || pointer.target === null) {
       throw new Unsupported('array member access requires a non-null pointer variable');
     }
-    this.checkPointeeType(base, pointer.target);
-    return pointer.target;
+    const target = this.pointee(pointer);
+    this.checkPointeeType(base, target);
+    return target;
   }
 
   /** The element of the array `owner` that `node` designates. */
@@ -895,9 +972,16 @@ class Reductions {
         if (pointer.target === null) {
           throw new Unsupported(`dereferencing the null pointer ${via} is undefined`);
         }
-        this.checkPointeeType(children[0], pointer.target);
-        const name = `${pointer.target}.${node.name}`;
-        this.reduce(outer ?? node, { kind: 'deref', name: via, value: new Pointer(name) });
+        const target = this.pointee(pointer);
+        const outside = target !== pointer.target;
+        this.checkPointeeType(children[0], target);
+        const name = `${target}.${node.name}`;
+        this.reduce(outer ?? node, {
+          kind: 'deref',
+          name: via,
+          value: new Pointer(name),
+          ...(outside ? { outside: true as const } : {}),
+        });
         return name;
       }
       return `${this.lvalue(children[0])}.${node.name}`;
@@ -906,25 +990,27 @@ class Reductions {
       const array = decayed(children[0]);
       if (array) return this.element(outer ?? node, this.lvalue(array), 0);
       const [value, via] = this.rvalue(children[0]);
-      if (via === null) {
-        throw new Unsupported('only dereferencing a pointer variable is supported, not a computed address');
-      }
+      const spelled = via ?? 'a computed address';
       if (value instanceof PoisonedValue) {
-        throw new Unsupported(`dereferencing uninitialized pointer ${via} is undefined`);
+        throw new Unsupported(`dereferencing uninitialized pointer ${spelled} is undefined`);
       }
       const pointer = asPointer(value);
       if (pointer.target === null) {
-        throw new Unsupported(`dereferencing the null pointer ${via} is undefined`);
+        throw new Unsupported(`dereferencing the null pointer ${spelled} is undefined`);
       }
-      const pun = this.checkPointeeType(children[0], pointer.target, via);
+      const target = this.pointee(pointer);
+      const outside = target !== pointer.target;
+      // Only a pointer variable to its own object is punned.
+      const pun = this.checkPointeeType(children[0], target, outside ? undefined : via ?? undefined);
       this.pendingPun = pun;
       this.reduce(outer ?? node, {
         kind: 'deref',
         name: via,
-        value: null,
+        value: via === null || outside ? new Pointer(target) : null,
         ...(pun ? { pun: pun.access } : {}),
+        ...(outside ? { outside: true as const } : {}),
       });
-      return pointer.target;
+      return target;
     }
     throw new Unsupported(`unsupported assignable expression: ${kind}`);
   }
@@ -1077,6 +1163,11 @@ class Reductions {
         return [this.firstAddress(node, owner), null];
       }
     }
+    if (isPointerArithmetic(node)) return [this.pointerArithmetic(node, node), null];
+    // `(p + 1)` gives an address, and its parentheses drop with the last sum.
+    if (kind === 'ParenExpr' && children.length === 1 && isPointerSum(children[0])) {
+      return [this.pointerArithmetic(children[0], node), null];
+    }
     const depth = pointerDepth(node, this.records);
     const record = !depth ? getRecord(this.records, recordName(node)) : null;
     if (record) {
@@ -1204,6 +1295,68 @@ class Reductions {
     return [value, null];
   }
 
+  /**
+   * `p + n`, `n + p`, `p - n` or `p - q`, written as `outer`: the pointer it gives, or the
+   * elements between the two. The pane scales the count to bytes and back.
+   */
+  private pointerArithmetic(node: AstNode, outer: AstNode): Pointer | number {
+    const children = node.inner!;
+    const values = children.map(child => this.rvalue(child)[0]);
+    const k = operandIsPointer(children[0]) ? 0 : 1;
+    const pointerNode = children[k];
+    const at = this.position(pointerNode, values[k]);
+    const pointerType = displayedType(pointerNode);
+    const size = this.byteSizeOf({ type: { qualType: canonicalType(pointerNode).replace(/\s*\*$/, '') } });
+    const pointers = children.filter(operandIsPointer).map(child => this.locate(child));
+    let details: ReductionDetails;
+    // A sum has its pointer operand's type, which Clang may spell `pointer` of `value_type *`.
+    let typed = pointerNode;
+    if (pointers.length === 2) {
+      const count = distance(at, this.position(children[1], values[1]));
+      details = { kind: 'scale', value: count, pointerType, size, bytes: count * size, offset: null, pointers };
+      // Clang names the difference by the integer behind it; the lessons name it `ptrdiff_t`.
+      typed = { type: { qualType: DIFFERENCE_TYPE, desugaredQualType: canonicalType(node) } };
+    } else {
+      const n = values[1 - k];
+      if (typeof n !== 'number' || !Number.isInteger(n)) {
+        throw new Unsupported('only an integer offset of a pointer is supported');
+      }
+      const { target, ahead } = moved(at, node.opcode === '-' ? -n : n, codeName(at.owner));
+      details = {
+        kind: 'scale', value: new Pointer(target, ahead), pointerType, size, bytes: n * size,
+        offset: this.locate(children[1 - k]), pointers,
+      };
+    }
+    this.reduceAt(this.locate(outer), typed, details);
+    return details.value;
+  }
+
+  /** Where the pointer `value`, which `node` evaluated to, stands among its array's elements. */
+  private position(node: AstNode, value: Value): Position {
+    if (value instanceof PoisonedValue) {
+      throw new Unsupported('arithmetic on an uninitialized pointer is undefined');
+    }
+    const pointer = asPointer(value);
+    if (pointer.target === null) {
+      throw new Unsupported('arithmetic on the null pointer is undefined');
+    }
+    this.checkPointeeType(node, pointer.target);
+    return positionOf(pointer.target, pointer.ahead, owner => {
+      const array = load(this.state, owner);
+      return isPlainObject(array) ? Object.keys(array).filter(key => /^\[\d+\]$/.test(key)).length : 1;
+    });
+  }
+
+  /** What `pointer` designates: past the end of an array, whatever lies there. */
+  private pointee(pointer: Pointer): string {
+    if (!pointer.ahead) return pointer.target!;
+    const cell = this.pointedCell?.(pointer);
+    if (!cell) {
+      throw new NothingPastEnd();
+    }
+    return cell;
+  }
+
   private numericType(node: AstNode): string {
     const canonical = canonicalType(node).replace(/^const /, '');
     if (floatNamed(canonical, this.records)) return canonical;
@@ -1238,7 +1391,7 @@ class Reductions {
       throw new Unsupported('arithmetic or conversion on an indeterminate byte value is undefined');
     }
     if (typeof value !== 'number') {
-      throw new Unsupported('pointer arithmetic and comparison are not supported');
+      throw new Unsupported('a pointer is not a number to compute with');
     }
     return value;
   }
@@ -1288,7 +1441,7 @@ class Reductions {
 
   /** The step that turns `operand` into `value` in the type of `node`, one of `operator`'s. */
   private conversion(node: AstNode, operand: AstNode, value: number | Pointer | PoisonedValue, operator?: Span): void {
-    const source = displayedType(operand);
+    const source = exprDisplayedType(operand);
     if (source === displayedType(node)) {
       // `static_cast<int>` of an int changes nothing: the cast just goes away.
       this.reduce(node, { kind: 'eval', value, record: null });
@@ -1419,6 +1572,15 @@ export class Statement {
   /** The calls of output or a `return`, which replay runs for their effects alone. */
   effects = '';
 
+  /** Whether it reaches past an array into whatever lies there: Clang cannot replay it. */
+  get undefined(): boolean {
+    return this.reductions.some(
+      reduction =>
+        (reduction.kind === 'deref' && reduction.outside) ||
+        (reduction.kind === 'call' && reduction.activation.statements.some(run => run.statement.undefined))
+    );
+  }
+
   constructor({
     source,
     span,
@@ -1540,6 +1702,12 @@ function typedParts(
     node.kind === 'FloatingLiteral' ||
     node.kind === 'CXXNullPtrLiteralExpr'
   ) {
+    return [[span, displayedType(node)]];
+  }
+  // A local's member call, `arr.size()`, is typed whole: the member it calls has no value.
+  const [callee, ...args] = node.inner ?? [];
+  if (node.kind === 'CXXMemberCallExpr' && !args.length && callee?.kind === 'MemberExpr' &&
+      typedParts(callee, locate, names, records, conversions).length) {
     return [[span, displayedType(node)]];
   }
   const children = node.array_filler?.slice(1) ?? node.inner ?? [];
@@ -1703,7 +1871,8 @@ function analyzeStatement(
   storageTypes: Record<string, string>,
   numbers: ClangNumbers,
   punningMem: PunningMemory | null = null,
-  scope: Scope | null = null
+  scope: Scope | null = null,
+  pointed: PointedCell | null = null
 ): Statement {
   const { cur, start, end, finish, source, mapping } = listed(file, node);
   let left: AstNode | null = null;
@@ -1947,7 +2116,9 @@ function analyzeStatement(
     });
   }
 
-  const evaluator = new Reductions(state, locate, records, references, storageTypes, numbers, file, punningMem, scope);
+  const evaluator = new Reductions(
+    state, locate, records, references, storageTypes, numbers, file, punningMem, scope, pointed
+  );
   const names = new Set([...Object.keys(state), ...Object.keys(references)]);
   const typedFor = (conversions: Span[] = []): Typed[] =>
     [
@@ -2415,7 +2586,8 @@ function analyzeSource(
   file: SourceFile,
   frontend: CompilerFrontend,
   punning = false,
-  [ast, globalCount] = file.ast(frontend)
+  [ast, globalCount] = file.ast(frontend),
+  ascending = false
 ): [Statement[], Record<string, RecordInfo>, Record<string, string>, PunningMemory | null, State[]] {
   resolveArrayAliases(ast);
   const records = layoutsFromFrontend(ast, file.program, frontend);
@@ -2446,7 +2618,16 @@ function analyzeSource(
       opensStd = true;
       continue;
     }
-    const statement = analyzeStatement(node, file, state, records, references, storageTypes, numbers, punningMem);
+    // Past the end of an array lies whatever the variables declared so far put there.
+    const pointed = (pointer: Pointer): string | null => {
+      const { variables } = laidOut(statements, records, punningMem, false, ascending);
+      return pointedCell(
+        pointer.target!, pointer.ahead, storageAddresses(variables), storageSizes(variables), leaves(variables)
+      );
+    };
+    const statement = analyzeStatement(
+      node, file, state, records, references, storageTypes, numbers, punningMem, null, pointed
+    );
     statement.global = i < globalCount;
     statement.opensStd = opensStd;
     opensStd = false;
@@ -2614,6 +2795,8 @@ class Program {
   indeterminate = false;
   /** Each scalar variable's size, by its key. */
   private readonly sizes: Record<string, number> = {};
+  /** Every placed object's size, including aggregates, by its key. */
+  private readonly objectSizes: Record<string, number> = {};
   /** What gone frames left in memory: a number at an address, of a size. */
   private readonly left = new Map<number, { size: number; value: number }>();
   private readonly storageTypes: Record<string, string> = {};
@@ -2750,7 +2933,12 @@ class Program {
     };
     limit(state);
     fn.body.forEach((node, i) => {
-      const statement = analyzeStatement(node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope);
+      const live = flatten(state);
+      const pointed = (pointer: Pointer): string | null =>
+        pointedCell(pointer.target!, pointer.ahead, this.addresses, this.objectSizes, live);
+      const statement = analyzeStatement(
+        node, this.file, state, this.records, {}, this.storageTypes, this.numbers, null, scope, pointed
+      );
       statement.opensStd = opensStd.has(node);
       if (statement.typeOnly) throw new Unsupported('a struct definition inside a function is not supported');
       if (statement.returns && i !== fn.body.length - 1) {
@@ -2789,6 +2977,7 @@ class Program {
       cursor = alignUp(cursor, slot.alignment);
       const key = scope.key(slot.name);
       this.addresses[key] = cursor;
+      this.objectSizes[key] = slot.size;
       if (slot.record) {
         this.placeFields(key, cursor, this.records[slot.record]);
       } else {
@@ -2804,6 +2993,7 @@ class Program {
       const path = `${prefix}.${field.name}`;
       const address = base + field.offset;
       this.addresses[path] = address;
+      this.objectSizes[path] = field.size;
       if (field.kind === 'struct' && field.type && Object.hasOwn(this.records, field.type)) {
         this.placeFields(path, address, this.records[field.type]);
       } else {
@@ -2857,10 +3047,12 @@ function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: Trace
   }
   const main = program.define(mainNode, statements);
   const { statements: executed, returned, finished } = program.run(main, opensStd);
+  const defined = executed.findIndex(run => run.statement.undefined);
+  const replayed = defined < 0 ? executed : executed.slice(0, defined);
   if (!program.indeterminate) verifyReplay(
     frontend,
     file.replayPreambleWith(definitions, program.silenced),
-    replaySteps(executed.map(run => run.statement), executed.map(run => run.after))
+    replaySteps(replayed.map(run => run.statement), replayed.map(run => run.after))
   );
 
   const colors = new Map<string, number>();
@@ -2885,7 +3077,7 @@ function traceCalls(file: SourceFile, frontend: CompilerFrontend, options: Trace
   }));
   if (variables.length === 0) throw new Unsupported('a variable timeline requires at least one variable');
 
-  const renderer = new Renderer(storageAddresses(variables), leaves(variables));
+  const renderer = new Renderer(storageAddresses(variables), leaves(variables), storageSizes(variables));
   for (const run of executed) renderer.statement(run.line, run.statement, run.before, run.after);
   if (!returned) renderer.add(main.end, new Pane('return 0'), null, finished);
   renderer.steps[renderer.steps.length - 1].hold = 3;
@@ -2936,7 +3128,8 @@ function replaySteps(statements: Statement[], states: State[]): ReplayStep[] {
       if (value === null) continue;
       const path = codeName(name);
       if (value instanceof Pointer) {
-        checks.push(value.target ? `__course_points_to(${path}, &${codeName(value.target)})` : `${path} == nullptr`);
+        const pointee = value.target && `&${codeName(value.target)}${value.ahead ? ` + ${value.ahead}` : ''}`;
+        checks.push(pointee ? `__course_points_to(${path}, ${pointee})` : `${path} == nullptr`);
       } else if (typeof value === 'number') {
         const literal = Number.isSafeInteger(value) && !Object.is(value, -0)
           ? numberSpelling(value, 'long long') : numberSpelling(value, 'double');
@@ -3065,7 +3258,7 @@ class Pane {
 function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a instanceof Pointer && b instanceof Pointer) {
-    return a.target === b.target;
+    return a.target === b.target && a.ahead === b.ahead;
   }
   if (isPlainObject(a) && isPlainObject(b)) {
     const ka = Object.keys(a);
@@ -3075,9 +3268,18 @@ function valuesEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+/** A pane as a step shows it: its text, where the expression stands, and its typed parts. */
+interface PaneView {
+  text: string;
+  expr: Span | null;
+  types: TypedPart[];
+}
+
 /** Turns analyzed statements and their (observed) states into unified trace steps. */
 class Renderer {
   addresses: Record<string, number>;
+  cells: Record<string, { size: number }>;
+  sizes: Record<string, number>;
   // Types are drawn only where an example asks for them: elsewhere they are noise.
   types: boolean;
   refs: Record<string, string> | null;
@@ -3090,25 +3292,30 @@ class Renderer {
 
   constructor(
     addresses: Record<string, number>,
-    cells: Record<string, unknown> | null = null,
+    cells: Record<string, { size: number }>,
+    sizes: Record<string, number>,
     hasReferences = false,
     types = false
   ) {
     this.addresses = addresses;
+    this.cells = cells;
+    this.sizes = sizes;
     this.types = types;
     this.refs = hasReferences ? {} : null;
-    const keys = Object.keys(cells ?? addresses);
+    const keys = Object.keys(cells);
     this.order = keys.sort((a, b) => addresses[a] - addresses[b]);
     this.steps = [];
     this.stdout = '';
   }
 
   printed(pointer: Pointer): string {
-    if (pointer.target === null) {
-      return '0';
-    }
-    const address = this.addresses[pointer.target];
-    return `0x${address.toString(16).padStart(16, '0')}`;
+    const address = this.stored(pointer) as number;
+    return address ? `0x${address.toString(16).padStart(16, '0')}` : '0';
+  }
+
+  /** The cell `pointer` points at: past the end of an array, whatever lies there, if anything. */
+  pointedCell(pointer: Pointer, cells: Record<string, unknown> = this.cells): string | null {
+    return pointer.target && pointedCell(pointer.target, pointer.ahead, this.addresses, this.sizes, cells);
   }
 
   /**
@@ -3131,7 +3338,7 @@ class Renderer {
 
   stored(value: Value): StoredCellValue {
     if (value instanceof Pointer) {
-      return value.target ? this.addresses[value.target] : 0;
+      return value.target ? addressOf(value.target, value.ahead, this.addresses, this.sizes) : 0;
     }
     if (value instanceof PoisonedValue) {
       return value.text;
@@ -3148,6 +3355,12 @@ class Renderer {
     op: TraceOperation | null = null,
     hold = 1.0
   ): void {
+    const view = { text: pane.text, expr: expr && pane.locate(expr[0], expr[1]), types: pane.types };
+    this.push(line, view, state, op, hold);
+  }
+
+  /** A step that shows `view`, a pane the `Pane` holds no edits for. */
+  private push(line: number, view: PaneView, state: State, op: TraceOperation | null, hold = 1.0): void {
     const flat = flatten(state);
     const values: Record<string, StoredCellValue> = {};
     for (const name of this.order) {
@@ -3159,25 +3372,22 @@ class Renderer {
     }
     const targets: Record<string, string> = {};
     for (const [name, value] of Object.entries(flat)) {
-      if (value instanceof Pointer && value.target) {
-        targets[name] = value.target;
-      }
+      const cell = value instanceof Pointer && this.pointedCell(value, flat);
+      if (cell) targets[name] = cell;
     }
     const step: TraceStep = {
       line,
-      pane: pane.text,
+      pane: view.text,
       op,
       stdout: this.stdout,
       hold,
       values,
       targets,
     };
-    if (expr) {
-      step.expr = pane.locate(expr[0], expr[1]);
-    }
+    if (view.expr) step.expr = view.expr;
     if (this.frame !== 'main') step.frame = this.frame;
     if (this.stack.length) step.stack = this.stack.map(suspended => ({ ...suspended }));
-    this.retyped(step, pane);
+    this.typedAs(step, view.types);
     if (this.refs !== null) {
       step.refs = { ...this.refs };
     }
@@ -3186,8 +3396,11 @@ class Renderer {
 
   /** Give a step the pane's types, in a trace that shows them. */
   retyped(step: TraceStep, pane: Pane): void {
-    const types = this.types ? pane.types : [];
-    if (types.length) step.types = types;
+    this.typedAs(step, pane.types);
+  }
+
+  private typedAs(step: TraceStep, types: TypedPart[]): void {
+    if (this.types && types.length) step.types = types;
     else delete step.types;
   }
 
@@ -3208,6 +3421,10 @@ class Renderer {
       let op: Unplaced<TraceOperation>;
       if (reduction.kind === 'call') {
         before = this.call(line, pane, expr, before, reduction);
+        continue;
+      }
+      if (reduction.kind === 'scale') {
+        this.scale(line, pane, expr, before, reduction, signs);
         continue;
       }
       if (reduction.kind === 'read' && reduction.compound) {
@@ -3241,21 +3458,16 @@ class Renderer {
         op = { kind: 'eval', value: text };
       } else if (reduction.kind === 'deref') {
         // Only a pointer that is not null is ever dereferenced.
-        const target = (reduction.value ?? asPointer(load(before, reduction.name))).target!;
+        const target = (reduction.value ?? asPointer(load(before, reduction.name!))).target!;
+        const via = reduction.name !== null ? { via: reduction.name } : {};
         if (reduction.pun) {
           const span = pane.locate(reduction.span[0], reduction.span[1]);
           pane.retype(reduction.span[0], reduction.span[1], reduction.type);
-          this.add(line, pane, expr, before, {
-            kind: 'deref',
-            target,
-            via: reduction.name,
-            pun: reduction.pun,
-            span,
-          });
+          this.add(line, pane, expr, before, { kind: 'deref', target, ...via, pun: reduction.pun, span });
           continue;
         }
         text = codeName(target);
-        op = { kind: 'deref', target, via: reduction.name };
+        op = { kind: 'deref', target, ...via, ...(reduction.outside ? { outside: true } : {}) };
       } else if (
         reduction.kind === 'convert' &&
         this.types &&
@@ -3295,6 +3507,53 @@ class Renderer {
       }
     }
     return before;
+  }
+
+  /**
+   * Pointer arithmetic, a step for each part of its scaling: `72 + 1` becomes
+   * `72 + (1 × sizeof(int))`, `72 + (1 × 4)`, `72 + 4`, then `76`, the last in the pane.
+   */
+  private scale(
+    line: number, pane: Pane, expr: Span | null, before: State, reduction: Reduction & { kind: 'scale' },
+    signs: Map<number, string>
+  ): void {
+    const [start, end] = pane.locate(...reduction.span);
+    const text = pane.text;
+    const written = text.slice(start, end);
+    const local = ([s, e]: Span): Span => {
+      const [first, last] = pane.locate(s, e);
+      return [first - start, last - start];
+    };
+    let result = this.show(reduction.value, reduction.shape);
+    const sign = signs.get(reduction.span[0]);
+    if (sign && result.startsWith(sign)) result = `(${result})`;
+    const type = reduction.pointerType;
+    const scaling = {
+      type, pointee: type.replace(/\*$/, ''), size: reduction.size, bytes: reduction.bytes, result,
+    };
+    const [pointer, other] = reduction.pointers.map(local);
+    const frames = reduction.offset
+      ? sumSteps(written, local(reduction.offset), pointer, scaling)
+      : differenceSteps(written, pointer, other, scaling);
+    const at = ([s, e]: Span): Span => [s + start, e + start];
+    const opOf = (frame: ScaleStep): TraceOperation => ({
+      kind: 'eval', value: frame.value, span: at(frame.span), scaling: { type, pointers: frame.pointers.map(at) },
+    });
+    const whole = expr && pane.locate(...expr);
+    const outside = pane.types.filter(({ span: [s, e] }) => !(start <= s && e <= end));
+    const enclosed = outside.some(({ span: [s, e] }) => s <= start && end <= e);
+    for (const frame of frames.slice(0, -1)) {
+      const shift = (at: number): number => (at >= end ? at + frame.text.length - written.length : at);
+      const moved = ([s, e]: Span): Span => [shift(s), shift(e)];
+      const types = [
+        ...outside.map(part => ({ ...part, span: moved(part.span) })),
+        ...(enclosed ? [] : frame.typed.map(part => ({ ...part, span: at(part.span) }))),
+      ].sort((a, b) => compareTyped([a.span, a.type], [b.span, b.type]));
+      const view = { text: text.slice(0, start) + frame.text + text.slice(end), expr: whole && moved(whole), types };
+      this.push(line, view, before, opOf(frame));
+    }
+    pane.replace(...reduction.span, result, reduction.type);
+    this.add(line, pane, expr, before, opOf(frames[frames.length - 1]));
   }
 
   /**
@@ -3515,6 +3774,59 @@ function traceFields(
   });
 }
 
+/**
+ * The variables `statements` declare, each below the one before: the first declared lies highest,
+ * as in a stack frame. A punning trace has them where its memory put them. Their types are
+ * shown when `typed`.
+ */
+function laidOut(
+  statements: readonly Statement[],
+  records: Record<string, RecordInfo>,
+  punningMem: PunningMemory | null,
+  typed = false,
+  ascending = false
+): { variables: TraceVariable[]; references: Record<string, TraceReference> } {
+  const declarations = statements.filter(s => s.declared);
+  const variables: TraceVariable[] = [];
+  const references: Record<string, TraceReference> = {};
+  let top = ascending ? 0 : -8;
+  const place = (size: number, alignment: number): number => {
+    if (!ascending) return (top = floorDiv(top - size, alignment) * alignment);
+    const at = alignUp(top, alignment);
+    top = at + size;
+    return at;
+  };
+  const fieldColors: Record<string, number> = {};
+  for (let color = 0; color < declarations.length; color++) {
+    const declaration = declarations[color];
+    const name = declaration.declared!;
+    if (declaration.bound) {
+      references[name] = traceReference(name, color);
+      continue;
+    }
+    const record = declaration.record ? records[declaration.record] : undefined;
+    const size = record ? record.size : declaration.size!;
+    const alignment = record ? record.alignment : size;
+    const addr = punningMem ? punningMem.addresses[name] : place(size, alignment);
+    if (record) {
+      variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
+    } else {
+      variables.push(
+        scalar(
+          name,
+          addr,
+          size,
+          declaration.pointer ? 'ptr' : 'int',
+          color,
+          typed ? declaration.type : null,
+          typeof declaration.shape === 'number'
+        )
+      );
+    }
+  }
+  return { variables, references };
+}
+
 export function traceWithFrontend(source: string, options: TraceOptions): ExecutionTrace {
   const { bits = false, punning = false, frontend } = options;
   if (bits && punning) {
@@ -3537,9 +3849,20 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
   let punningMem: PunningMemory | null;
   let analyzedStates: State[];
   let predicted: State[];
+  let ascending = false;
   try {
     try {
-      [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning, parsed);
+      try {
+        [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(file, frontend, punning, parsed);
+      } catch (error) {
+        // When a past-the-end dereference hits nothing under descending stack order, try ascending
+        // so a neighbor declared after the array sits right past its end.
+        if (punning || !(error instanceof NothingPastEnd)) throw error;
+        ascending = true;
+        [statements, records, aliases, punningMem, analyzedStates] = analyzeSource(
+          file, frontend, punning, parsed, true
+        );
+      }
     } catch (error) {
       if (!(error instanceof IllFormed)) throw error;
       if (!types) {
@@ -3563,7 +3886,10 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
         state = hooks.after(statement, state);
         predicted.push(state);
       }
-      verifyReplay(frontend, file.replayPreamble, replaySteps(statements, predicted));
+      // Clang replays the statements up to the first that reaches past an array.
+      const defined = statements.findIndex(statement => statement.undefined);
+      const replayed = defined < 0 ? statements : statements.slice(0, defined);
+      verifyReplay(frontend, file.replayPreamble, replaySteps(replayed, predicted));
     }
   } catch (error) {
     if (
@@ -3579,37 +3905,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
     throw error;
   }
   const declarations = statements.filter(s => s.declared);
-  const variables: TraceVariable[] = [];
-  const references: Record<string, TraceReference> = {};
-  let top = -8;
-  const fieldColors: Record<string, number> = {};
-  for (let color = 0; color < declarations.length; color++) {
-    const declaration = declarations[color];
-    const name = declaration.declared!;
-    if (declaration.bound) {
-      references[name] = traceReference(name, color);
-      continue;
-    }
-    const record = declaration.record ? records[declaration.record] : undefined;
-    const size = record ? record.size : declaration.size!;
-    const alignment = record ? record.alignment : size;
-    const addr = punningMem ? punningMem.addresses[name] : (top = floorDiv(top - size, alignment) * alignment);
-    if (record) {
-      variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
-    } else {
-      variables.push(
-        scalar(
-          name,
-          addr,
-          size,
-          declaration.pointer ? 'ptr' : 'int',
-          color,
-          types || punning ? declaration.type : null,
-          typeof declaration.shape === 'number'
-        )
-      );
-    }
-  }
+  const { variables, references } = laidOut(statements, records, punningMem, types || punning, ascending);
   if (
     bits &&
     (Object.keys(references).length > 0 ||
@@ -3643,7 +3939,7 @@ export function traceWithFrontend(source: string, options: TraceOptions): Execut
     throw new Unsupported('a snippet of only struct definitions has nothing to step through');
   }
   const hasRefs = Object.keys(references).length > 0;
-  const renderer = new Renderer(addresses, leaves(variables), hasRefs, types);
+  const renderer = new Renderer(addresses, leaves(variables), storageSizes(variables), hasRefs, types);
   let previous: State = {};
   for (let line = 0; line < shown.length; line++) {
     const [statement, after] = shown[line];

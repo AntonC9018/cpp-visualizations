@@ -3,6 +3,7 @@ import { codeName } from '../core/arrays.ts';
 import type {
   AddrOperation,
   ExecutionTrace,
+  Scaling,
   Span,
   TraceField,
   TraceOperation,
@@ -50,8 +51,29 @@ export const landing = (op: WalkingOperation): number => memoryWalk(walkOf(op), 
  */
 const opening = new WeakSet<TraceOperation>();
 
-/** When an operation's own animation starts: after its operator lights, for the first conversion. */
-export const lead = (op: TraceOperation): number => (opening.has(op) ? T.operator : 0);
+/** The scaling of pointer arithmetic that an operation is a step of, if it is one. */
+export const scalingOf = (op: TraceOperation | null): Scaling | null =>
+  op?.kind === 'eval' ? (op.scaling ?? null) : null;
+
+/** Whether `op` opens a scaling, `1` into `(1 × sizeof(int))`, which the pointee leads into. */
+export const opensScaling = (op: TraceOperation | null): op is Extract<TraceOperation, { kind: 'eval' }> =>
+  Boolean(scalingOf(op)) && op!.kind === 'eval' && op!.value.includes('sizeof(');
+
+/**
+ * When an operation's own animation starts: after its operator lights, for the first conversion,
+ * and after the pointee of the pointer type is highlighted, for the opening of a scaling.
+ */
+export const lead = (op: TraceOperation): number =>
+  opening.has(op) ? T.operator : opensScaling(op) ? T.pointee : 0;
+
+/**
+ * The cells a pointer's arc slides from as a computed address is written into it, by write:
+ * the pointer operand's target, recorded by `prepare`.
+ */
+const slides = new WeakMap<TraceOperation, string>();
+
+/** The cell a written pointer's arc slides from, if its value was computed from a pointer to it. */
+export const slideOf = (op: TraceOperation | null): string | null => (op && slides.get(op)) ?? null;
 
 /** Whether step `i` converts for the operator step `i - 1` converted for, as the second `a` of `a + a`. */
 export function continuesOperator(steps: TraceStep[], i: number): boolean {
@@ -101,9 +123,10 @@ export function arrival(op: TraceOperation): number {
 export function opSeconds(op: TraceOperation): number {
   if (op.kind === 'deref') return arrival(op) + Math.max(T.settle, 0.25 + 0.4);
   if (op.kind === 'convert') return arrival(op) + Math.max(T.settle, 0.2 + 0.65);
+  if (opensScaling(op)) return arrival(op) + 1.0;
   if (op.kind === 'alloc' || op.kind === 'call') return arrival(op) + 0.45;
   if (op.kind === 'return') return arrival(op) + T.alloc;
-  return arrival(op) + T.settle + (stores(op) ? 0.5 : 0);
+  return arrival(op) + T.settle + (stores(op) ? 0.5 : 0) + (slides.has(op) ? T.slide : 0);
 }
 
 /**
@@ -308,6 +331,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
   };
   const continuations = model.steps.map((_, j) => continuation(model, j));
   recordShortWalks(model, continuations);
+  recordSlides(model);
   model.steps.forEach((step, i) => {
     if (step.op?.kind === 'convert' && step.op.operator && !continuesOperator(model.steps, i)) opening.add(step.op);
   });
@@ -351,6 +375,27 @@ function recordShortWalks(m: PreparedModel, continuations: number[]): void {
 }
 
 /**
+ * The pointer writes whose value a sum computed, as `p = p + 1`: the arc slides from the cell
+ * the sum's pointer operand pointed at, where it stood in the pane as the sum opened.
+ */
+function recordSlides(m: PreparedModel): void {
+  m.steps.forEach((step, j) => {
+    const op = step.op;
+    if (op?.kind !== 'write' || !m.leaves.some(leaf => leaf.name === op.name && leaf.kind === 'ptr')) return;
+    const same = statementSteps(m.steps, j);
+    const sum = same
+      .filter(k => k < j && opensScaling(m.steps[k].op) && scalingOf(m.steps[k].op)!.pointers.length === 1)
+      .at(-1);
+    if (sum === undefined) return;
+    // A dereference or read after the scaling means the written pointer did not come from the sum.
+    if (same.some(k => k > sum && k < j && (m.steps[k].op?.kind === 'deref' || m.steps[k].op?.kind === 'read'))) return;
+    const address = Number(m.steps[sum - 1].pane.slice(...scalingOf(m.steps[sum].op)!.pointers[0]));
+    const from = m.leaves.find(leaf => leaf.address === address && leaf.kind !== 'struct')?.name;
+    if (from && from !== step.targets[op.name]) slides.set(op, from);
+  });
+}
+
+/**
  * A type's colour follows from its name, so it is the same in every example: `int` has the
  * first, and two types that would share one in a trace take neighbouring colours.
  */
@@ -360,6 +405,8 @@ function typeColours(trace: ExecutionTrace): Map<string, number> {
       'int',
       ...trace.variables.map(variable => variable.type),
       ...trace.steps.flatMap(step => (step.types ?? []).map(part => part.type)),
+      // Labelled over the pane through a scaling, even without types.
+      ...trace.steps.map(step => scalingOf(step.op)?.type),
     ].filter((type): type is string => Boolean(type))
   );
   const colours = new Map<string, number>();
@@ -520,7 +567,7 @@ function litAt(m: PreparedModel, i: number): Set<string> {
     if (j === i || !handsOn) names.push(name);
   }
   const op = m.steps[i].op;
-  if (op?.kind === 'deref') names.push(op.via);
+  if (op?.kind === 'deref' && op.via) names.push(op.via);
   const shown = new Set(tops);
   for (const leaf of m.leaves) {
     if (!tops.has(topOf(leaf))) continue;

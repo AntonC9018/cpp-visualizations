@@ -169,8 +169,8 @@ a value may only change from `null` to `"?"` (a declaration).
 | --- | --- | --- |
 | `read` | `name`, `value`, `span`, optional `compound` and `grouped` | `name`'s value replaces `span` of the previous pane. |
 | `addr` | `name`, `value`, `span` | `&name`, at `span`, becomes the address `value`. |
-| `deref` | `target`, `via`, `span` | `*…` at `span` becomes `target`, which `via` pointed to. |
-| `eval` | `value`, `span` | An operator, parentheses or `{}` at `span` reduce to `value`. |
+| `deref` | `target`, `span`, optional `via` and `outside` | `*…` at `span` becomes `target`, which `via` pointed to. |
+| `eval` | `value`, `span`, optional `scaling` | An operator, parentheses or `{}` at `span` reduce to `value`. |
 | `write` | `name`, `value`, `span`, `destination` | `value` (at `span`) is stored in `name`. |
 | `print` | `value`, `span` | `value` (at `span`) is appended to `stdout`. |
 | `bind` | `name`, `target`, `span`, `destination` | The reference `name` (at `destination`) is bound to `target` (at `span`). |
@@ -202,6 +202,15 @@ a value may only change from `null` to `"?"` (a declaration).
   the little-endian byte slice `[addr, addr + pun.size)` against `pun.type`, so a punned write's
   operand need not equal `name`'s resulting cell value), and an `addr` value is the
   address of `name`. A dereference's `target` is `via`'s target or one of its fields.
+- A `deref` without `via` dereferences a computed address: its `span` covers `*76`, and 76 is
+  `target`'s address. With `outside`, the address lies past the array it was computed from, and
+  the access is undefined: `target` only happens to be there.
+- A pointer may hold the address just past a cell with no target, one past the end of an array.
+- Pointer arithmetic counts in elements, and the pane scales it in `eval` steps with `scaling`
+  (`type`, the pointer operands' type, and `pointers`, their addresses' spans in the previous
+  pane): `72 + 1` → `72 + (1 × sizeof(int))` → `72 + (1 × 4)` → `72 + 4` → `76`, and
+  `100 - 96` → `(100 - 96) / sizeof(int)` → `(100 - 96) / 4` → `4 / 4` → `1`. The
+  parentheses of `*(p + 1)` drop with the last sum: `*(72 + 4)` → `*76`.
 
 The double-pointer fixture shows a full reduction: `**pp = 7` → `**72 = 7` (read) → `*p = 7`
 (deref) → `*64 = 7` (read) → `a = 7` (deref) → write.

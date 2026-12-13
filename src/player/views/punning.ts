@@ -370,7 +370,7 @@ function punningArrows(
   if (sim.activePun) activeArcPtrs.add(sim.activePun.pun.via);
   if (sim.storeAfterPunRead) activeArcPtrs.add(sim.storeAfterPunRead.pun.via);
   if (op?.kind === 'write' && punNames.has(op.name)) activeArcPtrs.add(op.name);
-  if (op?.kind === 'deref' && punNames.has(op.via)) activeArcPtrs.add(op.via);
+  if (op?.kind === 'deref' && op.via && punNames.has(op.via)) activeArcPtrs.add(op.via);
   return routedArrows(c, {
     posOf,
     byteW,

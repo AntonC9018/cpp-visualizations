@@ -1,7 +1,7 @@
 // Write `demo.html`: the player inside a lesson-like page, for checking the engine locally.
 //
-// It traces a few examples from `en/labs/cpp/02_variables.md`, `03_numeric_conversions.md` and
-// `04_pointer.md` with the compiler-backed tracer and adds the pointer and struct fixtures. Each player sits in a
+// It traces a few examples from `en/labs/cpp/02_variables.md`, `03_numeric_conversions.md`,
+// `04_pointer.md` and `11_pointer_arithmetic.md` with the compiler-backed tracer and adds the pointer and struct fixtures. Each player sits in a
 // collapsed `<details>`, as on the site; the buttons in the header switch `<html data-theme>`
 // and `lang`, as Starlight does.
 // Run from the course root, inside the default shell (Clang):
@@ -61,6 +61,23 @@ const CONVERSION_EXAMPLES: Record<string, string> = {
   'Sign extension': 'int8_t a{ -3 };\nint b{ static_cast<int>(a) };\n',
   'Promotion before arithmetic, and two-byte integers':
     'uint8_t a{ 200 };\nint16_t s{ -2 };\nuint16_t u = s;\nlong sum = a + u;\nstd::cout << sum << std::endl;\n',
+};
+
+// Lesson 11: moving a pointer, dereferencing a computed address, subtracting pointers, and
+// writing past an array; traced with types and without.
+const POINTER_ARITHMETIC_EXAMPLES: Record<string, string> = {
+  'Moving a pointer by 1': 'std::array<int, 2> arr{};\nint* p = &arr[0];\np = p + 1;\n*p = 2;\n',
+  'Accessing an array element through an expression':
+    'std::array<int, 2> arr{};\nint* p = &arr[0];\n*(p + 1) = 6;\nstd::cout << *p << std::endl;\n',
+  'Subtracting pointers':
+    'std::array<int, 2> arr{};\nint* pStart = &arr[0];\nint* p = pStart + 1;\n' +
+    'ptrdiff_t x = p - pStart;\nptrdiff_t x1 = pStart - p;\n',
+  'Subtracting byte-element pointers':
+    'std::array<uint8_t, 5> arr{};\nuint8_t* first{ &arr[0] };\nuint8_t* last{ &arr[4] };\n' +
+    'ptrdiff_t distance{ last - first };\n',
+  'Writing past an array':
+    'std::array<int, 2> arr{};\nint neighbor{ 6 };\nint* past{ arr.data() + arr.size() };\n*past = 7;\n' +
+    'std::cout << neighbor << std::endl;\n',
 };
 
 const PAGE = `<!doctype html>
@@ -147,6 +164,9 @@ export function renderDemoHtml(): string {
   }
   for (const [title, source] of Object.entries({ ...TYPE_EXAMPLES, ...CONVERSION_EXAMPLES })) {
     traces.push([title, trace(source, { types: true })]);
+  }
+  for (const [title, source] of Object.entries(POINTER_ARITHMETIC_EXAMPLES)) {
+    traces.push([title, trace(source)], [`${title}, with types`, trace(source, { types: true })]);
   }
   const fixturesDir = join(PLAYER_DIR, 'fixtures');
   const files = readdirSync(fixturesDir)

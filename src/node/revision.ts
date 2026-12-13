@@ -29,6 +29,7 @@ export const TRACER_SOURCES = [
   'src/core/trace_format.ts',
   'src/core/records.ts',
   'src/core/layout.ts',
+  'src/core/pointer_arithmetic.ts',
   'src/core/tracing.ts',
   'src/core/settings.ts',
   'src/core/snippet.ts',
