@@ -272,7 +272,8 @@ function ghosts(c: SceneContext): string {
     if (fresh) {
       markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
     }
-    const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
+    const maxSize = Math.max(26, Math.round(leaf.h * 0.38));
+    const size = Math.min(maxSize, (leaf.w - 14) / (value.length * 0.6));
     return markup +
       `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
       `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
@@ -365,7 +366,7 @@ function cells(raw: SceneContext): string {
   const appearing = { ...c, g: only(c.g, fresh), op: null };
   const begin = c.op?.kind === 'enter' ? JUMP.end - 0.2 : 0.3;
   return (
-    gaps(c, CELL) +
+    gaps(c, c.g.leaves[0]?.h ?? CELL) +
     drawn(old) +
     `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` +
     paramHighlights(c) +
@@ -583,7 +584,7 @@ function implicitReturnGeom(c: SceneContext): ImplicitReturnPill | null {
   const size = CODE_SIZE * 0.7;
   const w = label.length * size * 0.6 + 16;
   const x = codeX(g, frame.end, 0) + 4 * CODE_CHAR;
-  const y = g.lineY(frame.end) - CODE_SIZE - 14;
+  const y = g.lineY(frame.end) - size - 5;
   return { x, y, w, size, label };
 }
 

@@ -7,6 +7,7 @@ import {
   CODE_CHAR,
   CODE_GUTTER,
   CODE_SIZE,
+  LINE,
   PANE_MAX,
   PANE_MIN,
   FIELD_COLOURS,
@@ -133,10 +134,14 @@ export interface LayoutConfig {
   minCodePx?: number;
   /** Target CSS px code font size when wrapping long source lines. */
   targetCodePx?: number;
-  /** Expand small stacked flush byte cells (up to 170u wide / 108u tall). Defaults to true below 580px. */
+  /** Expand small stacked cells (flush up to 170u×108u, boxed up to 48u/byte×88u). Defaults to true below 580px. */
   expandStackedCells?: boolean;
   /** Wrap stacked flush memory when total bytes exceed this count (defaults to 10 below 580px). */
   wrapFlushAbove?: number;
+  /** Minimum SVG stage width in SVG units for stacked layouts. */
+  minWidth?: number;
+  /** Vertical spacing between source lines in SVG units (defaults to 56). */
+  codeLineHeight?: number;
 }
 
 /** What a view changes about the default geometry (see `views.ts`). */
@@ -182,6 +187,10 @@ export interface GeometryOptions {
   minBytePx?: number;
   /** Explicit byte-count threshold above which stacked flush memory wraps onto balanced rows. */
   wrapFlushAbove?: number;
+  /** Minimum SVG stage width in SVG units for stacked layouts. */
+  minWidth?: number;
+  /** Vertical spacing between source lines in SVG units (defaults to 56). */
+  codeLineHeight?: number;
   /**
    * The options for a drawing squeezed horizontally by a factor in `[minSqueeze, 1]`, when the
    * view can squeeze: a drawing too wide for its container then squeezes before it shrinks.
@@ -865,7 +874,10 @@ function arrange(
   const gap = flush ? 0 : GAP;
   const minByteWidth = options.minByteWidth ?? 0;
   const isStruct = (c: { fields?: unknown }): c is PlacedGroup => Boolean(c.fields);
-  const unwrapped = codeLayout(m.source);
+  const lineHeight = options.codeLineHeight !== undefined
+    ? Math.max(36, Math.min(LINE, options.codeLineHeight))
+    : LINE;
+  const unwrapped = codeLayout(m.source, Infinity, lineHeight);
   const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
   // Preserve the natural line when it fits near the target size in CSS pixels.
   const targetCodeSize = targetCodePx(stacked, viewport, options);
@@ -875,25 +887,32 @@ function arrange(
     stacked && viewport > 0 && effectiveMaxScale
       ? Math.max(0, viewport / effectiveMaxScale - 2 * MARGIN - STACK_TETHER_WIDTH)
       : 0;
+  const minStackedColumnW =
+    stacked && options.minWidth !== undefined && options.minWidth > 0
+      ? Math.max(0, options.minWidth - 2 * MARGIN - STACK_TETHER_WIDTH)
+      : 0;
   const codeByColumns = new Map<number, ReturnType<typeof codeLayout>>();
   const fitCode = (budget: number) => {
     if (unwrapped.width <= budget + CODE_CHAR) return unwrapped;
     const columns = columnsForCode(budget);
     let layout = codeByColumns.get(columns);
     if (!layout) {
-      layout = codeLayout(m.source, columns);
+      layout = codeLayout(m.source, columns, lineHeight);
       codeByColumns.set(columns, layout);
     }
     return layout;
   };
-  const stackedCodeBudget = canvasBudget - 2 * MARGIN - STACK_TETHER_WIDTH;
+  const stackedCodeBudget = Math.max(minStackedColumnW, canvasBudget - 2 * MARGIN - STACK_TETHER_WIDTH);
   const initialCode = stacked ? fitCode(options.codeBudget ?? stackedCodeBudget) : unwrapped;
   const besideCode =
     stacked || !Number.isFinite(canvasBudget) ? 0 : canvasBudget - unwrapped.width - COLUMN_GAP - 2 * MARGIN;
 
   const widest = flush
     ? Math.max(minByteWidth, narrowStacked ? FLUSH_MAX_BYTE : FLUSH_BASE_BYTE)
-    : Math.max(minByteWidth, m.leaves.some(leaf => leaf.size < 4) ? NARROW_BYTE : MAX_BYTE);
+    : Math.max(
+        minByteWidth,
+        narrowStacked || m.leaves.some(leaf => leaf.size < 4) ? NARROW_BYTE : MAX_BYTE
+      );
   const rise = m.rise;
   const structs = m.groups.length > 0;
   const paneChars = Math.max(...m.steps.map(step => step.pane.length));
@@ -991,9 +1010,10 @@ function arrange(
     // The pane's text shrinks (down to PANE_MIN) rather than widen the drawing past what
     // memory and the other parts need: a long pane line otherwise shrinks code and memory too.
     const natural = place(byteFor(MEMORY_WIDTH)).width;
+    const paneRoom = Math.max(360, natural + 48, minStackedColumnW);
     const paneSize = Math.max(
       PANE_MIN,
-      Math.min(PANE_MAX, Math.floor((Math.max(360, natural + 48) - 48) / (paneChars * CHAR)))
+      Math.min(PANE_MAX, Math.floor((paneRoom - 48) / (paneChars * CHAR)))
     );
     const paneChar = paneSize * CHAR;
     const labelExtent = paneLabelExtent(m, paneChar);
@@ -1001,6 +1021,7 @@ function arrange(
     const others = Math.max(
       360,
       options.minColumnWidth ?? 0,
+      minStackedColumnW,
       paneChars * paneChar + 48,
       labelExtent.right + 24 - PANE_LABEL_LEFT,
       (P.outputLabel.length + 1) * 26 * CHAR + outputChars * paneChar + 48,
@@ -1120,7 +1141,9 @@ function arrange(
           options.maxCellHeight,
           Math.max(baseCellH, Math.round(baseCellH + (chosen.byte - FLUSH_BASE_BYTE) * 0.25))
         )
-      : baseCellH;
+      : narrowStacked && !flush
+        ? Math.min(88, Math.max(76, Math.round(baseCellH + Math.max(0, chosen.byte - 20) * 0.85)))
+        : baseCellH;
 
   const placeBox = <T extends ModelLeaf | ModelGroup>(
     memX: number,
@@ -1223,11 +1246,11 @@ function arrange(
   }
   const rowY = (name: string): number => rowOffsets[rowOf.get(name.split('.')[0]) ?? 0] ?? 0;
   const lastExtraBottom = rowExtraBottom(extraRows);
-  const paneGap = stacked ? (lastExtraBottom > 0 ? 16 : flush ? 22 : 40) : 56;
+  const paneGap = stacked ? (lastExtraBottom > 0 ? 16 : flush ? 22 : stackH > 0 ? 22 : 28) : 56;
   const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap + stackH;
   const paneH = 76 + labelRise + extraPaneHeight;
   const paneFoot = options.paneFoot ?? 0;
-  const outputTop = paneTop + paneH + paneFoot + (stacked && flush ? 46 : 60);
+  const outputTop = paneTop + paneH + paneFoot + (stacked ? 46 : 60);
   const columnH = outputLines.length
     ? outputTop + (outputLines.length - 1) * 36 + 14
     : paneTop + paneH + paneFoot;
@@ -1274,7 +1297,8 @@ function arrange(
   const below = pane.y - paneGap;
   const out: [number, number] = [columnX + 24, columnY + outputTop];
   const code: PlacedRect = { x: codeX, y: codeY, w: codeW, h: codeH };
-  const codeRows = placeCodeRows(rows, code.y + 50);
+  const firstCodeY = code.y + (lineHeight < LINE ? Math.round(50 - (LINE - lineHeight) * 0.4) : 50);
+  const codeRows = placeCodeRows(rows, firstCodeY, lineHeight);
   const lineY = (i: number): number => codeRows[i][0].y;
   const gaps: Gap[] = placed.gaps.map(([x, w, row, frame]) =>
     frame === undefined

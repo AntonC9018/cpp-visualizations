@@ -3143,3 +3143,72 @@ test('pointer arithmetic highlights pointee without resizing pill on a phone, sl
   );
   assert.equal(budgetOk, true, 'opening scaling animations complete within stepDuration when hold is 0');
 });
+
+test('narrow stacked boxed layouts expand memory cells, honour minWidth natively, and compact codeLineHeight', async () => {
+  const ctx = await browser!.newContext({ viewport: { width: 540, height: 960 } });
+  const narrow = await ctx.newPage();
+  try {
+    const src = [
+      '#include <iostream>',
+      'void swap(int a, int b) {',
+      '    int t = a;',
+      '    a = b;',
+      '    b = t;',
+      '}',
+      'int main() {',
+      '    int a{ 1 };',
+      '    int b{ 9 };',
+      '    swap(a, b);',
+      '    std::cout << a << std::endl;',
+      '}',
+    ].join('\n');
+    const traced = traceSource(src);
+    const passIdx = traced.steps.findIndex(s => s.op?.kind === 'pass' && s.op.name.startsWith('b@'));
+    assert.ok(passIdx > 0, 'trace has pass step for second parameter');
+    const passOp = traced.steps[passIdx].op as { kind: 'pass'; name: string };
+    const html = `<!doctype html><html lang="en" data-theme="dark"><head><style>${read('player.css')}</style></head><body>` +
+      `<div class="course-visualization" style="width:496px" data-cv-min-width="860" data-cv-line-height="44">` +
+      `<script type="application/json">${JSON.stringify(traced).replace(/</g, '\\u003c')}</script></div>` +
+      `<script>${read('player.js')}</script></body></html>`;
+    await narrow.setContent(html);
+    await narrow.evaluate(() => window.CourseVisualization!.scan());
+    await narrow.waitForSelector('.cv-player svg');
+
+    const report = await narrow.evaluate(([idx, paramName, lastLine]) => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+      const g = p.g;
+      p.inspect(idx, 0.2);
+      const cell = g.box(paramName)!;
+      const motion = p.svg.querySelector('animateMotion');
+      const path = motion?.getAttribute('path') ?? '';
+      const nums = path.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+      const endX = nums.at(-2) ?? NaN;
+      const endY = nums.at(-1) ?? NaN;
+      p.settle(p.m.steps.length - 1);
+      const pill = [...p.svg.querySelectorAll('text')].find(t => t.textContent === 'return 0;');
+      const lastLineY = g.lineY(lastLine);
+      return {
+        stacked: g.stacked,
+        width: g.width,
+        byteWidth: g.byteWidth,
+        cellH: g.leaves[0].h,
+        lineStep: g.lineY(1) - g.lineY(0),
+        endDx: Math.abs(endX - (cell.x + cell.w / 2)),
+        endDy: Math.abs(endY - (cell.y + cell.h / 2)),
+        pillY: pill ? Number(pill.getAttribute('y')) : NaN,
+        lastLineY,
+      };
+    }, [passIdx, passOp.name, traced.source.length - 1] as const);
+
+    assert.equal(report.stacked, true);
+    assert.ok(report.width >= 859, `minWidth applied natively (got ${report.width})`);
+    assert.ok(report.byteWidth > 28, `stacked boxed byteWidth expands past 28 (got ${report.byteWidth})`);
+    assert.ok(report.cellH > 64, `stacked boxed cell height expands past 64 (got ${report.cellH})`);
+    assert.equal(report.lineStep, 44, 'codeLineHeight sets line spacing');
+    assert.ok(report.endDx < 1 && report.endDy < 1, `pass flight lands on parameter centre (dx=${report.endDx}, dy=${report.endDy})`);
+    assert.ok(Math.abs(report.pillY - report.lastLineY) < 10, `implicit return sits inline with closing brace (pillY=${report.pillY}, lastLineY=${report.lastLineY})`);
+  } finally {
+    await narrow.close();
+    await ctx.close();
+  }
+});

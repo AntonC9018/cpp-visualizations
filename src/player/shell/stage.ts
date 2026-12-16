@@ -73,6 +73,10 @@ export function readHostLayoutConfig(host: HTMLElement): LayoutConfig {
   if (expand !== undefined) cfg.expandStackedCells = expand;
   const wrapAbove = parsePositiveNumber(ds.cvWrapFlushAbove);
   if (wrapAbove !== undefined) cfg.wrapFlushAbove = Math.floor(wrapAbove);
+  const minWidth = parsePositiveNumber(ds.cvMinWidth);
+  if (minWidth !== undefined) cfg.minWidth = minWidth;
+  const codeLineHeight = parsePositiveNumber(ds.cvLineHeight);
+  if (codeLineHeight !== undefined) cfg.codeLineHeight = codeLineHeight;
   return cfg;
 }
 
@@ -233,6 +237,8 @@ export class Stage {
       ...(cfg.expandStackedCells !== undefined ? { expandStackedCells: cfg.expandStackedCells } : {}),
       ...(cfg.minBytePx !== undefined ? { minBytePx: cfg.minBytePx } : {}),
       ...(cfg.wrapFlushAbove !== undefined ? { wrapFlushAbove: cfg.wrapFlushAbove } : {}),
+      ...(cfg.minWidth !== undefined ? { minWidth: cfg.minWidth } : {}),
+      ...(cfg.codeLineHeight !== undefined ? { codeLineHeight: cfg.codeLineHeight } : {}),
     };
     const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
     const sideMaxScale = cfg.maxScale ?? view.sizing.maxScale;

@@ -72,7 +72,7 @@ export function transfers(c: SceneContext): string {
       c,
       op.value,
       P.read,
-      `M ${p(sx, sy)} C ${p(side, sy)}, ${p(side, cell.y + CELL)}, ${p(side, below)} ` +
+      `M ${p(sx, sy)} C ${p(side, sy)}, ${p(side, cell.y + cell.h)}, ${p(side, below)} ` +
         `C ${p(side, ty)}, ${p(dx, ty - 60)}, ${p(dx, ty)}`,
       begin,
       T.travel,

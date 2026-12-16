@@ -1733,14 +1733,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   const CONTINUATION = 33;
   const CODE_INSET = CODE_GUTTER + 30;
-  function codeLayout(source, columns = Infinity) {
+  function codeLayout(source, columns = Infinity, lineHeight = LINE) {
     const rows = source.map((line) => wrapLine(line, columns));
     const longest = Math.max(...rows.flatMap((line) => line.map((row) => row.end - row.start + row.indent)));
     const continuations = rows.reduce((count, line) => count + line.length - 1, 0);
+    const pad = lineHeight < LINE ? Math.round(44 - (LINE - lineHeight) * 0.6) : 44;
     return {
       rows,
       width: Math.max(300, CODE_INSET + longest * CODE_CHAR),
-      height: 44 + source.length * LINE + continuations * CONTINUATION
+      height: pad + source.length * lineHeight + continuations * CONTINUATION
     };
   }
   function columnsForCode(width) {
@@ -1749,11 +1750,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function budgetForColumns(columns) {
     return CODE_INSET + columns * CODE_CHAR;
   }
-  function placeCodeRows(rows, firstY) {
+  function placeCodeRows(rows, firstY, lineHeight = LINE) {
     let y = firstY;
     return rows.map((line) => line.map((row, i) => {
       const placed = { ...row, y };
-      y += i + 1 < line.length ? CONTINUATION : LINE;
+      y += i + 1 < line.length ? CONTINUATION : lineHeight;
       return placed;
     }));
   }
@@ -2181,27 +2182,32 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const gap = flush ? 0 : GAP;
     const minByteWidth = options.minByteWidth ?? 0;
     const isStruct = (c) => Boolean(c.fields);
-    const unwrapped = codeLayout(m.source);
+    const lineHeight = options.codeLineHeight !== void 0 ? Math.max(36, Math.min(LINE, options.codeLineHeight)) : LINE;
+    const unwrapped = codeLayout(m.source, Infinity, lineHeight);
     const narrowStacked = stacked && (options.expandStackedCells ?? (viewport > 0 && viewport < NARROW_STACK_BELOW));
     const targetCodeSize = targetCodePx(stacked, viewport, options);
     const canvasBudget = viewport > 0 ? viewport * CODE_SIZE / targetCodeSize : Infinity;
     const effectiveMaxScale = options.maxScale;
     const stackedColumnCap = stacked && viewport > 0 && effectiveMaxScale ? Math.max(0, viewport / effectiveMaxScale - 2 * MARGIN - STACK_TETHER_WIDTH) : 0;
+    const minStackedColumnW = stacked && options.minWidth !== void 0 && options.minWidth > 0 ? Math.max(0, options.minWidth - 2 * MARGIN - STACK_TETHER_WIDTH) : 0;
     const codeByColumns = /* @__PURE__ */ new Map();
     const fitCode = (budget) => {
       if (unwrapped.width <= budget + CODE_CHAR) return unwrapped;
       const columns = columnsForCode(budget);
       let layout = codeByColumns.get(columns);
       if (!layout) {
-        layout = codeLayout(m.source, columns);
+        layout = codeLayout(m.source, columns, lineHeight);
         codeByColumns.set(columns, layout);
       }
       return layout;
     };
-    const stackedCodeBudget = canvasBudget - 2 * MARGIN - STACK_TETHER_WIDTH;
+    const stackedCodeBudget = Math.max(minStackedColumnW, canvasBudget - 2 * MARGIN - STACK_TETHER_WIDTH);
     const initialCode = stacked ? fitCode(options.codeBudget ?? stackedCodeBudget) : unwrapped;
     const besideCode = stacked || !Number.isFinite(canvasBudget) ? 0 : canvasBudget - unwrapped.width - COLUMN_GAP - 2 * MARGIN;
-    const widest = flush ? Math.max(minByteWidth, narrowStacked ? FLUSH_MAX_BYTE : FLUSH_BASE_BYTE) : Math.max(minByteWidth, m.leaves.some((leaf) => leaf.size < 4) ? NARROW_BYTE : MAX_BYTE);
+    const widest = flush ? Math.max(minByteWidth, narrowStacked ? FLUSH_MAX_BYTE : FLUSH_BASE_BYTE) : Math.max(
+      minByteWidth,
+      narrowStacked || m.leaves.some((leaf) => leaf.size < 4) ? NARROW_BYTE : MAX_BYTE
+    );
     const rise = m.rise;
     const structs = m.groups.length > 0;
     const paneChars = Math.max(...m.steps.map((step) => step.pane.length));
@@ -2267,15 +2273,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         )
       );
       const natural = place(byteFor(MEMORY_WIDTH)).width;
+      const paneRoom = Math.max(360, natural + 48, minStackedColumnW);
       const paneSize = Math.max(
         PANE_MIN,
-        Math.min(PANE_MAX, Math.floor((Math.max(360, natural + 48) - 48) / (paneChars * CHAR)))
+        Math.min(PANE_MAX, Math.floor((paneRoom - 48) / (paneChars * CHAR)))
       );
       const paneChar = paneSize * CHAR;
       const labelExtent2 = paneLabelExtent(m, paneChar);
       const others = Math.max(
         360,
         options.minColumnWidth ?? 0,
+        minStackedColumnW,
         paneChars * paneChar + 48,
         labelExtent2.right + 24 - PANE_LABEL_LEFT,
         (P.outputLabel.length + 1) * 26 * CHAR + outputChars * paneChar + 48,
@@ -2369,7 +2377,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const cellH = narrowStacked && flush && options.maxCellHeight && options.maxCellHeight > baseCellH ? Math.min(
       options.maxCellHeight,
       Math.max(baseCellH, Math.round(baseCellH + (chosen.byte - FLUSH_BASE_BYTE) * 0.25))
-    ) : baseCellH;
+    ) : narrowStacked && !flush ? Math.min(88, Math.max(76, Math.round(baseCellH + Math.max(0, chosen.byte - 20) * 0.85))) : baseCellH;
     const placeBox = (memX2, memY2, c, rowOffset) => {
       const span = placed.spans.get(c.name);
       return {
@@ -2461,11 +2469,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     }
     const rowY = (name) => rowOffsets[rowOf.get(name.split(".")[0]) ?? 0] ?? 0;
     const lastExtraBottom = rowExtraBottom(extraRows);
-    const paneGap = stacked ? lastExtraBottom > 0 ? 16 : flush ? 22 : 40 : 56;
+    const paneGap = stacked ? lastExtraBottom > 0 ? 16 : flush ? 22 : stackH > 0 ? 22 : 28 : 56;
     const paneTop = room + rowOffsets[extraRows] + rowFoot(extraRows) + paneGap + stackH;
     const paneH = 76 + labelRise + extraPaneHeight;
     const paneFoot = options.paneFoot ?? 0;
-    const outputTop = paneTop + paneH + paneFoot + (stacked && flush ? 46 : 60);
+    const outputTop = paneTop + paneH + paneFoot + (stacked ? 46 : 60);
     const columnH = outputLines.length ? outputTop + (outputLines.length - 1) * 36 + 14 : paneTop + paneH + paneFoot;
     const codeH = shownCodeHeight(stacked, viewport, options, fullCodeH, rows.length, columnH, codeW, columnW);
     const codeX2 = MARGIN;
@@ -2503,7 +2511,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const below = pane2.y - paneGap;
     const out = [columnX + 24, columnY + outputTop];
     const code2 = { x: codeX2, y: codeY, w: codeW, h: codeH };
-    const codeRows = placeCodeRows(rows, code2.y + 50);
+    const firstCodeY = code2.y + (lineHeight < LINE ? Math.round(50 - (LINE - lineHeight) * 0.4) : 50);
+    const codeRows = placeCodeRows(rows, firstCodeY, lineHeight);
     const lineY = (i) => codeRows[i][0].y;
     const gaps2 = placed.gaps.map(
       ([x, w, row, frame]) => frame === void 0 ? [memX + x, w, memY + (rowOffsets[row] ?? row * pitch)] : [memX + x, w, memY + (rowOffsets[row] ?? row * pitch), frame]
@@ -2724,18 +2733,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     ).join("");
   }
   function memory$1(c) {
+    var _a;
     const { g, P, step, prev, op } = c;
     const values = fills(op) && prev ? prev.values : step.values;
     const at = op ? arrival(op) : 0;
     const writing = new Set(fills(op) ? g.cellsOf(op.name).map((l) => l.name) : []);
     const live = (l) => values[l.name] != null || writing.has(l.name);
     let out = "";
-    out += gaps(c, CELL);
+    out += gaps(c, ((_a = g.leaves[0]) == null ? void 0 : _a.h) ?? CELL);
     const arrays = new Set(g.groups.filter((s) => arrayType(s.type ?? "")).map((s) => s.name));
     const inArray = (name) => [...arrays].some((a) => name.startsWith(a + "."));
     const startsAt = (target, cell) => {
-      var _a;
-      return target === cell.name || cell.name.startsWith(target + ".") && ((_a = g.box(target)) == null ? void 0 : _a.address) === cell.address;
+      var _a2;
+      return target === cell.name || cell.name.startsWith(target + ".") && ((_a2 = g.box(target)) == null ? void 0 : _a2.address) === cell.address;
     };
     const pointed = (shown, cell) => Boolean(shown && Object.values(shown.targets).some((t) => startsAt(t, cell)));
     const taking = (i, cell) => {
@@ -2746,8 +2756,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       });
     };
     const startsVariable = (cell) => {
-      var _a;
-      return ((_a = g.box(cell.name.split(".")[0])) == null ? void 0 : _a.address) === cell.address;
+      var _a2;
+      return ((_a2 = g.box(cell.name.split(".")[0])) == null ? void 0 : _a2.address) === cell.address;
     };
     const addressOf = (cell, on) => {
       const label = text(cell.x + 3, cell.y - 12, cell.address, 16, on ? P.muted : P.grey);
@@ -2791,7 +2801,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         const shown = (value) => {
           const display = typeof value === "number" ? displayNumber(value, cell.floating ? cell.size : null) : String(value);
           const length = display.length;
-          const size = Math.min(30, (cell.w - Math.min(12, cell.w / 5)) / (length * CHAR));
+          const maxSize = Math.max(30, Math.round(cell.h * 0.44));
+          const size = Math.min(maxSize, (cell.w - Math.min(12, cell.w / 5)) / (length * CHAR));
           return text(0, size / 3 + 1, display, round(size), value === "?" ? P.grey : P.fg, "middle");
         };
         markup += `<g transform="translate(${round(cell.x + cell.w / 2)} ${cell.y + cell.h / 2})"><g>` + (changing ? pulse(at - 0.2) : "");
@@ -3314,11 +3325,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function placeLineTargets(g, targets) {
     const rightInset = g.codeView ? 26 : 12;
     const targetWidth = Math.max(0, round(g.code.w - 12 - rightInset));
+    const step = g.codeRows.length > 1 ? g.lineY(1) - g.codeRows[0].at(-1).y : 56;
+    const baseH = Math.min(48, Math.max(32, Math.round(step - 4)));
+    const topOffset = Math.min(34, Math.round(baseH * 0.7));
     targets.forEach((target, i) => {
       target.setAttribute("x", String(g.code.x + 12));
-      target.setAttribute("y", String(g.lineY(i) - 34));
+      target.setAttribute("y", String(g.lineY(i) - topOffset));
       target.setAttribute("width", String(targetWidth));
-      target.setAttribute("height", String(48 + g.codeRows[i].at(-1).y - g.lineY(i)));
+      target.setAttribute("height", String(baseH + g.codeRows[i].at(-1).y - g.lineY(i)));
     });
   }
   const BYTE_CELL_HEIGHT = 88;
@@ -3752,7 +3766,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         c,
         op.value,
         P.read,
-        `M ${p(sx, sy)} C ${p(side, sy)}, ${p(side, cell.y + CELL)}, ${p(side, below)} C ${p(side, ty)}, ${p(dx, ty - 60)}, ${p(dx, ty)}`,
+        `M ${p(sx, sy)} C ${p(side, sy)}, ${p(side, cell.y + cell.h)}, ${p(side, below)} C ${p(side, ty)}, ${p(dx, ty - 60)}, ${p(dx, ty)}`,
         begin,
         T.travel,
         at
@@ -4563,7 +4577,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (fresh) {
         markup += `<rect x="${round(leaf.x + 6)}" y="${round(leaf.y + 6)}" width="${round(leaf.w - 12)}" height="${round(leaf.h - 12)}" fill="url(#${hatchId(c)})" opacity="0.6"/>`;
       }
-      const size = Math.min(26, (leaf.w - 14) / (value.length * 0.6));
+      const maxSize = Math.max(26, Math.round(leaf.h * 0.38));
+      const size = Math.min(maxSize, (leaf.w - 14) / (value.length * 0.6));
       return markup + `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
     };
     let out = "";
@@ -4619,7 +4634,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return `<g>${fade(1, 0, 0.4, 0.28)}` + gone.map((f) => stackFrame(prev, f, before.frames.get(f.id), false)).join("") + memory$1(held) + ghosts(held) + "</g>";
   }
   function cells(raw) {
-    var _a;
+    var _a, _b;
     const c = unghosted(raw);
     const prev = previousContext(c);
     const drawn = (part) => memory$1(part) + ghosts(part);
@@ -4629,7 +4644,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const old = { ...c, g: only(c.g, (name) => !fresh(name)) };
     const appearing = { ...c, g: only(c.g, fresh), op: null };
     const begin = ((_a = c.op) == null ? void 0 : _a.kind) === "enter" ? JUMP.end - 0.2 : 0.3;
-    return gaps(c, CELL) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` + paramHighlights(c) + undefinedRead(c);
+    return gaps(c, ((_b = c.g.leaves[0]) == null ? void 0 : _b.h) ?? CELL) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` + paramHighlights(c) + undefinedRead(c);
   }
   function frameParamBoxes(m, g, frame) {
     const frameParams = params(m);
@@ -4784,7 +4799,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const size = CODE_SIZE * 0.7;
     const w = label.length * size * 0.6 + 16;
     const x = codeX(g, frame.end, 0) + 4 * CODE_CHAR;
-    const y = g.lineY(frame.end) - CODE_SIZE - 14;
+    const y = g.lineY(frame.end) - size - 5;
     return { x, y, w, size, label };
   }
   function implicitReturn(c) {
@@ -6575,6 +6590,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (expand !== void 0) cfg.expandStackedCells = expand;
     const wrapAbove = parsePositiveNumber(ds.cvWrapFlushAbove);
     if (wrapAbove !== void 0) cfg.wrapFlushAbove = Math.floor(wrapAbove);
+    const minWidth = parsePositiveNumber(ds.cvMinWidth);
+    if (minWidth !== void 0) cfg.minWidth = minWidth;
+    const codeLineHeight = parsePositiveNumber(ds.cvLineHeight);
+    if (codeLineHeight !== void 0) cfg.codeLineHeight = codeLineHeight;
     return cfg;
   }
   function globalLayoutConfig() {
@@ -6701,7 +6720,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         ...cfg.targetCodePx !== void 0 ? { targetCodePx: cfg.targetCodePx } : {},
         ...cfg.expandStackedCells !== void 0 ? { expandStackedCells: cfg.expandStackedCells } : {},
         ...cfg.minBytePx !== void 0 ? { minBytePx: cfg.minBytePx } : {},
-        ...cfg.wrapFlushAbove !== void 0 ? { wrapFlushAbove: cfg.wrapFlushAbove } : {}
+        ...cfg.wrapFlushAbove !== void 0 ? { wrapFlushAbove: cfg.wrapFlushAbove } : {},
+        ...cfg.minWidth !== void 0 ? { minWidth: cfg.minWidth } : {},
+        ...cfg.codeLineHeight !== void 0 ? { codeLineHeight: cfg.codeLineHeight } : {}
       };
       const narrowContainer = width > 0 && width < NARROW_STACK_BELOW;
       const sideMaxScale = cfg.maxScale ?? view.sizing.maxScale;
