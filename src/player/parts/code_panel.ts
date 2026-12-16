@@ -178,10 +178,13 @@ export function lineTargets(m: PreparedModel, S: PlayerStrings): string {
 export function placeLineTargets(g: Geometry, targets: Element[]): void {
   const rightInset = g.codeView ? 26 : 12;
   const targetWidth = Math.max(0, round(g.code.w - 12 - rightInset));
+  const step = g.codeRows.length > 1 ? g.lineY(1) - g.codeRows[0].at(-1)!.y : 56;
+  const baseH = Math.min(48, Math.max(32, Math.round(step - 4)));
+  const topOffset = Math.min(34, Math.round(baseH * 0.7));
   targets.forEach((target, i) => {
     target.setAttribute('x', String(g.code.x + 12));
-    target.setAttribute('y', String(g.lineY(i) - 34));
+    target.setAttribute('y', String(g.lineY(i) - topOffset));
     target.setAttribute('width', String(targetWidth));
-    target.setAttribute('height', String(48 + g.codeRows[i].at(-1)!.y - g.lineY(i)));
+    target.setAttribute('height', String(baseH + g.codeRows[i].at(-1)!.y - g.lineY(i)));
   });
 }

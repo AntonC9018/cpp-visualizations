@@ -74,7 +74,7 @@ export function memory(c: SceneContext): string {
   const live = (l: { name: string }): boolean => values[l.name] != null || writing.has(l.name);
   let out = '';
 
-  out += gaps(c, CELL);
+  out += gaps(c, g.leaves[0]?.h ?? CELL);
   const arrays = new Set(g.groups.filter(s => arrayType(s.type ?? '')).map(s => s.name));
   const inArray = (name: string): boolean => [...arrays].some(a => name.startsWith(a + '.'));
   // An element shows its address while something points at it, or at what starts with it.
@@ -144,7 +144,8 @@ export function memory(c: SceneContext): string {
         const display =
           typeof value === 'number' ? displayNumber(value, cell.floating ? cell.size : null) : String(value);
         const length = display.length;
-        const size = Math.min(30, (cell.w - Math.min(12, cell.w / 5)) / (length * CHAR));
+        const maxSize = Math.max(30, Math.round(cell.h * 0.44));
+        const size = Math.min(maxSize, (cell.w - Math.min(12, cell.w / 5)) / (length * CHAR));
         return text(0, size / 3 + 1, display, round(size), value === '?' ? P.grey : P.fg, 'middle');
       };
       markup +=

@@ -60,14 +60,15 @@ function wrapLine(source: string, columns: number): SourceRow[] {
 const CONTINUATION = 33;
 const CODE_INSET = CODE_GUTTER + 30;
 
-export function codeLayout(source: string[], columns = Infinity) {
+export function codeLayout(source: string[], columns = Infinity, lineHeight = LINE) {
   const rows = source.map(line => wrapLine(line, columns));
   const longest = Math.max(...rows.flatMap(line => line.map(row => row.end - row.start + row.indent)));
   const continuations = rows.reduce((count, line) => count + line.length - 1, 0);
+  const pad = lineHeight < LINE ? Math.round(44 - (LINE - lineHeight) * 0.6) : 44;
   return {
     rows,
     width: Math.max(300, CODE_INSET + longest * CODE_CHAR),
-    height: 44 + source.length * LINE + continuations * CONTINUATION,
+    height: pad + source.length * lineHeight + continuations * CONTINUATION,
   };
 }
 
@@ -80,11 +81,11 @@ export function budgetForColumns(columns: number): number {
   return CODE_INSET + columns * CODE_CHAR;
 }
 
-export function placeCodeRows(rows: SourceRow[][], firstY: number): CodeRow[][] {
+export function placeCodeRows(rows: SourceRow[][], firstY: number, lineHeight = LINE): CodeRow[][] {
   let y = firstY;
   return rows.map(line => line.map((row, i) => {
     const placed = { ...row, y };
-    y += i + 1 < line.length ? CONTINUATION : LINE;
+    y += i + 1 < line.length ? CONTINUATION : lineHeight;
     return placed;
   }));
 }
