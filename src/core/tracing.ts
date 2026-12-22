@@ -726,7 +726,7 @@ class Reductions {
     const operand = this.convertedAt(copy, held, computation, left, spelled);
     const other = this.promoted(pending, read, spelled);
     if (group) this.reduceAt(group, right, { kind: 'eval', value: other, record: null });
-    const value = this.operate(resultType, operator, operand, other);
+    const value = this.operate(resultType, operator, operand, other, right);
     this.reduceAt(result, resultType, { kind: 'eval', value, record: null });
     return this.convertedAt(result, value, left, resultType);
   }
@@ -1287,7 +1287,7 @@ class Reductions {
         throw new Unsupported('arithmetic on an endian-dependent punned value is not supported');
       }
       this.exprTainted = prevTainted;
-      value = this.operate(node, node.opcode, left, right);
+      value = this.operate(node, node.opcode, left, right, children[1]);
     } else {
       throw new Unsupported(`unsupported expression: ${kind} ${node?.opcode ?? ''}`.trimEnd());
     }
@@ -1365,10 +1365,14 @@ class Reductions {
     throw new Unsupported(`only numeric arithmetic is supported, not ${typeSpelling(node) || 'this type'}`);
   }
 
-  /** `left operation right`, with Clang's usual arithmetic conversions already applied. */
-  private operate(node: AstNode, operation: string, left: number, right: number): number {
+  /**
+   * `left operation right`, with Clang's conversions already applied. The left operand has the
+   * type of the result; a shift count, `rightNode`, keeps a type of its own.
+   */
+  private operate(node: AstNode, operation: string, left: number, right: number, rightNode: AstNode): number {
     const type = this.numericType(node);
-    const expression = `${numberOperand(left, type)} ${operation} ${numberOperand(right, type)}`;
+    const expression =
+      `${numberOperand(left, type)} ${operation} ${numberOperand(right, this.numericType(rightNode))}`;
     let diagnostic = 'signed integer overflow is outside the timeline category';
     if (floatType(node, this.records)) {
       diagnostic = operation === '/' ? 'undefined floating-point division' : 'undefined floating-point arithmetic';
@@ -2265,6 +2269,10 @@ function analyzeCompound(
   const [r0] = bounds(right).map(toSource);
   const token = file.tokens.find(token => toSource(token.start) >= l1);
   const t0 = token ? toSource(token.start) : -1;
+  const alternative = written.slice(l1, r0).trim();
+  if (['and_eq', 'or_eq', 'xor_eq'].includes(alternative)) {
+    throw new Unsupported(`${alternative} is not supported; write ${spelling}`);
+  }
   if (t0 < 0 || t0 + spelling.length > r0 || written.slice(t0, t0 + spelling.length) !== spelling) {
     throw new Unsupported('macro-expanded statements are not supported');
   }

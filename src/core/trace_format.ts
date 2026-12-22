@@ -1300,7 +1300,8 @@ function checkReferenceOp(
 
 const DEREF_ADDR = /^\*\s*(?:\(\s*)?(\d+)(?:\s*\))?$/;
 
-function unwrapBalancedParens(text: string): string {
+/** `text` without the parentheses around all of it. */
+export function unwrapBalancedParens(text: string): string {
   let out = text.trim();
   while (out.startsWith('(') && out.endsWith(')')) {
     let depth = 0;

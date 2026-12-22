@@ -251,6 +251,7 @@ describe('ClangWasmParityTests', { skip: !existsSync(WASM_PATH) }, () => {
       'float f = 0.1f; double d = 0.1 + 0.2; float neg = -0.0f;',
       'int n=3; void* p=&n; int* q=static_cast<int*>(p); *q += 2;',
       'struct P { int x; }; P s{ 5 }; P* p{ &s }; p->x -= 2; short c = 1; c += 1; double d = 1; d *= c;',
+      'int a = 5; int b = ~a & 12 | 1 << 4 ^ 3; a <<= b & 3; b = -b >> 1; uint8_t c = 200; c |= 7;',
       'struct data { int x; };\nint main() {\n    data v{1};\n    v.x = v.x + 2;\n}',
       '#include <iostream>\n#include <array>\nint n = 1;\nstd::array a{n, 2};\n#include <cstdint>\nn += a[1];',
       '#if defined(COURSE_VIRTUAL_ARRAY_H)\nint n = 1;\n#else\nint n = 2;\n#endif\nstd::array a{n};',

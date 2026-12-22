@@ -6,7 +6,7 @@
 // significant bit left. Narrowing strikes out the dropped bytes; widening a signed value carries
 // its sign bit along arcs into the new bytes, and widening an unsigned one fades in zeros.
 import { type ByteValue, encodeBytes, hexByte, toBytesMSB } from '../../core/bytes.ts';
-import { type ExecutionTrace, convertOperand } from '../../core/trace_format.ts';
+import { type ExecutionTrace, convertOperand, unwrapBalancedParens } from '../../core/trace_format.ts';
 import { type Integer, integerLiteral, integerSpelled } from '../../core/integers.ts';
 import {
   BYTE_CELL_HEIGHT,
@@ -77,21 +77,24 @@ interface BitwiseOperation {
   operands: bigint[];
 }
 
-const BITWISE = /^\s*(?:(?<unary>~)|(?<left>[^\s&|^<>]+)\s*(?<binary><<|>>|[&|^]))\s*(?<right>[^\s&|^<>]+)\s*$/;
+const BITWISE =
+  /^(?:(?<unary>~|compl\b)|(?<left>[^\s&|^<>]+)\s*(?<binary><<|>>|[&|^]|\b(?:bitand|bitor|xor)\b))\s*(?<right>[^\s&|^<>]+)$/;
+/** The operators' alternative spellings. */
+const SYMBOL: Readonly<Record<string, string>> = { bitand: '&', bitor: '|', xor: '^', compl: '~' };
 
 /** The bitwise operator the step evaluates, if it is one. */
 function bitwiseOperation(prev: Step | null, step: Step): BitwiseOperation | null {
   if (step.op?.kind !== 'eval' || !prev) return null;
-  const written = prev.pane.slice(...step.op.span).trim().replace(/^\((.*)\)$/, '$1');
-  const match = written.match(BITWISE)?.groups;
+  const match = unwrapBalancedParens(prev.pane.slice(...step.op.span)).match(BITWISE)?.groups;
   if (!match) return null;
   const operands = [match.left, match.right].filter(text => text !== undefined).map(unwrappedLiteral);
   if (operands.includes(null)) return null;
-  return { operator: match.unary ?? match.binary, operands: operands as bigint[] };
+  const operator = match.unary ?? match.binary;
+  return { operator: SYMBOL[operator] ?? operator, operands: operands as bigint[] };
 }
 
 /** An operand's value; a negative one after a sign stands in parentheses. */
-const unwrappedLiteral = (text: string): bigint | null => integerLiteral(text.replace(/^\((.*)\)$/, '$1'));
+const unwrappedLiteral = (text: string): bigint | null => integerLiteral(unwrapBalancedParens(text));
 
 const isCombining = (operation: BitwiseOperation | null): boolean =>
   operation !== null && ['&', '|', '^'].includes(operation.operator);
@@ -168,7 +171,7 @@ function bitStepSeconds(m: PreparedModel, i: number): number {
   const { steps } = m;
   const step = steps[i];
   const op = step.op;
-  if (op && (op.kind === 'convert' || bitwiseOperation(steps[i - 1] ?? null, step) !== null)) {
+  if (op?.kind === 'convert') {
     const copies = signCopies(m, step);
     const signDone = copies > 0 ? arrival(op) + signSeconds(copies) : 0;
     return step.hold + Math.max(opSeconds(op), signDone);
@@ -261,7 +264,7 @@ const cardWidth = (b: Bench, bytes: number, label: string | number): number =>
   slotsWidth(b, bytes) + RESULT_GAP + labelWidth(label) + 2 * CARD_PAD_X;
 
 /** The least squeezed bench, down to `floor`, whose card fits `room`. */
-function fittedBench(bytes: number, label: string, room: number, floor: number): Bench {
+function fittedBench(bytes: number, label: string | number, room: number, floor: number): Bench {
   for (let squeeze = 1; squeeze > floor; squeeze -= 0.01) {
     const b = bench(squeeze);
     if (cardWidth(b, bytes, label) <= room) return b;
@@ -286,13 +289,21 @@ interface WorkbenchExtent {
   cardHeight: number;
 }
 
+/** Characters beside a stack of `values`: the longest of them after an operator or `= `. */
+const stackLabelChars = (values: readonly bigint[]): number =>
+  Math.max(...values.map(value => String(value).length)) + 2;
+
 const workbenchExtent = weakMemo<PreparedModel, WorkbenchExtent>(m => {
   const sizes = m.leaves.map(l => l.size);
   let labelChars = 0;
   let arcs = 0;
   let combines = false;
   for (const [i, step] of m.steps.entries()) {
-    combines ||= isCombining(bitwiseOperation(m.steps[i - 1] ?? null, step));
+    const operation = bitwiseOperation(m.steps[i - 1] ?? null, step);
+    if (operation && isCombining(operation)) {
+      combines = true;
+      labelChars = Math.max(labelChars, stackLabelChars(operation.operands));
+    }
     arcs = Math.max(arcs, signCopies(m, step));
     for (const part of step.types ?? []) sizes.push(integerOf(m, part.type).size);
     const { op } = step;
@@ -384,9 +395,10 @@ function workbenchInner(c: SceneContext): string {
   const label =
     act.kind === 'value' ? `= ${act.value}` : `→ ${act.afterVal}`;
   // The layout squeezed enough for the widest card; a narrower one squeezes only as it must.
-  const wb = fittedBench(byteCount, label, paneInnerW, g.squeeze);
+  const beside = act.kind === 'combine' ? stackLabelChars([...act.operands, act.afterVal]) : label;
+  const wb = fittedBench(byteCount, beside, paneInnerW, g.squeeze);
   const slotsW = slotsWidth(wb, byteCount);
-  const contentW = slotsW + RESULT_GAP + labelWidth(label);
+  const contentW = slotsW + RESULT_GAP + labelWidth(beside);
   const cardW = Math.min(paneInnerW, contentW + 2 * CARD_PAD_X);
   const cardX = g.tx + (paneInnerW - cardW) / 2;
   const startX = cardX + (cardW - contentW) / 2;

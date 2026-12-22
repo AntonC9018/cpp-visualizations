@@ -1011,6 +1011,24 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function variableKey(variable) {
     return variable.frame ? `${variable.name}@${variable.frame}` : variable.name;
   }
+  function unwrapBalancedParens(text2) {
+    let out = text2.trim();
+    while (out.startsWith("(") && out.endsWith(")")) {
+      let depth = 0;
+      let wrapsWhole = true;
+      for (let i = 0; i < out.length - 1; i++) {
+        if (out[i] === "(") depth++;
+        else if (out[i] === ")") depth--;
+        if (depth === 0) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+      if (!wrapsWhole) break;
+      out = out.slice(1, -1).trim();
+    }
+    return out;
+  }
   function convertOperand(previous, op) {
     var _a;
     const part = (_a = previous.types) == null ? void 0 : _a.find(
@@ -4001,18 +4019,19 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function integerOf(m, spelling) {
     return integerSpelled(spelling ?? "int", m.trace.integers) ?? integerSpelled("int");
   }
-  const BITWISE = /^\s*(?:(?<unary>~)|(?<left>[^\s&|^<>]+)\s*(?<binary><<|>>|[&|^]))\s*(?<right>[^\s&|^<>]+)\s*$/;
+  const BITWISE = /^(?:(?<unary>~|compl\b)|(?<left>[^\s&|^<>]+)\s*(?<binary><<|>>|[&|^]|\b(?:bitand|bitor|xor)\b))\s*(?<right>[^\s&|^<>]+)$/;
+  const SYMBOL = { bitand: "&", bitor: "|", xor: "^", compl: "~" };
   function bitwiseOperation(prev, step) {
     var _a, _b;
     if (((_a = step.op) == null ? void 0 : _a.kind) !== "eval" || !prev) return null;
-    const written = prev.pane.slice(...step.op.span).trim().replace(/^\((.*)\)$/, "$1");
-    const match = (_b = written.match(BITWISE)) == null ? void 0 : _b.groups;
+    const match = (_b = unwrapBalancedParens(prev.pane.slice(...step.op.span)).match(BITWISE)) == null ? void 0 : _b.groups;
     if (!match) return null;
     const operands = [match.left, match.right].filter((text2) => text2 !== void 0).map(unwrappedLiteral);
     if (operands.includes(null)) return null;
-    return { operator: match.unary ?? match.binary, operands };
+    const operator = match.unary ?? match.binary;
+    return { operator: SYMBOL[operator] ?? operator, operands };
   }
-  const unwrappedLiteral = (text2) => integerLiteral(text2.replace(/^\((.*)\)$/, "$1"));
+  const unwrappedLiteral = (text2) => integerLiteral(unwrapBalancedParens(text2));
   const isCombining = (operation) => operation !== null && ["&", "|", "^"].includes(operation.operator);
   function signCopies(m, step) {
     const { op } = step;
@@ -4079,7 +4098,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const { steps } = m;
     const step = steps[i];
     const op = step.op;
-    if (op && (op.kind === "convert" || bitwiseOperation(steps[i - 1] ?? null, step) !== null)) {
+    if ((op == null ? void 0 : op.kind) === "convert") {
       const copies2 = signCopies(m, step);
       const signDone = copies2 > 0 ? arrival(op) + signSeconds(copies2) : 0;
       return step.hold + Math.max(opSeconds(op), signDone);
@@ -4144,13 +4163,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const ARC_RISE = 9;
   const BASE_CARD_OFFSET = 24;
   const ARC_CARD_OFFSET = 35;
+  const stackLabelChars = (values) => Math.max(...values.map((value) => String(value).length)) + 2;
   const workbenchExtent = weakMemo((m) => {
     const sizes = m.leaves.map((l) => l.size);
     let labelChars = 0;
     let arcs = 0;
     let combines = false;
     for (const [i, step] of m.steps.entries()) {
-      combines || (combines = isCombining(bitwiseOperation(m.steps[i - 1] ?? null, step)));
+      const operation = bitwiseOperation(m.steps[i - 1] ?? null, step);
+      if (operation && isCombining(operation)) {
+        combines = true;
+        labelChars = Math.max(labelChars, stackLabelChars(operation.operands));
+      }
       arcs = Math.max(arcs, signCopies(m, step));
       for (const part of step.types ?? []) sizes.push(integerOf(m, part.type).size);
       const { op } = step;
@@ -4211,9 +4235,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const paneInnerW = g.pane.w - 48;
     const byteCount = "info" in act ? act.info.size : Math.max(act.fromInfo.size, act.toInfo.size);
     const label = act.kind === "value" ? `= ${act.value}` : `→ ${act.afterVal}`;
-    const wb = fittedBench(byteCount, label, paneInnerW, g.squeeze);
+    const beside = act.kind === "combine" ? stackLabelChars([...act.operands, act.afterVal]) : label;
+    const wb = fittedBench(byteCount, beside, paneInnerW, g.squeeze);
     const slotsW = slotsWidth(wb, byteCount);
-    const contentW = slotsW + RESULT_GAP + labelWidth(label);
+    const contentW = slotsW + RESULT_GAP + labelWidth(beside);
     const cardW = Math.min(paneInnerW, contentW + 2 * CARD_PAD_X);
     const cardX = g.tx + (paneInnerW - cardW) / 2;
     const startX = cardX + (cardW - contentW) / 2;

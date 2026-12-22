@@ -69,9 +69,54 @@ describe('CompoundAssignmentTests', () => {
     assert.deepEqual(final(trace), { a: 5, b: 9 });
   });
 
+  test('bitwise_and_shift_results_follow_the_operand_types', () => {
+    const cases: [source: string, b: number][] = [
+      ['int a = 12; int b = a & 10;', 8],
+      ['int a = 12; int b = a | 3;', 15],
+      ['int a = 12; int b = a ^ 10;', 6],
+      ['int a = 12; int b = a bitand 10;', 8],
+      ['uint8_t a = 200; int b = a << 2;', 800],
+      ['uint8_t a = 200; uint8_t b = static_cast<uint8_t>(a << 2);', 32],
+      ['int8_t a = -6; int b = a & 0xFF;', 250],
+      ['uint32_t a = 6; uint32_t b = a & -1;', 6],
+      ['uint32_t a = 4294967295u; uint32_t b = a << 4;', 4294967280],
+      ['int64_t a = 1; int64_t b = a << 40;', 1099511627776],
+      ['int a = 1; int b = a << 31;', -2147483648],
+      ['int a = -1; int b = a << 1;', -2],
+      ['int a = -5; int b = a >> 1;', -3],
+      ['int a = 7; int b = a << 0;', 7],
+      ['int a = 1; long s = 3; int b = a << s;', 8],
+      ['int a = 1; int b = 3; int* p = &b; *p <<= a;', 6],
+    ];
+    for (const [source, b] of cases) assert.equal(final(tracing.trace(source)).b, b, source);
+  });
+
+  test('a_parenthesized_shift_is_not_stream_output', () => {
+    const { steps } = tracing.trace('int a = 3; std::cout << (a << 2);');
+    assert.equal(steps.at(-1)!.stdout, '12');
+  });
+
+  test('alternative_spellings_of_compound_operators_are_named', () => {
+    unsupported('int a = 6; a and_eq 3;', /and_eq is not supported; write &=/);
+    unsupported('int a = 6; a or_eq 3;', /or_eq is not supported; write \|=/);
+    unsupported('int a = 6; a xor_eq 3;', /xor_eq is not supported; write \^=/);
+  });
+
   test('undefined_shifts_and_pointers_are_rejected', () => {
     unsupported('int a = 5; a <<= 32;', /undefined shift/);
     unsupported('int a = 5; a >>= -1;', /undefined shift/);
+    // A count is checked in its own type, however wide or signed it is.
+    for (const setup of [
+      'int a = 1; long s = 4294967297L;',
+      'unsigned int a = 1; long s = -4294967295L;',
+      'unsigned int a = 1; int s = -1;',
+      'int a = 1; unsigned int s = 4294967295u;',
+    ]) {
+      for (const use of ['std::cout << (a << s);', 'int b = a << s;', 'a <<= s;', 'a >>= s;']) {
+        unsupported(`${setup} ${use}`, /undefined shift/);
+        assert.throws(() => tracing.trace(`${setup} ${use}`, { punning: true }), /undefined shift/);
+      }
+    }
     unsupported('int a = 5; int* p = &a; p += 1;', /pointer arithmetic/);
     unsupported('int a; a += 1;', /uninitialized variable a/);
     unsupported('int a = 5; a /= 0;', /undefined integer division/);
