@@ -60,9 +60,18 @@ describe('CompoundAssignmentTests', () => {
     assert.deepEqual(final(trace), { c: 2, a: 10, f: 0.75 });
   });
 
-  test('operators_without_a_binary_form_and_pointers_are_rejected', () => {
-    unsupported('int a = 5; a <<= 1;', /unsupported compound assignment <<=/);
-    unsupported('int a = 5; a |= 1;', /unsupported compound assignment \|=/);
+  test('bitwise_and_shift_operators_group_by_precedence', () => {
+    const trace = tracing.trace('int a = 5; int b = 9; a ^= b; a <<= b & 3; a |= b + 1; a &= b | 6; a >>= 1;');
+    assert.deepEqual(panes(trace, 2).slice(1, 3), ['a = 5 ^ b', 'a = 5 ^ 9']);
+    assert.equal(panes(trace, 3)[1], 'a = 12 << (b & 3)');
+    assert.equal(panes(trace, 4)[1], 'a = 24 | b + 1');
+    assert.equal(panes(trace, 5)[1], 'a = 26 & (b | 6)');
+    assert.deepEqual(final(trace), { a: 5, b: 9 });
+  });
+
+  test('undefined_shifts_and_pointers_are_rejected', () => {
+    unsupported('int a = 5; a <<= 32;', /undefined shift/);
+    unsupported('int a = 5; a >>= -1;', /undefined shift/);
     unsupported('int a = 5; int* p = &a; p += 1;', /pointer arithmetic/);
     unsupported('int a; a += 1;', /uninitialized variable a/);
     unsupported('int a = 5; a /= 0;', /undefined integer division/);
@@ -78,7 +87,7 @@ describe('CompoundAssignmentTests', () => {
     };
     validate(trace);
     rejects(/does not cover \+=/, op => (op.compound = '+'));
-    rejects(/not an arithmetic operator/, op => (op.compound = '<<'));
+    rejects(/not a traced operator/, op => (op.compound = '&&'));
     rejects(/expected a boolean on a compound read/, op => delete op.compound);
     rejects(/'a' does not designate b/, op => (op.name = 'b'));
     rejects(/reads an uninitialized value/, op => (op.value = '?'));

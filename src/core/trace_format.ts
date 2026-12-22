@@ -7,7 +7,7 @@
 
 import { arrayType, codeName, elementLabel } from './arrays.ts';
 import { type ByteValue, encodeBytes, formatByteSlice } from './bytes.ts';
-import { COMPOUND_OPERATORS, openCompound } from './compound.ts';
+import { isTracedOperator, openCompound } from './compound.ts';
 import { displayFloat } from './floats.ts';
 import { INTEGERS, integerLiteral, integerSpelled } from './integers.ts';
 
@@ -953,7 +953,7 @@ function checkCompoundRead(
   storage: StorageContext,
   where: string
 ): void {
-  check(COMPOUND_OPERATORS.includes(op.compound), `${where}.compound`, 'is not an arithmetic operator');
+  check(isTracedOperator(op.compound), `${where}.compound`, 'is not a traced operator');
   const span = checkSpan(op.span, previous.pane, `${where}.span`);
   const spelling = `${op.compound}=`;
   check(previous.pane.slice(...span) === spelling, `${where}.span`, `does not cover ${spelling}`);

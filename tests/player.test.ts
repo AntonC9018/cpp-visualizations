@@ -583,6 +583,24 @@ test('a bits trace keeps the value in the workbench while printing it', async ()
   assert.deepEqual(shown, ['00000000', '00000000', '00000000', '00000111']);
 });
 
+test('a bits trace stacks the operands of a bitwise operator over their result', async () => {
+  const bits = traceSource('uint8_t a{ 6 }; uint8_t b = static_cast<uint8_t>(a & 3); b ^= 7;', { bits: true });
+  await page.setContent(PAGE.replace(trace, JSON.stringify(bits).replace(/</g, '\\u003c')));
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player');
+  const evals = bits.steps.flatMap((step, i) => (step.op?.kind === 'eval' ? [i] : []));
+  const rows = await page.locator('.course-visualization').evaluate((h: PlayerElement, steps) =>
+    steps.map(step => {
+      h.cvPlayer.settle(step);
+      const bytes = [...h.cvPlayer.svg.querySelectorAll('.cv-bit-byte')].map(g => g.getAttribute('data-bits')!);
+      return bytes.filter((_, i) => i % 4 === 3);   // the lowest byte of each int
+    }), evals);
+  assert.deepEqual(rows, [
+    ['00000110', '00000011', '00000010'],
+    ['00000010', '00000111', '00000101'],
+  ]);
+});
+
 test('a bits trace lays variables flush on the byte grid, hatches padding, and pulses only changed bytes', async () => {
   const bits = traceSource('int8_t a{ 5 }; int b; b = 5; b = 2;', { bits: true });
   await page.setContent(PAGE.replace(trace, JSON.stringify(bits).replace(/</g, '\\u003c')));

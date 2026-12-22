@@ -46,10 +46,20 @@ type BitAction =
       afterVal: bigint;
     }
   | {
-      kind: 'invert';
+      /** `~a`, `a << n` or `a >> n`: the operand's bits turn into the result's in place. */
+      kind: 'rewrite';
       type: string;
       info: Integer;
       beforeVal: bigint;
+      afterVal: bigint;
+    }
+  | {
+      /** `a & b`, `a | b` or `a ^ b`: the operands stand over the result, bit under bit. */
+      kind: 'combine';
+      operator: string;
+      type: string;
+      info: Integer;
+      operands: [bigint, bigint];
       afterVal: bigint;
     }
   | {
@@ -61,12 +71,30 @@ type BitAction =
 
 type Step = ExecutionTrace['steps'][number];
 
-/** The operand of a `~` the step evaluates, if it is one. */
-function invertedOperand(prev: Step | null, step: Step): bigint | null {
-  if (step.op?.kind !== 'eval' || !prev) return null;
-  const operand = prev.pane.slice(...step.op.span).match(/^\s*~(.*)$/)?.[1];
-  return operand === undefined ? null : integerLiteral(operand);
+/** The integers `operator` works on in a step that evaluates it, and nothing else, to a value. */
+interface BitwiseOperation {
+  operator: string;
+  operands: bigint[];
 }
+
+const BITWISE = /^\s*(?:(?<unary>~)|(?<left>[^\s&|^<>]+)\s*(?<binary><<|>>|[&|^]))\s*(?<right>[^\s&|^<>]+)\s*$/;
+
+/** The bitwise operator the step evaluates, if it is one. */
+function bitwiseOperation(prev: Step | null, step: Step): BitwiseOperation | null {
+  if (step.op?.kind !== 'eval' || !prev) return null;
+  const written = prev.pane.slice(...step.op.span).trim().replace(/^\((.*)\)$/, '$1');
+  const match = written.match(BITWISE)?.groups;
+  if (!match) return null;
+  const operands = [match.left, match.right].filter(text => text !== undefined).map(unwrappedLiteral);
+  if (operands.includes(null)) return null;
+  return { operator: match.unary ?? match.binary, operands: operands as bigint[] };
+}
+
+/** An operand's value; a negative one after a sign stands in parentheses. */
+const unwrappedLiteral = (text: string): bigint | null => integerLiteral(text.replace(/^\((.*)\)$/, '$1'));
+
+const isCombining = (operation: BitwiseOperation | null): boolean =>
+  operation !== null && ['&', '|', '^'].includes(operation.operator);
 
 /** Sign-bit copies a convert makes: one per byte a signed value widens into. */
 function signCopies(m: PreparedModel, step: Step): number {
@@ -103,9 +131,13 @@ function activeBitAction(c: SceneContext): BitAction | null {
     const value = integerLiteral(op.value);
     const type = step.types?.find(t => !t.slot && t.span[0] === op.span[0])?.type;
     if (value === null || !type) return null;
-    const beforeVal = invertedOperand(prev, step);
-    if (beforeVal !== null) {
-      return { kind: 'invert', type, info: integerOf(m, type), beforeVal, afterVal: value };
+    const operation = bitwiseOperation(prev, step);
+    if (operation) {
+      const { operator, operands } = operation;
+      const result = { type, info: integerOf(m, type), afterVal: value };
+      return isCombining(operation)
+        ? { kind: 'combine', operator, operands: [operands[0], operands[1]], ...result }
+        : { kind: 'rewrite', beforeVal: operands[0], ...result };
     }
     return { kind: 'value', type, info: integerOf(m, type), value };
   }
@@ -136,7 +168,7 @@ function bitStepSeconds(m: PreparedModel, i: number): number {
   const { steps } = m;
   const step = steps[i];
   const op = step.op;
-  if (op && (op.kind === 'convert' || invertedOperand(steps[i - 1] ?? null, step) !== null)) {
+  if (op && (op.kind === 'convert' || bitwiseOperation(steps[i - 1] ?? null, step) !== null)) {
     const copies = signCopies(m, step);
     const signDone = copies > 0 ? arrival(op) + signSeconds(copies) : 0;
     return step.hold + Math.max(opSeconds(op), signDone);
@@ -250,13 +282,17 @@ interface WorkbenchExtent {
   labelChars: number;
   /** Vertical offset from `g.ty` to the top of the workbench card. */
   cardOffset: number;
+  /** Height of the tallest card. */
+  cardHeight: number;
 }
 
 const workbenchExtent = weakMemo<PreparedModel, WorkbenchExtent>(m => {
   const sizes = m.leaves.map(l => l.size);
   let labelChars = 0;
   let arcs = 0;
-  for (const step of m.steps) {
+  let combines = false;
+  for (const [i, step] of m.steps.entries()) {
+    combines ||= isCombining(bitwiseOperation(m.steps[i - 1] ?? null, step));
     arcs = Math.max(arcs, signCopies(m, step));
     for (const part of step.types ?? []) sizes.push(integerOf(m, part.type).size);
     const { op } = step;
@@ -272,7 +308,8 @@ const workbenchExtent = weakMemo<PreparedModel, WorkbenchExtent>(m => {
     }
   }
   const cardOffset = arcs > 0 ? ARC_CARD_OFFSET + (arcs - 1) * ARC_RISE : BASE_CARD_OFFSET;
-  return { bytes: Math.max(1, ...sizes), labelChars, cardOffset };
+  const cardHeight = combines ? STACK_HEIGHT : CARD_HEIGHT;
+  return { bytes: Math.max(1, ...sizes), labelChars, cardOffset, cardHeight };
 });
 
 interface ByteInk {
@@ -286,24 +323,35 @@ interface ByteInk {
 const bitCx = (b: Bench, x: number, i: number): number =>
   x + (i < 4 ? 0 : b.nibble + b.nibbleGap) + ((i % 4) + 0.5) * b.step;
 
-function drawByte(b: Bench, x: number, yBits: number, yHex: number, byte: number, ink: ByteInk): string {
-  const bits = byte.toString(2).padStart(8, '0');
-  const hex = hexByte(byte);
+const bitsOf = (byte: number): string => byte.toString(2).padStart(8, '0');
+
+/** Everything drawn for one byte of a value, as one group that says which byte it is. */
+const byteGroup = (byte: number, content: string): string =>
+  `<g class="cv-bit-byte" data-bits="${bitsOf(byte)}">${content}</g>`;
+
+/** The eight bits of `byte` in a row from `x`, each in the colour `ink` gives it. */
+function drawBits(b: Bench, x: number, y: number, byte: number, ink: (bit: string, i: number) => string): string {
   // A squeezed byte draws its digits narrower, not smaller: their height keeps them legible.
-  let digits = '';
-  for (let i = 0; i < 8; i++) {
-    const color = i === 0 && ink.msb ? ink.msb : ink.bits;
-    digits += text(bitCx(UNSQUEEZED, 0, i), yBits, bits[i], BIT_FONT, color, 'middle');
-  }
+  const digits = [...bitsOf(byte)]
+    .map((bit, i) => text(bitCx(UNSQUEEZED, 0, i), y, bit, BIT_FONT, ink(bit, i), 'middle'));
   const squeeze = b.squeeze === 1 ? '' : ` scale(${round(b.squeeze)} 1)`;
-  let out = `<g class="cv-bit-byte" data-bits="${bits}"><g transform="translate(${round(x)} 0)${squeeze}">${digits}</g>`;
-  out += text(x + b.nibble / 2, yHex, hex[0], HEX_FONT, ink.hex, 'middle');
-  out += text(x + b.nibble + b.nibbleGap + b.nibble / 2, yHex, hex[1], HEX_FONT, ink.hex, 'middle');
-  return out + '</g>';
+  return `<g transform="translate(${round(x)} 0)${squeeze}">${digits.join('')}</g>`;
+}
+
+function drawByte(b: Bench, x: number, yBits: number, yHex: number, byte: number, ink: ByteInk): string {
+  const hex = hexByte(byte);
+  return byteGroup(byte,
+    drawBits(b, x, yBits, byte, (_, i) => i === 0 && ink.msb ? ink.msb : ink.bits) +
+    text(x + b.nibble / 2, yHex, hex[0], HEX_FONT, ink.hex, 'middle') +
+    text(x + b.nibble + b.nibbleGap + b.nibble / 2, yHex, hex[1], HEX_FONT, ink.hex, 'middle'));
 }
 
 const BOX_TOP = BIT_FONT * 0.78 + 4;
 const CARD_HEIGHT = Math.ceil(CARD_PAD_Y + BOX_TOP + 34 + CARD_PAD_Y + 2);
+/** Two operands over their result, with room for the rule between them. */
+const STACK_ROW = 31;
+const STACK_RULE = 9;
+const STACK_HEIGHT = Math.ceil(CARD_PAD_Y + BOX_TOP + 2 * STACK_ROW + STACK_RULE + CARD_PAD_Y);
 
 /** Frame around the sign bit of the byte drawn at `x`. */
 function signFrame(b: Bench, x: number, yBits: number, stroke: string, fill = 'none'): string {
@@ -332,10 +380,7 @@ function workbenchInner(c: SceneContext): string {
   const yRes = cardTop + CARD_HEIGHT / 2 + RESULT_FONT * 0.34;
   const paneInnerW = g.pane.w - 48;
 
-  const byteCount =
-    act.kind === 'value' || act.kind === 'invert'
-      ? act.info.size
-      : Math.max(act.fromInfo.size, act.toInfo.size);
+  const byteCount = 'info' in act ? act.info.size : Math.max(act.fromInfo.size, act.toInfo.size);
   const label =
     act.kind === 'value' ? `= ${act.value}` : `→ ${act.afterVal}`;
   // The layout squeezed enough for the widest card; a narrower one squeezes only as it must.
@@ -348,8 +393,8 @@ function workbenchInner(c: SceneContext): string {
   const rightAnchor = startX + slotsW;
   const slotX = (bytesFromLSB: number): number =>
     rightAnchor - (bytesFromLSB + 1) * wb.byte - bytesFromLSB * wb.byteGap;
-  const card = (): string =>
-    rect(cardX, cardTop, cardW, CARD_HEIGHT, P.panel, P.gapStroke, 8, 1.5);
+  const card = (height = CARD_HEIGHT): string =>
+    rect(cardX, cardTop, cardW, height, P.panel, P.gapStroke, 8, 1.5);
 
   const reveal = (at: number, markup: string): string =>
     animate && at > 0 ? `<g opacity="0">${fade(0, 1, 0.22, at)}${markup}</g>` : markup;
@@ -383,14 +428,38 @@ function workbenchInner(c: SceneContext): string {
     );
   }
 
-  if (act.kind === 'invert') {
+  if (act.kind === 'combine') {
+    const at = op ? arrival(op) : T.evaluate;
+    const yRow = (row: number): number => yBits + row * STACK_ROW + (row === 2 ? STACK_RULE : 0);
+    // The ones carry the lesson, so the zeros around them stand back.
+    const row = (value: bigint, index: number, lit: string): string =>
+      toBytesMSB(value, byteCount)
+        .map((byte, i) =>
+          byteGroup(byte, drawBits(wb, slotX(byteCount - 1 - i), yRow(index), byte, bit => (bit === '1' ? lit : P.muted))))
+        .join('');
+    const ruleY = yRow(1) + STACK_RULE + 2;
+    const left = slotX(byteCount - 1);
+    const result =
+      row(act.afterVal, 2, P.write) + text(rightAnchor + RESULT_GAP, yRow(2), `= ${act.afterVal}`, RESULT_FONT, P.write);
+    return (
+      card(STACK_HEIGHT) +
+      row(act.operands[0], 0, P.fg) +
+      text(rightAnchor + RESULT_GAP, yRow(1), act.operator, RESULT_FONT, P.read) +
+      row(act.operands[1], 1, P.fg) +
+      act.operands.map((value, i) => text(rightAnchor + RESULT_GAP + labelWidth('= '), yRow(i), value, RESULT_FONT, P.muted)).join('') +
+      `<line x1="${round(left)}" y1="${ruleY}" x2="${round(rightAnchor)}" y2="${ruleY}" stroke="${P.gapStroke}" stroke-width="2"/>` +
+      reveal(at, result)
+    );
+  }
+
+  if (act.kind === 'rewrite') {
     const at = op ? arrival(op) : T.evaluate;
     const after = toBytesMSB(act.afterVal, act.info.size);
-    let inverted = '';
+    let rewritten = '';
     after.forEach((b, idx) => {
-      inverted += drawByte(wb, slotX(after.length - 1 - idx), yBits, yHex, b, { bits: P.write, hex: P.write });
+      rewritten += drawByte(wb, slotX(after.length - 1 - idx), yBits, yHex, b, { bits: P.write, hex: P.write });
     });
-    return card() + swap(at, plainValue(act.beforeVal, act.info, P.fg), inverted) + result(at + 0.18, label, P.write);
+    return card() + swap(at, plainValue(act.beforeVal, act.info, P.fg), rewritten) + result(at + 0.18, label, P.write);
   }
 
   const fromBytes = toBytesMSB(act.beforeVal, act.fromInfo.size);
@@ -534,14 +603,14 @@ function bitsScene(c: SceneContext): string {
 export const BITS_VIEW: TraceView = {
   geometry(m, squeeze) {
     // The memory column also holds the centered workbench card and result.
-    const { bytes, labelChars, cardOffset } = workbenchExtent(m);
+    const { bytes, labelChars, cardOffset, cardHeight } = workbenchExtent(m);
     const cardW = cardWidth(bench(squeeze), bytes, labelChars);
     return {
       minByteWidth: Math.round(66 * squeeze),
       minColumnWidth: Math.max(480, Math.ceil(48 + cardW)),
       cellHeight: BYTE_CELL_HEIGHT,
       maxCellHeight: BYTE_CELL_MAX_HEIGHT,
-      extraPaneHeight: cardOffset + CARD_HEIGHT + 16 - 33,
+      extraPaneHeight: cardOffset + cardHeight + 16 - 33,
       flush: true,
     };
   },

@@ -1472,7 +1472,20 @@ ${body2.join("\n")}
     const numeric = Number.isSafeInteger(n) && BigInt(n) === value ? n : null;
     return { text: value.toString(10), poisoned: false, exact: value, numeric };
   }
-  const COMPOUND_OPERATORS = ["+", "-", "*", "/", "%"];
+  const PRECEDENCE = Object.freeze({
+    "*": 6,
+    "/": 6,
+    "%": 6,
+    "+": 5,
+    "-": 5,
+    "<<": 4,
+    ">>": 4,
+    "&": 3,
+    "^": 2,
+    "|": 1
+  });
+  const isTracedOperator = (operator) => operator !== void 0 && Object.hasOwn(PRECEDENCE, operator);
+  const needsGroup = (operator, inner) => !isTracedOperator(inner) || PRECEDENCE[inner] <= PRECEDENCE[operator];
   function openCompound(pane, span, left, operator, grouped) {
     const [start, end] = span;
     const head = pane.slice(0, start).trimEnd() + " = ";
@@ -1986,7 +1999,7 @@ ${body2.join("\n")}
     return replaced;
   }
   function checkCompoundRead(op, step, previous, storage, where) {
-    check(COMPOUND_OPERATORS.includes(op.compound), `${where}.compound`, "is not an arithmetic operator");
+    check(isTracedOperator(op.compound), `${where}.compound`, "is not a traced operator");
     const span = checkSpan(op.span, previous.pane, `${where}.span`);
     const spelling = `${op.compound}=`;
     check(previous.pane.slice(...span) === spelling, `${where}.span`, `does not cover ${spelling}`);
@@ -4384,7 +4397,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
           type,
           "signed integer overflow is outside the timeline category"
         );
-      } else if (kind === "BinaryOperator" && ["+", "-", "*", "/", "%"].includes(node.opcode ?? "") && children.length === 2) {
+      } else if (kind === "BinaryOperator" && isTracedOperator(node.opcode) && children.length === 2) {
         rejectPointerOperator(node);
         const prevTainted = this.exprTainted;
         this.exprTainted = false;
@@ -4479,6 +4492,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         diagnostic = operation === "/" ? "undefined floating-point division" : "undefined floating-point arithmetic";
       } else if (operation === "/" || operation === "%") {
         diagnostic = "undefined integer division";
+      } else if (operation === "<<" || operation === ">>") {
+        diagnostic = "undefined shift";
       }
       return this.numbers.evaluate(expression, type, diagnostic);
     }
@@ -5131,7 +5146,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const { state, records, references, storageTypes } = context;
     const spelling = node.opcode;
     const operator = spelling.slice(0, -1);
-    if (!COMPOUND_OPERATORS.includes(operator)) {
+    if (!isTracedOperator(operator)) {
       throw new Unsupported(`unsupported compound assignment ${spelling}`);
     }
     const [left, right] = node.inner ?? [];
@@ -5153,7 +5168,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     const copied = written.slice(l0, l1);
     let top = right;
     while (top.kind === "ImplicitCastExpr" && ((_a = top.inner) == null ? void 0 : _a.length) === 1) top = top.inner[0];
-    const grouped = top.kind === "BinaryOperator" && !((operator === "+" || operator === "-") && ["*", "/", "%"].includes(top.opcode));
+    const grouped = top.kind === "BinaryOperator" && needsGroup(operator, top.opcode);
     const opened = openCompound(written, [t0, t1], copied, operator, grouped);
     const pane = opened.text;
     const toPane = (offset) => {

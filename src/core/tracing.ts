@@ -20,7 +20,7 @@ import {
 import { type ByteValue, encodeBytes, formatByteSlice } from './bytes.ts';
 import { type AstNode, type CompilerFrontend, IllFormed, NeedsFlag, Unsupported } from './errors.ts';
 import { ClangNumbers, drawnInteger, numberOperand, numberSpelling, verifyReplay, type ReplayStep } from './constants.ts';
-import { COMPOUND_OPERATORS, openCompound } from './compound.ts';
+import { isTracedOperator, needsGroup, openCompound } from './compound.ts';
 import { type Silenced, SourceFile, arrayHeader, bounds } from './source.ts';
 import { INTEGERS, Integer, bareSpelling, integerName, integerSpelled } from './integers.ts';
 import type { Flags } from './settings.ts';
@@ -1276,7 +1276,7 @@ class Reductions {
       );
     } else if (
       kind === 'BinaryOperator' &&
-      ['+', '-', '*', '/', '%'].includes(node.opcode ?? '') &&
+      isTracedOperator(node.opcode) &&
       children.length === 2
     ) {
       rejectPointerOperator(node);
@@ -1287,7 +1287,7 @@ class Reductions {
         throw new Unsupported('arithmetic on an endian-dependent punned value is not supported');
       }
       this.exprTainted = prevTainted;
-      value = this.operate(node, node.opcode!, left, right);
+      value = this.operate(node, node.opcode, left, right);
     } else {
       throw new Unsupported(`unsupported expression: ${kind} ${node?.opcode ?? ''}`.trimEnd());
     }
@@ -1374,6 +1374,8 @@ class Reductions {
       diagnostic = operation === '/' ? 'undefined floating-point division' : 'undefined floating-point arithmetic';
     } else if (operation === '/' || operation === '%') {
       diagnostic = 'undefined integer division';
+    } else if (operation === '<<' || operation === '>>') {
+      diagnostic = 'undefined shift';
     }
     return this.numbers.evaluate(expression, type, diagnostic);
   }
@@ -2248,7 +2250,7 @@ function analyzeCompound(
   const { state, records, references, storageTypes } = context;
   const spelling = node.opcode!;
   const operator = spelling.slice(0, -1);
-  if (!COMPOUND_OPERATORS.includes(operator)) {
+  if (!isTracedOperator(operator)) {
     throw new Unsupported(`unsupported compound assignment ${spelling}`);
   }
   const [left, right] = node.inner ?? [];
@@ -2270,8 +2272,7 @@ function analyzeCompound(
   const copied = written.slice(l0, l1);
   let top = right;
   while (top.kind === 'ImplicitCastExpr' && top.inner?.length === 1) top = top.inner[0];
-  const grouped = top.kind === 'BinaryOperator' &&
-    !((operator === '+' || operator === '-') && ['*', '/', '%'].includes(top.opcode!));
+  const grouped = top.kind === 'BinaryOperator' && needsGroup(operator, top.opcode!);
   const opened = openCompound(written, [t0, t1], copied, operator, grouped);
   const pane = opened.text;
   const toPane = (offset: number): number => {
