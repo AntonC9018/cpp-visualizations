@@ -583,6 +583,59 @@ test('a bits trace keeps the value in the workbench while printing it', async ()
   assert.deepEqual(shown, ['00000000', '00000000', '00000000', '00000111']);
 });
 
+test('a bits trace stacks the operands of a bitwise operator over their result', async () => {
+  const bits = traceSource('uint8_t a{ 6 }; uint8_t b = static_cast<uint8_t>(a & 3); b ^= 7;', { bits: true });
+  await page.setContent(PAGE.replace(trace, JSON.stringify(bits).replace(/</g, '\\u003c')));
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player');
+  const evals = bits.steps.flatMap((step, i) => (step.op?.kind === 'eval' ? [i] : []));
+  const rows = await page.locator('.course-visualization').evaluate((h: PlayerElement, steps) =>
+    steps.map(step => {
+      h.cvPlayer.settle(step);
+      const bytes = [...h.cvPlayer.svg.querySelectorAll('.cv-bit-byte')].map(g => g.getAttribute('data-bits')!);
+      return bytes.filter((_, i) => i % 4 === 3);   // the lowest byte of each int
+    }), evals);
+  assert.deepEqual(rows, [
+    ['00000110', '00000011', '00000010'],
+    ['00000010', '00000111', '00000101'],
+  ]);
+});
+
+test('the operands of a bitwise operator stay inside their card, pane and drawing', async () => {
+  const sources = [
+    'int a{ 255 }; int b = a & 1;',
+    'int a{ 6 }; auto b = a & 0xFFFFFFFF;',
+    'int a{ -5 }; int b = a | -1000000000;',
+    'uint32_t a{ 6 }; int b{ -1 }; uint32_t c = a bitand b;',
+    'int64_t a{ 9007199254740991LL }; int64_t b = a & 1LL;',
+  ];
+  for (const width of [1100, 340]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const source of sources) {
+      const bits = traceSource(source, { bits: true });
+      await page.setContent(PAGE.replace(trace, JSON.stringify(bits).replace(/</g, '\\u003c')));
+      await page.evaluate(() => window.CourseVisualization!.scan());
+      await page.waitForSelector('.cv-player');
+      const step = bits.steps.findIndex(({ op }) => op?.kind === 'eval');
+      const { rows, outside } = await page.locator('.course-visualization').evaluate((h: PlayerElement, step) => {
+        h.cvPlayer.settle(step);
+        const bench = h.cvPlayer.svg.querySelector('.cv-bits-workbench')!;
+        const card = bench.querySelector('rect')!.getBoundingClientRect();
+        const stage = h.cvPlayer.svg.getBoundingClientRect();
+        const within = (box: DOMRect, frame: DOMRect): boolean => box.left >= frame.left - 0.5 && box.right <= frame.right + 0.5;
+        return {
+          rows: new Set([...bench.querySelectorAll('.cv-bit-byte')].map(g => Math.round(g.getBoundingClientRect().top))).size,
+          outside: [...bench.querySelectorAll('text')]
+            .filter(text => !within(text.getBoundingClientRect(), card) || !within(card, stage))
+            .map(text => text.textContent),
+        };
+      }, step);
+      assert.equal(rows, 3, `${source} at ${width}`);
+      assert.deepEqual(outside, [], `${source} at ${width}`);
+    }
+  }
+});
+
 test('a bits trace lays variables flush on the byte grid, hatches padding, and pulses only changed bytes', async () => {
   const bits = traceSource('int8_t a{ 5 }; int b; b = 5; b = 2;', { bits: true });
   await page.setContent(PAGE.replace(trace, JSON.stringify(bits).replace(/</g, '\\u003c')));

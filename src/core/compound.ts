@@ -2,8 +2,17 @@
 // validator expects.
 import type { Span } from './trace_format.ts';
 
-/** The compound assignments traced: those whose operator the tracer evaluates on its own. */
-export const COMPOUND_OPERATORS: readonly string[] = ['+', '-', '*', '/', '%'];
+/** The binary operators traced, on their own and in `a += b`, by how tightly each binds. */
+const PRECEDENCE: Readonly<Record<string, number>> = Object.freeze({
+  '*': 6, '/': 6, '%': 6, '+': 5, '-': 5, '<<': 4, '>>': 4, '&': 3, '^': 2, '|': 1,
+});
+
+export const isTracedOperator = (operator: string | undefined): operator is string =>
+  operator !== undefined && Object.hasOwn(PRECEDENCE, operator);
+
+/** Whether `inner`, the operator of a right operand, needs parentheses after `operator`. */
+export const needsGroup = (operator: string, inner: string): boolean =>
+  !isTracedOperator(inner) || PRECEDENCE[inner] <= PRECEDENCE[operator];
 
 export interface Opened {
   /** The opened pane. */

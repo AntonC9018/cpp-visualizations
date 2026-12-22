@@ -379,7 +379,6 @@ describe('StaticPointerTraceTests', () => {
       'int* p{}; *p = 1;': /null pointer p/,
       'int* p; *p = 1;': /uninitialized variable p/,
       'int a{5}; int* b{&a}; int* c = b++;': /UnaryOperator/,
-      'int a{5}; int* p{&a}; *p <<= 1;': /unsupported compound assignment <<=/,
       'int a{5}; std::cout << std::endl << a;': /one integer output followed only by whitespace/,
       'int a{5}; int* p{&a}; std::cout << std::endl << p;':
         /one integer output followed only by whitespace/,
