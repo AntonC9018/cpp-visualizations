@@ -23,6 +23,7 @@ export const TRACER_SOURCES = [
   'src/core/compound.ts',
   'src/core/constants.ts',
   'src/core/source.ts',
+  'src/core/spelling.ts',
   'src/core/floats.ts',
   'src/core/integers.ts',
   'src/core/json_format.ts',

@@ -117,8 +117,8 @@ span      = [start, end)  — character offsets
 - A *leaf* is a cell holding a value: a scalar by name, a struct field as `variable.field`.
   A struct field nests: its `offset` is relative to the struct that holds it, and its leaves
   are named by path (`outer.inner.x`).
-- An array uses the aggregate storage shape with a canonical `std::array<T, N>` or `T[N]` type
-  and contiguous fields named `[0]` through `[N-1]`. In storage maps and operation targets,
+- An array uses the aggregate storage shape with a canonical `std::array<T, N>` or `T[N]` type,
+  spelled as the pane labels it (`array<uint8_t, 2>`) in a typed trace, and contiguous fields named `[0]` through `[N-1]`. In storage maps and operation targets,
   dots separate all path components (`matrix.[0].[1]`). The pane spells the same access
   as C++ (`matrix[0][1]`), including when an alias or dereference substitutes its target.
 - `bits` draws integers as bytes and bits: memory shows each value above its bytes in hex, in

@@ -122,7 +122,7 @@ test('a long array type stays in the source and in the optional pane label', () 
   assert.equal(untyped.steps[0].pane, 'matrix = {}');
   assert.equal(typed.steps[0].pane, 'matrix = {}');
   const slot = typed.steps[0].types?.find(part => part.slot);
-  assert.match(slot?.type ?? '', /^array<std::array<int, 2>, 2>$/);
+  assert.equal(slot?.type, 'array<array<int, 2>, 2>');
 });
 
 test('an array of structs supports aggregate writes and independent copies', () => {

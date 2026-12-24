@@ -109,6 +109,82 @@ describe('TypedPaneTests', () => {
   });
 });
 
+describe('SourceSpellingTests', () => {
+  /** The label of each text the pane shows, `a[1]:uint8_t`, over the whole trace. */
+  const labels = (source: string): Set<string> => new Set(traceTyped(source).steps.flatMap(typed));
+  const labelled = (source: string, expected: string[]): void => {
+    const found = labels(source);
+    const missing = expected.filter(label => !found.has(label));
+    assert.deepEqual(missing, [], `${source}\nshows ${[...found].join(', ')}`);
+  };
+  const variables = (source: string): Record<string, string | undefined> =>
+    Object.fromEntries(traceTyped(source).variables.map(v => [v.name, v.type ?? undefined]));
+
+  test('a_brace_list_converts_each_element_to_the_type_it_was_written_with', () => {
+    const trace = traceTyped('std::array<uint8_t, 2> a{ 1, 2 };');
+    validate(trace);
+    const converted = trace.steps.flatMap(step =>
+      step.op?.kind === 'convert' ? [[step.op.from, step.op.to]] : []
+    );
+    assert.deepEqual(converted, [['int', 'uint8_t'], ['int', 'uint8_t']]);
+    assert.deepEqual(typed(trace.steps.at(-1)!), [
+      'a:array<uint8_t, 2>!', '{1, 2}:array<uint8_t, 2>',
+    ]);
+  });
+
+  test('an_element_keeps_its_alias_wherever_it_is_read', () => {
+    const source = `
+      std::array<uint8_t, 2> a{ 1, 2 };
+      auto x = a[1];
+      auto& r = a[0];
+      auto* p = &a[1];
+      auto q = a.data();
+      *q = 5;
+      a[1] += 2;
+    `;
+    labelled(source, [
+      'auto x:uint8_t!', 'a[1]:uint8_t', 'auto& r:uint8_t&!', 'auto* p:uint8_t*!',
+      'auto q:uint8_t*!', 'a.data():uint8_t*', 'a[0]:uint8_t',
+    ]);
+    const types = variables(source);
+    assert.deepEqual(
+      [types.a, types.x, types.p, types.q],
+      ['array<uint8_t, 2>', 'uint8_t', 'uint8_t*', 'uint8_t*']
+    );
+    assert.ok([...labels(source)].every(label => !/unsigned|value_type|pointer/.test(label)));
+  });
+
+  test('nested_deduced_and_member_arrays_are_spelled_as_written', () => {
+    labelled('std::array<std::array<uint8_t, 2>, 2> m{}; m[1][0] = 7;', [
+      'm:array<array<uint8_t, 2>, 2>!', 'm[1][0]:uint8_t',
+    ]);
+    labelled('uint8_t x = 1; std::array d{ x, x }; auto y = d[0];', [
+      'std::array d:array<uint8_t, 2>!', 'auto y:uint8_t!',
+    ]);
+    labelled('struct S { std::array<uint16_t, 2> f; }; S s{ { 2, 3 } }; s.f[1] = 4;', [
+      's.f:array<uint16_t, 2>', 's.f[1]:uint16_t', '4:uint16_t',
+    ]);
+  });
+
+  test('a_builtin_type_is_not_renamed_to_an_alias_of_it', () => {
+    const source = 'uint8_t b = 1; std::array<unsigned char, 2> u{ b, b }; auto x = u[0];';
+    labelled(source, ['uint8_t b:uint8_t!', 'u:array<unsigned char, 2>!', 'auto x:unsigned char!']);
+  });
+
+  test('operations_name_the_type_their_operands_share', () => {
+    const source = 'std::array<uint32_t, 2> v{ 1, 2 }; auto s = v[0] + v[1]; auto t = v[0] + 1;';
+    labelled(source, ['auto s:uint32_t!', 'auto t:uint32_t!']);
+    // Narrower operands are promoted.
+    labelled('std::array<uint8_t, 2> v{ 1, 2 }; auto s = v[0] + v[1];', ['auto s:int!']);
+  });
+
+  test('a_value_that_does_not_fit_is_named_as_written', () => {
+    const { op } = traceTyped('std::array<uint8_t, 2> a{ 1, 2 }; int* p = a[0];').steps.at(-1)!;
+    assert.equal(op?.kind, 'clash');
+    assert.deepEqual([(op as ClashOperation).from, (op as ClashOperation).to], ['uint8_t', 'int*']);
+  });
+});
+
 describe('MismatchTests', () => {
   // A last statement whose value does not fit its slot is shown as a clash, not run.
   function clash(source: string): [ExecutionTrace, TraceStep] {
