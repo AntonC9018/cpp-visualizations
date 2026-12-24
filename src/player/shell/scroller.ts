@@ -149,12 +149,12 @@ export class CodeScroller {
     return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
   }
 
-  /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
-  private scrollTo(offset: number): boolean {
+  /** Scrolls the code to `offset`, as far as it goes. */
+  private scrollTo(offset: number): void {
     const view = this.getGeometry()?.codeView;
-    if (!view) return false;
+    if (!view) return;
     const next = Math.max(0, Math.min(view.maxScroll, offset));
-    if (next === this.state.offset) return false;
+    if (next === this.state.offset) return;
     this.state.offset = next;
     this.state.manual = true;
     if (!this.frame) {
@@ -163,7 +163,6 @@ export class CodeScroller {
         this.onScroll();
       });
     }
-    return true;
   }
 
   private readonly endTouch = (event?: Event): void => {
@@ -343,11 +342,12 @@ export class CodeScroller {
       event => {
         const g = this.getGeometry();
         if (!g?.codeView || !this.inCodePanel(this.point(event))) return;
+        // The browser zooms on a pinch or Ctrl+wheel, which arrive as wheel events too.
+        if (event.ctrlKey) return;
+        // Code that scrolls keeps the wheel at its ends too, so the page never moves under the reader.
+        event.preventDefault();
         const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
-        // At either end the page scrolls on.
-        if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-          event.preventDefault();
-        }
+        this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()));
       },
       { passive: false, signal }
     );

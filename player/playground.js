@@ -6519,13 +6519,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const { x, y, w, h } = g.code;
       return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
     }
-    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
+    /** Scrolls the code to `offset`, as far as it goes. */
     scrollTo(offset) {
       var _a;
       const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
-      if (!view) return false;
+      if (!view) return;
       const next = Math.max(0, Math.min(view.maxScroll, offset));
-      if (next === this.state.offset) return false;
+      if (next === this.state.offset) return;
       this.state.offset = next;
       this.state.manual = true;
       if (!this.frame) {
@@ -6534,7 +6534,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           this.onScroll();
         });
       }
-      return true;
     }
     /**
      * Attach non-passive touch listeners only while a scrollable code window exists, so non-scrolling
@@ -6640,10 +6639,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         (event) => {
           const g = this.getGeometry();
           if (!(g == null ? void 0 : g.codeView) || !this.inCodePanel(this.point(event))) return;
+          if (event.ctrlKey) return;
+          event.preventDefault();
           const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
-          if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-            event.preventDefault();
-          }
+          this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()));
         },
         { passive: false, signal }
       );

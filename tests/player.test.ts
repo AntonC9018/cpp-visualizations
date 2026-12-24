@@ -1924,14 +1924,14 @@ test("a waiting caller's pane colours its names as its own frame's", async () =>
   assert.equal(colours.pane, colours.cell);
 });
 
-test('the wheel scrolls long code until an end, then leaves it to the page, and stops on disconnect', async () => {
+test('the wheel scrolls long code, never the page around it, and stops on disconnect', async () => {
   await page.setContent(
     callsPage('calls-reuse').replace('<div class="course-visualization">', '<div class="course-visualization" data-cv-max-height="300">')
   );
   await page.evaluate(() => window.CourseVisualization!.scan());
   await page.waitForSelector('.cv-player svg');
-  const wheel = (deltaY: number): Promise<{ prevented: boolean; offset: number }> =>
-    page.evaluate(dy => {
+  const wheel = (deltaY: number, ctrlKey = false): Promise<{ prevented: boolean; offset: number }> =>
+    page.evaluate(([dy, ctrl]) => {
       const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
         svg: SVGSVGElement;
         g: Geometry;
@@ -1940,21 +1940,29 @@ test('the wheel scrolls long code until an end, then leaves it to the page, and 
       const { x, y, w, h } = p.g.code;
       const ctm = p.svg.getScreenCTM() ?? new DOMMatrix();
       const at = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(ctm);
-      const event = new WheelEvent('wheel', { deltaY: dy, clientX: at.x, clientY: at.y, cancelable: true, bubbles: true });
+      const event = new WheelEvent('wheel', {
+        deltaY: dy,
+        ctrlKey: ctrl,
+        clientX: at.x,
+        clientY: at.y,
+        cancelable: true,
+        bubbles: true,
+      });
       p.svg.dispatchEvent(event);
       return { prevented: event.defaultPrevented, offset: p.stage.scroll.offset };
-    }, deltaY);
+    }, [deltaY, ctrlKey] as const);
   assert.ok(
     await page.evaluate(() => (document.querySelector('.course-visualization') as PlayerElement).cvPlayer.g.codeView),
     'the code scrolls'
   );
   await wheel(-1e6);
-  assert.deepEqual(await wheel(-100), { prevented: false, offset: 0 }, 'at the top the page scrolls');
+  assert.deepEqual(await wheel(-100), { prevented: true, offset: 0 }, 'at the top the page stays');
   const down = await wheel(100);
   assert.ok(down.prevented && down.offset > 0);
   await wheel(1e6);
-  const end = await wheel(100);
-  assert.equal(end.prevented, false, 'at the bottom the page scrolls');
+  const end = await wheel(0);
+  assert.deepEqual(await wheel(100), { prevented: true, offset: end.offset }, 'at the bottom the page stays');
+  assert.deepEqual(await wheel(-100, true), { prevented: false, offset: end.offset }, 'Ctrl+wheel still zooms');
   await page.evaluate(() =>
     (document.querySelector('.course-visualization') as PlayerElement & { cvPlayer: { disconnect(): void } }).cvPlayer.disconnect()
   );
