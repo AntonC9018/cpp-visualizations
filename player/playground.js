@@ -126,7 +126,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const FRAME = { side: 4, top: 36, bottom: 40, stroke: 2.5 };
   const GAP = 2 * FRAME.side + FRAME.stroke;
   const STACK = { header: 26, side: 14, bottom: 14, between: 26, sliver: 10 };
-  const SUSPENDED = { h: 34, gap: 6, scale: 0.72 };
+  const SUSPENDED = { h: 34, gap: 6, scale: 0.72, border: 3.5 };
+  const STRIPES = { size: 12, width: 5, speed: 16 };
   const NEST = 10;
   const RISE = { top: 10, bottom: 34 };
   const TAG = {
@@ -637,7 +638,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   });
   const markBox = (x, y, width, stroke, fill) => `<rect x="${round(x - 3)}" y="${round(y - 32)}" width="${round(width + 6)}" height="42" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`;
   const settle = (markup, from, begin) => from ? `<g transform="translate(${round(from)} 0)">` + animateTransform({ type: "translate", from: `${round(from)} 0`, to: "0 0", begin, dur: 0.3 }) + `${markup}</g>` : markup;
-  const glide = (markup, dx, begin, dur) => dx ? `<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} 0`, begin, dur }) + `${markup}</g>` : markup;
+  const glide$1 = (markup, dx, begin, dur) => dx ? `<g>` + animateTransform({ type: "translate", from: "0 0", to: `${round(dx)} 0`, begin, dur }) + `${markup}</g>` : markup;
   const scaleAbout = (markup, x, y, from, to, begin, dur) => `<g transform="translate(${round(x)} ${round(y)})"><g transform="scale(${from})">` + animateTransform({ type: "scale", from, to, begin, dur }) + `<g transform="translate(${round(-x)} ${round(-y)})">${markup}</g></g></g>`;
   function mix(a, b, t) {
     const hex = /^#[0-9a-f]{6}$/i;
@@ -657,7 +658,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function hatchPattern(id, size, stroke, strokeWidth, opts = {}) {
     const half = size / 2;
     const strokeOp = opts.strokeOpacity !== void 0 ? ` stroke-opacity="${opts.strokeOpacity}"` : "";
-    return `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` + (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : "") + (opts.tint ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== void 0 ? ` fill-opacity="${opts.tintOpacity}"` : ""}/>` : "") + `<line x1="${half}" y1="0" x2="${half}" y2="${size}" stroke="${stroke}"${strokeOp} stroke-width="${strokeWidth}"/></pattern>`;
+    return `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` + (opts.animations ?? "") + (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : "") + (opts.tint ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== void 0 ? ` fill-opacity="${opts.tintOpacity}"` : ""}/>` : "") + `<line x1="${half}" y1="0" x2="${half}" y2="${size}" stroke="${stroke}"${strokeOp} stroke-width="${strokeWidth}"/></pattern>`;
   }
   const PADDING = "pad";
   const WIDEST = "widest";
@@ -2196,7 +2197,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     });
     for (const s of [...g.groups].reverse()) {
-      if (m.types[s.type]) targets.push({ type: s.type, ...frameOf(s) });
+      if (m.types[s.type]) targets.push({ type: s.type, group: s.name, ...frameOf(s) });
     }
     return targets;
   }
@@ -3030,7 +3031,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const opens = !c.animate || !continuesOperator(c.m.steps, c.index);
     const lasts = continuesOperator(c.m.steps, c.index + 1);
     const box = markBox(g.tx + s * g.paneChar, g.ty, (e - s) * g.paneChar, P.fg, P.derefFill);
-    const moved = s >= op.span[1] && dx !== 0 ? glide(box, dx, at + 0.1, 0.3) : box;
+    const moved = s >= op.span[1] && dx !== 0 ? glide$1(box, dx, at + 0.1, 0.3) : box;
     return `<g opacity="${opens ? 0 : 1}">${opens ? fade(0, 1, 0.25) : ""}${lasts ? "" : fade(1, 0, 0.3, at + 0.3)}${moved}</g>`;
   }
   function colored(c, x, y, value, size = c.g.paneSize, mute = true, member = false) {
@@ -3215,7 +3216,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       old = scaleAbout(old, sx + (e - s) * g.paneChar / 2, ty - 11, 1, 0.45, gather, at - gather);
       fresh = scaleAbout(fresh, sx + length * g.paneChar / 2, ty - 11, 0.45, 1, at, 0.25);
     }
-    return paneText(c, tx, ty, before, 0, s, prev.expr) + `<g>${hide(at)}${old}</g><g opacity="0">${show(at)}${settle(fresh, (e - s - length) / 2 * g.paneChar, at + 0.1)}</g>` + glide(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3);
+    return paneText(c, tx, ty, before, 0, s, prev.expr) + `<g>${hide(at)}${old}</g><g opacity="0">${show(at)}${settle(fresh, (e - s - length) / 2 * g.paneChar, at + 0.1)}</g>` + glide$1(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3);
   }
   function opening(c, prev, op) {
     const { g, P, step } = c;
@@ -3235,7 +3236,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       lead(op),
       T.sweep
     );
-    return exprBackground(c, tx, ty, step.expr, prev.expr, at + 0.1) + `<g>${fade(1, 0, 0.2, at - 0.1)}${lit}</g>` + paneText(c, tx, ty, before, 0, s, prev.expr) + glide(paneText(c, sx, ty, before, s, e, prev.expr), k * paneChar, at, 0.3) + `<g opacity="0">${fade(0, 1, 0.3, at + 0.15)}` + paneText(c, sx, ty, step.pane, s, s + k, step.expr) + paneText(c, sx + (k + e - s) * paneChar, ty, step.pane, s + k + (e - s), s + length, step.expr) + "</g>" + glide(paneText(c, tx + e * paneChar, ty, before, e, before.length, prev.expr), (length - (e - s)) * paneChar, at, 0.3);
+    return exprBackground(c, tx, ty, step.expr, prev.expr, at + 0.1) + `<g>${fade(1, 0, 0.2, at - 0.1)}${lit}</g>` + paneText(c, tx, ty, before, 0, s, prev.expr) + glide$1(paneText(c, sx, ty, before, s, e, prev.expr), k * paneChar, at, 0.3) + `<g opacity="0">${fade(0, 1, 0.3, at + 0.15)}` + paneText(c, sx, ty, step.pane, s, s + k, step.expr) + paneText(c, sx + (k + e - s) * paneChar, ty, step.pane, s + k + (e - s), s + length, step.expr) + "</g>" + glide$1(paneText(c, tx + e * paneChar, ty, before, e, before.length, prev.expr), (length - (e - s)) * paneChar, at, 0.3);
   }
   function writeDestination(c, op, tight) {
     const { g, P, step } = c;
@@ -4558,6 +4559,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     stepSeconds: (m, index) => stepSeconds(m.steps, index)
   };
   const JUMP = { begin: 0.05, end: 0.05 + T.jump };
+  const WIDEN = { begin: JUMP.end - 0.7, dur: 0.7 };
   const frameOfKey = (name) => frameOfName({ name });
   const activations = weakMemo((m) => {
     const depth = new Map(m.frames.map((frame) => [frame.id, frame.depth]));
@@ -4567,9 +4569,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const last = /* @__PURE__ */ new Map();
     const held = /* @__PURE__ */ new Map();
     const cells2 = new Map(m.leaves.map((leaf) => [leaf.name, leaf]));
+    const overwrite = ({ address, size }, value) => {
+      for (const [at, left] of held) if (at < address + size && address < at + left.size) held.delete(at);
+      if (value !== null) held.set(address, { size, value });
+    };
     const out = [];
     for (const step of m.steps) {
-      const op = step.op;
+      const op = step.op ?? null;
+      const written = (name) => fills(op) && (name === op.name || name.startsWith(`${op.name}.`));
       if ((op == null ? void 0 : op.kind) === "alloc") {
         const d = depth.get(op.frame) ?? 0;
         occupant[d] = op.frame;
@@ -4580,25 +4587,29 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         live.delete(op.frame);
       }
       const ghosts2 = /* @__PURE__ */ new Map();
-      const stale = /* @__PURE__ */ new Set();
+      const unwritten = /* @__PURE__ */ new Set();
       for (const [name, value] of Object.entries(step.values)) {
         const leaf = cells2.get(name);
         if (!leaf) continue;
         const frame = frameOfKey(name);
         if (value === null && !live.has(frame) && last.has(name)) ghosts2.set(name, last.get(name));
-        const left = held.get(`${leaf.address}:${leaf.size}`);
-        if ((value === null || value === "?") && live.has(frame) && left && left.name !== name) {
+        const known = value !== null && value !== "?";
+        if (known) overwrite(leaf, String(value));
+        else if (value === "?" && written(name)) overwrite(leaf, null);
+        const left = held.get(leaf.address);
+        if (!known && live.has(frame) && (left == null ? void 0 : left.size) === leaf.size) {
           ghosts2.set(name, left.value);
-          stale.add(name);
+          unwritten.add(name);
+        } else if (value === "?" && live.has(frame)) {
+          ghosts2.set(name, "?");
+          unwritten.add(name);
         }
-        if (value !== null && value !== "?") {
-          last.set(name, String(value));
-          held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });
-        }
+        if (unwritten.has(name)) last.set(name, ghosts2.get(name));
+        if (known) last.set(name, String(value));
       }
       const frames2 = /* @__PURE__ */ new Map();
       for (const id of occupant) if (id) frames2.set(id, live.has(id) ? "live" : "dead");
-      out.push({ frames: frames2, entered: new Set(entered), ghosts: ghosts2, stale });
+      out.push({ frames: frames2, entered: new Set(entered), ghosts: ghosts2, unwritten });
     }
     return out;
   });
@@ -4608,7 +4619,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function visible(m, shown, name) {
     const frame = frameOfKey(name);
     if (!shown.frames.has(frame)) return false;
-    return shown.entered.has(frame) || params(m).has(name.split(".")[0]) || shown.stale.has(name);
+    return shown.entered.has(frame) || params(m).has(name.split(".")[0]) || shown.unwritten.has(name);
   }
   const unscoped = /* @__PURE__ */ new WeakMap();
   const baseOf = (g) => unscoped.get(g) ?? g;
@@ -4618,18 +4629,32 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     unscoped.set(read, base);
     return read;
   }
+  function frameWidth(m, g, shown, f) {
+    if (shown.entered.has(f.id)) return f.w;
+    const boxes = [...g.leaves, ...g.groups].filter((box) => frameOfKey(box.name) === f.id);
+    const allocated = boxes.filter((box) => visible(m, shown, box.name));
+    if (allocated.length === boxes.length) return f.w;
+    const right = Math.max(f.x, ...allocated.map((box) => box.x + box.w));
+    return Math.min(f.w, Math.max(frameMinWidth(f.fn), right + STACK.side - f.x));
+  }
   function scopedGeometry(m, whole, shown, frame) {
     const g = baseOf(whole);
     const show2 = (name) => visible(m, shown, name);
+    const frames2 = g.frames.filter((placed) => shown.frames.has(placed.id)).map((placed) => ({ ...placed, w: frameWidth(m, g, shown, placed) }));
+    const hasRoom = ([x, w, , owner]) => {
+      if (owner === void 0) return true;
+      const frame2 = frames2.find((f) => f.id === owner);
+      return frame2 !== void 0 && x + w <= frame2.x + frame2.w;
+    };
     const cut = {
       ...g,
       leaves: g.leaves.filter((leaf) => show2(leaf.name)),
       groups: g.groups.filter((group) => show2(group.name)),
-      gaps: g.gaps.filter(([, , , owner]) => owner === void 0 || shown.frames.has(owner)),
+      gaps: g.gaps.filter(hasRoom),
       typeLabels: g.typeLabels.filter((label) => show2(label.name)),
       tags: g.tags.filter((tag) => show2(tag.target)),
-      frames: g.frames.filter((placed) => shown.frames.has(placed.id)),
-      typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)]
+      frames: frames2,
+      typeTargets: [...g.typeTargets.filter((t) => t.group === void 0 || show2(t.group)), ...sliverTargets(m, g, shown)]
     };
     unscoped.set(cut, g);
     return readIn(cut, frame);
@@ -4687,14 +4712,18 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       };
     });
   }
-  function stackFrame(c, f, state, active) {
+  function stackFrame(c, f, state, active, oldWidth = f.w) {
     const { P } = c;
     const dead = state === "dead";
     const stroke = active ? P.read : dead ? P.deadStroke : P.muted;
     const dash = dead ? ' stroke-dasharray="6 5"' : "";
     const header = active ? P.read : dead ? "none" : P.deadStroke;
-    let out = `<rect x="${round(f.x)}" y="${round(f.y)}" width="${round(f.w)}" height="${round(f.h)}" fill="${dead ? "none" : P.panel}" fill-opacity="0.35" stroke="${stroke}" stroke-width="2"${dash}/>`;
-    out += `<rect x="${round(f.x)}" y="${round(f.y)}" width="${round(f.w)}" height="${STACK.header}" fill="${header}" fill-opacity="${active ? 0.3 : 0.45}" stroke="${stroke}" stroke-width="2"${dash}/>`;
+    const widening = oldWidth === f.w ? "" : animateAttr("width", oldWidth, f.w, WIDEN.dur, WIDEN.begin);
+    const box = (height, fill, opacity, name = "") => animated(
+      `<rect${name && ` class="${name}"`} x="${round(f.x)}" y="${round(f.y)}" width="${round(oldWidth)}" height="${round(height)}" fill="${fill}" fill-opacity="${opacity}" stroke="${stroke}" stroke-width="2"${dash}/>`,
+      widening
+    );
+    let out = box(f.h, dead ? "none" : P.panel, 0.35, "cv-frame") + box(STACK.header, header, active ? 0.3 : 0.45);
     out += text(f.x + 10, f.y + STACK.header - 7, f.fn, 17, active ? P.fg : P.muted);
     if (f.sliver) out += sliver(c, f.sliver, dead);
     return dead ? `<g opacity="0.55">${out}</g>` : out;
@@ -4705,14 +4734,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return `<rect x="${round(s.x)}" y="${round(s.y)}" width="${round(s.w)}" height="${round(s.h)}" fill="${P.deadFill}" stroke="${P.deadStroke}" stroke-width="1.5"${dead ? ' stroke-dasharray="4 4"' : ""}/>` + lines;
   }
   function frames(c) {
+    var _a, _b;
     const shown = activations(c.m)[c.index];
     const before = c.animate && c.index > 0 ? activations(c.m)[c.index - 1] : shown;
+    const oldFrames = (_a = previousContext(c)) == null ? void 0 : _a.g.frames;
     const active = c.step.frame ?? "main";
     const op = c.op;
     let out = "";
     for (const f of c.g.frames) {
       const state = shown.frames.get(f.id);
-      const drawn = stackFrame(c, f, state, f.id === active);
+      const oldWidth = c.animate ? (_b = oldFrames == null ? void 0 : oldFrames.find((old) => old.id === f.id)) == null ? void 0 : _b.w : void 0;
+      const drawn = stackFrame(c, f, state, f.id === active, oldWidth);
       if (!before.frames.has(f.id) || (op == null ? void 0 : op.kind) === "alloc" && op.frame === f.id) {
         out += `<g opacity="0">${fade(0, 1, 0.4, 0.28)}${drawn}</g>`;
       } else if (before.frames.get(f.id) !== state && (op == null ? void 0 : op.kind) === "return") {
@@ -4741,12 +4773,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     let out = "";
     for (const leaf of g.leaves) {
       const now = shown.ghosts.get(leaf.name);
+      const was = before == null ? void 0 : before.ghosts.get(leaf.name);
       if (now !== void 0) {
-        out += dim(c, leaf.name, ghost(leaf, now, shown.stale.has(leaf.name)));
+        const drawn = ghost(leaf, now, shown.unwritten.has(leaf.name));
+        const old = was === void 0 ? "" : ghost(leaf, was, true);
+        out += dim(c, leaf.name, before && was !== now && fills(op) ? swapAt(arrival(op), old, drawn) : drawn);
         continue;
       }
-      const was = before == null ? void 0 : before.ghosts.get(leaf.name);
-      if (was !== void 0 && before.stale.has(leaf.name) && fills(op)) {
+      if (was !== void 0 && before.unwritten.has(leaf.name) && fills(op)) {
         out += dim(c, leaf.name, `<g>${hide(arrival(op))}${ghost(leaf, was, true)}</g>`);
       }
     }
@@ -4760,9 +4794,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function unghosted(c) {
     const shown = activations(c.m)[c.index];
     const values = { ...c.step.values };
-    for (const name of shown.stale) values[name] = " ";
+    for (const name of shown.unwritten) values[name] = " ";
     const prev = c.prev && c.index > 0 ? { ...c.prev, values: { ...c.prev.values } } : c.prev;
-    if (prev) for (const name of activations(c.m)[c.index - 1].stale) prev.values[name] = " ";
+    if (prev) for (const name of activations(c.m)[c.index - 1].unwritten) prev.values[name] = " ";
     return { ...c, step: { ...c.step, values }, prev };
   }
   function undefinedRead(c) {
@@ -4800,8 +4834,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const fresh = (name) => !before.has(name);
     const old = { ...c, g: only(c.g, (name) => !fresh(name)) };
     const appearing = { ...c, g: only(c.g, fresh), op: null };
-    const begin = ((_a = c.op) == null ? void 0 : _a.kind) === "enter" ? JUMP.end - 0.2 : 0.3;
-    return gaps(c, ((_b = c.g.leaves[0]) == null ? void 0 : _b.h) ?? CELL) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.4, begin)}${drawn(appearing)}</g>` + paramHighlights(c) + undefinedRead(c);
+    const height = ((_a = c.g.leaves[0]) == null ? void 0 : _a.h) ?? CELL;
+    const gapsIn = (part) => gaps({ ...c, g: { ...c.g, gaps: part } }, height);
+    const begin = ((_b = c.op) == null ? void 0 : _b.kind) === "enter" ? JUMP.end - 0.2 : 0.3;
+    return gapsIn(c.g.gaps.filter((gap) => prev.g.gaps.includes(gap))) + drawn(old) + `<g opacity="0">${fade(0, 1, 0.4, begin)}${gapsIn(c.g.gaps.filter((gap) => !prev.g.gaps.includes(gap)))}${drawn(appearing)}</g>` + paramHighlights(c) + undefinedRead(c);
   }
   function frameParamBoxes(m, g, frame) {
     const frameParams = params(m);
@@ -4967,16 +5003,41 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${esc(label)}</text>`;
     return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill2}</g>` : pill2;
   }
+  const stripesId = (c) => sceneId(c, "waiting");
+  function stripes(c) {
+    var _a, _b;
+    const { m, P, step, prev } = c;
+    if (!((_a = step.stack) == null ? void 0 : _a.length) && !((_b = prev == null ? void 0 : prev.stack) == null ? void 0 : _b.length)) return "";
+    const dur = c.animate ? animationSeconds(m.steps, c.index) : 0;
+    const travel = STRIPES.size * Math.max(1, Math.round(dur * STRIPES.speed / STRIPES.size));
+    return `<defs>${hatchPattern(stripesId(c), STRIPES.size, P.tether, STRIPES.width, {
+      fill: P.panel,
+      animations: dur > 0 ? animateAttr("x", 0, travel, dur) : ""
+    })}</defs>`;
+  }
+  function stripedBox(c, at) {
+    const inset = SUSPENDED.border / 2;
+    return rect(
+      at.x + inset,
+      at.y + inset,
+      at.w - SUSPENDED.border,
+      at.h - SUSPENDED.border,
+      c.P.pane,
+      `url(#${stripesId(c)})`,
+      5,
+      SUSPENDED.border
+    );
+  }
   function suspendedPane(c, s, at) {
     const { P } = c;
     const size = round(c.g.paneSize * SUSPENDED.scale);
     const char = c.g.paneChar * SUSPENDED.scale;
     const x = at.x + 12;
     const y = at.y + at.h / 2 + size * 0.36;
-    return `<g class="cv-suspended"><rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(frameContext(c, s.frame), x, y, s.pane, size) + `</g>`;
+    return `<g class="cv-suspended">` + stripedBox(c, at) + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(frameContext(c, s.frame), x, y, s.pane, size) + `</g>`;
   }
   function descendingPane(c, s, from, op) {
-    const { g, P } = c;
+    const { g } = c;
     const { begin, landed } = returnTiming(op);
     const dur = landed - begin;
     const k = SUSPENDED.scale;
@@ -4984,18 +5045,30 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const x = from.x + 12;
     const y = from.y + from.h / 2 + size * 0.36;
     const to = g.pane;
+    const inset = SUSPENDED.border / 2;
     const morph = (name, a, b) => animateAttr(name, a, b, dur, begin);
     const frame = animated(
-      `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`,
-      morph("x", from.x, to.x) + morph("y", from.y, to.y) + morph("width", from.w, to.w) + morph("height", from.h, to.h) + morph("rx", 5, 8) + morph("stroke-opacity", 1, 0)
+      stripedBox(c, from),
+      morph("x", from.x + inset, to.x) + morph("y", from.y + inset, to.y) + morph("width", from.w - SUSPENDED.border, to.w) + morph("height", from.h - SUSPENDED.border, to.h) + morph("rx", 5, 8) + morph("stroke-opacity", 1, 0)
     );
     const caller = frameContext(c, s.frame);
     const content = exprBackground(caller, 0, 0, s.call) + colored(caller, 0, 0, s.pane, g.paneSize);
     return `<g>${hide(landed)}${frame}<g transform="translate(${round(x)} ${round(y)})">` + animateTransform({ type: "translate", from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin, dur }) + `<g transform="scale(${k})">${animateTransform({ type: "scale", from: k, to: 1, begin, dur })}` + content + "</g></g></g>";
   }
   const slot = (g, depth, k) => g.suspended[g.suspended.length - depth + k];
-  function paneStack(c) {
+  function glide(c, k) {
+    var _a, _b;
     const { g, step, prev, op } = c;
+    const depth = ((_a = step.stack) == null ? void 0 : _a.length) ?? 0;
+    const oldDepth = ((_b = prev == null ? void 0 : prev.stack) == null ? void 0 : _b.length) ?? 0;
+    if (!c.animate || !op || depth === oldDepth || k >= oldDepth) return null;
+    const from = slot(g, oldDepth, k);
+    if (op.kind !== "return") return { from, begin: 0, dur: T.call - 0.1 };
+    const { begin, landed } = returnTiming(op);
+    return { from, begin, dur: landed - begin };
+  }
+  function paneStack(c) {
+    const { g, step, op } = c;
     const stack = step.stack ?? [];
     let out = "";
     stack.forEach((s, k) => {
@@ -5003,9 +5076,16 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const drawn = suspendedPane(c, s, at);
       if (c.animate && (op == null ? void 0 : op.kind) === "call" && k === stack.length - 1) {
         out += `<g opacity="0">${fade(0, 1, 0.3, T.call - 0.3)}${drawn}</g>`;
-      } else {
-        out += drawn;
+        return;
       }
+      const moving = glide(c, k);
+      if (!moving) {
+        out += drawn;
+        return;
+      }
+      const { from, begin, dur } = moving;
+      const start = `0 ${round(from.y - at.y)}`;
+      out += `<g transform="translate(${start})">${animateTransform({ type: "translate", from: start, to: "0 0", begin, dur })}${drawn}</g>`;
     });
     return out;
   }
@@ -5032,11 +5112,15 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const stack = step.stack ?? [];
     const right = g.code.x + g.code.w;
     return stack.map((s, k) => {
-      const at = slot(g, stack.length, k);
-      const mid = at.y + at.h / 2;
       const x = round(right + (g.stacked ? 12 + 3 * k : 14 + 4 * k));
-      const destX = g.stacked ? at.x + at.w : at.x;
-      return `<path d="M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(mid)} H ${round(destX)}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`;
+      const path = (at) => `M ${round(right + 5)} ${round(lineEdge(g, s.line))} H ${x} V ${round(at.y + at.h / 2)} H ${round(g.stacked ? at.x + at.w : at.x)}`;
+      const d = path(slot(g, stack.length, k));
+      const moving = glide(c, k);
+      const from = moving ? path(moving.from) : d;
+      return animated(
+        `<path class="cv-stack-tether" d="${from}" fill="none" stroke="${P.tether}" stroke-width="1.4" opacity="0.7"/>`,
+        moving ? animateAttr("d", from, d, moving.dur, moving.begin) : ""
+      );
     }).join("");
   }
   function callFlights(c) {
@@ -5106,7 +5190,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function scene(c) {
     const oldLine = previousLine(c);
-    return hatch(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + replaced(c) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + paneMotions(c) + output(c) + transfers(c) + callFlights(c);
+    return hatch(c) + stripes(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + replaced(c) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + paneMotions(c) + output(c) + transfers(c) + callFlights(c);
   }
   const fnOf = (c, frame) => {
     var _a;
@@ -6519,13 +6603,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const { x, y, w, h } = g.code;
       return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
     }
-    /** Scrolls the code to `offset`, as far as it goes; false when that leaves it where it was. */
+    /** Scrolls the code to `offset`, as far as it goes. */
     scrollTo(offset) {
       var _a;
       const view = (_a = this.getGeometry()) == null ? void 0 : _a.codeView;
-      if (!view) return false;
+      if (!view) return;
       const next = Math.max(0, Math.min(view.maxScroll, offset));
-      if (next === this.state.offset) return false;
+      if (next === this.state.offset) return;
       this.state.offset = next;
       this.state.manual = true;
       if (!this.frame) {
@@ -6534,7 +6618,6 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           this.onScroll();
         });
       }
-      return true;
     }
     /**
      * Attach non-passive touch listeners only while a scrollable code window exists, so non-scrolling
@@ -6640,10 +6723,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         (event) => {
           const g = this.getGeometry();
           if (!(g == null ? void 0 : g.codeView) || !this.inCodePanel(this.point(event))) return;
+          if (event.ctrlKey || !event.cancelable) return;
+          event.preventDefault();
           const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
-          if (this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()))) {
-            event.preventDefault();
-          }
+          this.scrollTo(this.state.offset + event.deltaY * lines * (event.deltaMode ? 1 : this.unitsPerPixel()));
         },
         { passive: false, signal }
       );

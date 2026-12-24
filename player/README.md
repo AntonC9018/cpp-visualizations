@@ -46,6 +46,7 @@ Nothing else is required from the page.
   scrub slider. Clicking a code line, or Enter/Space on it, jumps to the start of that line.
   With the player focused: ←/→ step, Space plays or pauses, Home/End jump to the ends.
   Next and Replay animate; Back, Reset and the slider show the settled state.
+  Over code that scrolls, the wheel moves only the code: at its ends the page stays still.
 - **Focus.** Redraws replace only the drawing; code-line controls and buttons are created once,
   so steps, animations and theme changes keep keyboard focus. A focused button that becomes
   disabled hands focus to the player, where the arrow keys still step.
@@ -67,6 +68,12 @@ An array, `std::array` or C array, is a frame with indexed elements in one colou
 for a top-level variable, and further element addresses appear as pointers target them or the
 expression takes their address. A nested access highlights the next part of the expression,
 then the corresponding memory, before continuing down the path.
+
+A called function's frame has room for its parameters, then widens as its locals are allocated on
+entry; a cell over a value an earlier frame left shows from the start. Memory without a value of
+its own is hatched, with a faint italic ghost of what was left there, or `?` where nothing was. A function that waits for its call to return keeps
+its pane above the running one, smaller, with a border of diagonal stripes that move while a step
+animates. Waiting panes glide up as another joins them, and down as one returns.
 
 The code panel keeps a statement on one row when it fits at a readable size. It uses the
 space available alongside memory and the evaluation pane, then wraps longer statements with

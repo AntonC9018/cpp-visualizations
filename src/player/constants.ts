@@ -27,7 +27,9 @@ export const GAP = 2 * FRAME.side + FRAME.stroke;
 // and `between` frames for the callee's bookkeeping sliver.
 export const STACK = { header: 26, side: 14, top: 40, bottom: 14, between: 26, sliver: 10 } as const;
 // A suspended caller's pane, stacked above the running one.
-export const SUSPENDED = { h: 34, gap: 6, scale: 0.72 } as const;
+export const SUSPENDED = { h: 34, gap: 6, scale: 0.72, border: 3.5 } as const;
+// The diagonal stripes of its border: their spacing and width, and their mean speed in units a second.
+export const STRIPES = { size: 12, width: 5, speed: 16 } as const;
 
 // A struct holding a struct: the inner frame keeps NEST clear of its neighbours, and the
 // outer frame rises by RISE around it, leaving room below for the inner frame's name.
