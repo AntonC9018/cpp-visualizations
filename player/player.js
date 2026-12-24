@@ -18,7 +18,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const FRAME = { side: 4, top: 36, bottom: 40, stroke: 2.5 };
   const GAP = 2 * FRAME.side + FRAME.stroke;
   const STACK = { header: 26, side: 14, bottom: 14, between: 26, sliver: 10 };
-  const SUSPENDED = { h: 34, gap: 6, scale: 0.72 };
+  const SUSPENDED = { h: 34, gap: 6, scale: 0.72, border: 3.5 };
+  const STRIPES = { size: 12, width: 5, speed: 16 };
   const NEST = 10;
   const RISE = { top: 10, bottom: 34 };
   const TAG = {
@@ -549,7 +550,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function hatchPattern(id, size, stroke, strokeWidth, opts = {}) {
     const half = size / 2;
     const strokeOp = opts.strokeOpacity !== void 0 ? ` stroke-opacity="${opts.strokeOpacity}"` : "";
-    return `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` + (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : "") + (opts.tint ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== void 0 ? ` fill-opacity="${opts.tintOpacity}"` : ""}/>` : "") + `<line x1="${half}" y1="0" x2="${half}" y2="${size}" stroke="${stroke}"${strokeOp} stroke-width="${strokeWidth}"/></pattern>`;
+    return `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` + (opts.animations ?? "") + (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : "") + (opts.tint ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== void 0 ? ` fill-opacity="${opts.tintOpacity}"` : ""}/>` : "") + `<line x1="${half}" y1="0" x2="${half}" y2="${size}" stroke="${stroke}"${strokeOp} stroke-width="${strokeWidth}"/></pattern>`;
   }
   const PADDING = "pad";
   const WIDEST = "widest";
@@ -4859,16 +4860,41 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const pill2 = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(size + 8)}" rx="4" fill="${P.writeFill}" stroke="${P.write}" stroke-width="1.4" stroke-dasharray="3 3"/><text x="${round(x + 8)}" y="${round(y + size + 1)}" font-size="${round(size)}" fill="${P.write}" font-style="italic">${esc(label)}</text>`;
     return c.animate && copies(m.steps, c.index) ? `<g opacity="0">${fade(0, 1, 0.25, 0.05)}${pill2}</g>` : pill2;
   }
+  const stripesId = (c) => sceneId(c, "waiting");
+  function stripes(c) {
+    var _a, _b;
+    const { m, P, step, prev } = c;
+    if (!((_a = step.stack) == null ? void 0 : _a.length) && !((_b = prev == null ? void 0 : prev.stack) == null ? void 0 : _b.length)) return "";
+    const dur = c.animate ? animationSeconds(m.steps, c.index) : 0;
+    const travel = STRIPES.size * Math.max(1, Math.round(dur * STRIPES.speed / STRIPES.size));
+    return `<defs>${hatchPattern(stripesId(c), STRIPES.size, P.tether, STRIPES.width, {
+      fill: P.panel,
+      animations: dur > 0 ? animateAttr("x", 0, travel, dur) : ""
+    })}</defs>`;
+  }
+  function stripedBox(c, at) {
+    const inset = SUSPENDED.border / 2;
+    return rect(
+      at.x + inset,
+      at.y + inset,
+      at.w - SUSPENDED.border,
+      at.h - SUSPENDED.border,
+      c.P.pane,
+      `url(#${stripesId(c)})`,
+      5,
+      SUSPENDED.border
+    );
+  }
   function suspendedPane(c, s, at) {
     const { P } = c;
     const size = round(c.g.paneSize * SUSPENDED.scale);
     const char = c.g.paneChar * SUSPENDED.scale;
     const x = at.x + 12;
     const y = at.y + at.h / 2 + size * 0.36;
-    return `<g class="cv-suspended"><rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(frameContext(c, s.frame), x, y, s.pane, size) + `</g>`;
+    return `<g class="cv-suspended">` + stripedBox(c, at) + rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, "none", 4) + colored(frameContext(c, s.frame), x, y, s.pane, size) + `</g>`;
   }
   function descendingPane(c, s, from, op) {
-    const { g, P } = c;
+    const { g } = c;
     const { begin, landed } = returnTiming(op);
     const dur = landed - begin;
     const k = SUSPENDED.scale;
@@ -4876,10 +4902,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const x = from.x + 12;
     const y = from.y + from.h / 2 + size * 0.36;
     const to = g.pane;
+    const inset = SUSPENDED.border / 2;
     const morph = (name, a, b) => animateAttr(name, a, b, dur, begin);
     const frame = animated(
-      `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`,
-      morph("x", from.x, to.x) + morph("y", from.y, to.y) + morph("width", from.w, to.w) + morph("height", from.h, to.h) + morph("rx", 5, 8) + morph("stroke-opacity", 1, 0)
+      stripedBox(c, from),
+      morph("x", from.x + inset, to.x) + morph("y", from.y + inset, to.y) + morph("width", from.w - SUSPENDED.border, to.w) + morph("height", from.h - SUSPENDED.border, to.h) + morph("rx", 5, 8) + morph("stroke-opacity", 1, 0)
     );
     const caller = frameContext(c, s.frame);
     const content = exprBackground(caller, 0, 0, s.call) + colored(caller, 0, 0, s.pane, g.paneSize);
@@ -4998,7 +5025,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   }
   function scene(c) {
     const oldLine = previousLine(c);
-    return hatch(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + replaced(c) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + paneMotions(c) + output(c) + transfers(c) + callFlights(c);
+    return hatch(c) + stripes(c) + code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) + jumps(c) + beams(c) + stackTethers(c) + tether(c, oldLine) + replaced(c) + frames(c) + arrows(c) + cells(c) + paneStack(c) + callPane(c) + paneMotions(c) + output(c) + transfers(c) + callFlights(c);
   }
   const fnOf = (c, frame) => {
     var _a;

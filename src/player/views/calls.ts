@@ -2,9 +2,9 @@
 import { codeName } from '../../core/arrays.ts';
 import { type Span, type Suspended, type TraceOperation, type TraceStep, escapeRegExp } from '../../core/trace_format.ts';
 import { animateMotion, animateTransform } from '../anim/track.ts';
-import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, SUSPENDED, T } from '../constants.ts';
+import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, STRIPES, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameOfName } from '../geometry.ts';
-import { type PreparedModel, arrival, copies, fills, departure, returnTiming, scoped, stepSeconds } from '../model.ts';
+import { type PreparedModel, animationSeconds, arrival, copies, fills, departure, returnTiming, scoped, stepSeconds } from '../model.ts';
 import { code, lineEdge, spanBoxes, statementSpan, tether } from '../parts/code_panel.ts';
 import { transfers, valueToken } from '../parts/flights.ts';
 import { type SceneContext, dim, previousLine, weakMemo } from '../parts/focus.ts';
@@ -604,7 +604,39 @@ function implicitReturn(c: SceneContext): string {
 // ---------------------------------------------------------------------------------------------
 // The suspended callers' panes
 
-/** A caller's pane, waiting: smaller, dashed, its call lit. */
+const stripesId = (c: SceneContext): string => sceneId(c, 'waiting');
+
+/**
+ * The stripes of the waiting panes' borders. They move while a step animates, by a whole number
+ * of stripes, so the settled step and the next one continue where they stop.
+ */
+function stripes(c: SceneContext): string {
+  const { m, P, step, prev } = c;
+  if (!step.stack?.length && !prev?.stack?.length) return '';
+  const dur = c.animate ? animationSeconds(m.steps, c.index) : 0;
+  const travel = STRIPES.size * Math.max(1, Math.round((dur * STRIPES.speed) / STRIPES.size));
+  return `<defs>${hatchPattern(stripesId(c), STRIPES.size, P.tether, STRIPES.width, {
+    fill: P.panel,
+    animations: dur > 0 ? animateAttr('x', 0, travel, dur) : '',
+  })}</defs>`;
+}
+
+/** A waiting pane's box, its striped border inside `at`. */
+function stripedBox(c: SceneContext, at: PlacedRect): string {
+  const inset = SUSPENDED.border / 2;
+  return rect(
+    at.x + inset,
+    at.y + inset,
+    at.w - SUSPENDED.border,
+    at.h - SUSPENDED.border,
+    c.P.pane,
+    `url(#${stripesId(c)})`,
+    5,
+    SUSPENDED.border
+  );
+}
+
+/** A caller's pane, waiting: smaller, its border striped, its call lit. */
 function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
   const { P } = c;
   const size = round(c.g.paneSize * SUSPENDED.scale);
@@ -613,8 +645,7 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
   const y = at.y + at.h / 2 + size * 0.36;
   return (
     `<g class="cv-suspended">` +
-    `<rect x="${round(at.x)}" y="${round(at.y)}" width="${round(at.w)}" height="${at.h}" rx="5" ` +
-    `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>` +
+    stripedBox(c, at) +
     rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, 'none', 4) +
     colored(frameContext(c, s.frame), x, y, s.pane, size) +
     `</g>`
@@ -622,11 +653,11 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
 }
 
 /**
- * A suspended pane growing back into the pane: its dashed frame becomes the pane over the
+ * A suspended pane growing back into the pane: its striped frame becomes the pane over the
  * callee's, and its text lands where the pane's goes.
  */
 function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect, op: TraceOperation): string {
-  const { g, P } = c;
+  const { g } = c;
   const { begin, landed } = returnTiming(op);
   const dur = landed - begin;
   const k = SUSPENDED.scale;
@@ -634,14 +665,14 @@ function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect, op: Tra
   const x = from.x + 12;
   const y = from.y + from.h / 2 + size * 0.36;
   const to = g.pane;
+  const inset = SUSPENDED.border / 2;
   const morph = (name: string, a: number, b: number): string => animateAttr(name, a, b, dur, begin);
   const frame = animated(
-    `<rect x="${round(from.x)}" y="${round(from.y)}" width="${round(from.w)}" height="${from.h}" rx="5" ` +
-      `fill="${P.pane}" stroke="${P.muted}" stroke-width="1.5" stroke-dasharray="6 4"/>`,
-    morph('x', from.x, to.x) +
-      morph('y', from.y, to.y) +
-      morph('width', from.w, to.w) +
-      morph('height', from.h, to.h) +
+    stripedBox(c, from),
+    morph('x', from.x + inset, to.x) +
+      morph('y', from.y + inset, to.y) +
+      morph('width', from.w - SUSPENDED.border, to.w) +
+      morph('height', from.h - SUSPENDED.border, to.h) +
       morph('rx', 5, 8) +
       morph('stroke-opacity', 1, 0)
   );
@@ -831,6 +862,7 @@ export function scene(c: SceneContext): string {
   const oldLine = previousLine(c);
   return (
     hatch(c) +
+    stripes(c) +
     code(c, oldLine, { ...highlightSpans(c), underlay: fnHighlights(c), overlay: implicitReturn(c) }) +
     jumps(c) +
     beams(c) +

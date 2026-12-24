@@ -69,6 +69,9 @@ for a top-level variable, and further element addresses appear as pointers targe
 expression takes their address. A nested access highlights the next part of the expression,
 then the corresponding memory, before continuing down the path.
 
+A function that waits for its call to return keeps its pane above the running one, smaller, with
+a border of diagonal stripes that move while a step animates.
+
 The code panel keeps a statement on one row when it fits at a readable size. It uses the
 space available alongside memory and the evaluation pane, then wraps longer statements with
 indented continuations and tighter spacing within the same statement.

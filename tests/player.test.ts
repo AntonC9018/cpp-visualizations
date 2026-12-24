@@ -10,6 +10,7 @@ import { type Browser, type Page, chromium, webkit } from 'playwright';
 import type { ExecutionTrace, LayoutTrace } from '../src/core/trace_format.ts';
 import { trace as traceSource } from '../src/node/tracing.ts';
 import type {} from '../src/player/index.ts';
+import { STRIPES } from '../src/player/constants.ts';
 import type { Geometry } from '../src/player/geometry.ts';
 
 const player = new URL('../player/', import.meta.url);
@@ -1813,6 +1814,39 @@ test('each caller waiting on the stack shows one suspended pane', async () => {
   });
   assert.ok(counts.some(([waiting]) => waiting > 0));
   for (const [waiting, shown] of counts) assert.equal(shown, waiting);
+});
+
+/** The waiting panes' borders at `step`, `seconds` in, or settled: their paint and stripe offset. */
+const waitingBorders = (step: number, seconds: number | null): Promise<Array<{ transform: string | null; offset: number }>> =>
+  page.evaluate(
+    ([s, t]) => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        svg: SVGSVGElement;
+        inspect(step: number, seconds: number | null): void;
+      };
+      p.inspect(s, t);
+      return [...p.svg.querySelectorAll('.cv-suspended > rect:first-child')].map(box => {
+        const pattern = p.svg.querySelector<SVGPatternElement>(box.getAttribute('stroke')!.slice(4, -1))!;
+        return { transform: pattern.getAttribute('patternTransform'), offset: pattern.x.animVal.value };
+      });
+    },
+    [step, seconds] as const
+  );
+
+test("a waiting caller's border has diagonal stripes that move while a step animates", async () => {
+  await showCalls('calls-add');
+  for (const kind of ['call', 'enter']) {
+    const step = firstOp('calls-add', kind);
+    const start = await waitingBorders(step, 0);
+    const middle = await waitingBorders(step, 0.5);
+    const end = await waitingBorders(step, 60);
+    const settled = await waitingBorders(step, null);
+    assert.ok(start.length, 'a caller waits');
+    for (const border of [...start, ...middle, ...end, ...settled]) assert.equal(border.transform, 'rotate(45)');
+    assert.ok(middle[0].offset > start[0].offset, `the stripes move during ${kind}`);
+    assert.ok(end[0].offset > middle[0].offset);
+    assert.equal(end[0].offset % STRIPES.size, settled[0].offset, 'the settled stripes stay where they stopped');
+  }
 });
 
 test('a reference parameter draws a dashed cell', async () => {
