@@ -69,8 +69,11 @@ for a top-level variable, and further element addresses appear as pointers targe
 expression takes their address. A nested access highlights the next part of the expression,
 then the corresponding memory, before continuing down the path.
 
-A function that waits for its call to return keeps its pane above the running one, smaller, with
-a border of diagonal stripes that move while a step animates.
+A called function's frame has room for its parameters, then widens as its locals are allocated on
+entry. Memory without a value of its own is hatched, with a faint italic ghost of what an earlier
+frame left there, or `?` where nothing was. A function that waits for its call to return keeps
+its pane above the running one, smaller, with a border of diagonal stripes that move while a step
+animates. Waiting panes glide up as another joins them, and down as one returns.
 
 The code panel keeps a statement on one row when it fits at a readable size. It uses the
 space available alongside memory and the evaluation pane, then wraps longer statements with

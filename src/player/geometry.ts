@@ -614,7 +614,7 @@ export const frameOfName = (item: { name: string }): string => {
 };
 
 /** The least width of a frame: room for its function's name in the header bar. */
-const frameMinWidth = (fn: string): number => (fn.length + 2) * 15 * CHAR + 2 * STACK.side;
+export const frameMinWidth = (fn: string): number => (fn.length + 2) * 15 * CHAR + 2 * STACK.side;
 
 /**
  * Frames side by side, a depth's place as wide as its widest frame, rows breaking between
