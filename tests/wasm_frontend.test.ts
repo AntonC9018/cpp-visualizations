@@ -257,6 +257,8 @@ describe('ClangWasmParityTests', { skip: !existsSync(WASM_PATH) }, () => {
       '#if defined(COURSE_VIRTUAL_ARRAY_H)\nint n = 1;\n#else\nint n = 2;\n#endif\nstd::array a{n};',
       'std::byte a{ 5 }; std::byte b = std::byte{ 7 }; int n = std::to_integer<int>(b); int sz = sizeof(std::byte);',
       'struct Box { std::byte tag; std::array<std::byte, 2> buf; }; Box box{ std::byte{ 1 }, { std::byte{ 2 } } };',
+      'struct P { int x; int y; }; P a{1, 2}; a = P{3, 4}; P b{}; b = {5, 6}; int c = a.x;',
+      'std::array<int, 2> a{}; a = {1, 2}; std::array<int, 8> b{}; b[0] = 1;',
     ];
     for (const source of moreTraces) {
       assert.equal(

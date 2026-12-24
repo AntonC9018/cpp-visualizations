@@ -594,6 +594,7 @@ class Reductions {
   records: Record<string, RecordInfo>;
   references: Record<string, string>;
   storageTypes: Record<string, string>;
+  /** Whether the expression reads a compiler temporary, which the drawn memory leaves out. */
   temporary: boolean;
   private readonly numbers: ClangNumbers;
   private readonly file: SourceFile;
@@ -1556,7 +1557,6 @@ export class Statement {
   record: string | null;
   outputSuffix: string | null;
   printed: string | null;
-  temporary: boolean;
   bound: string | null;
   typed: Typed[];
   slot: Span | null;
@@ -1604,7 +1604,6 @@ export class Statement {
     record = null,
     outputSuffix = null,
     printed = null,
-    temporary = false,
     bound = null,
     typed = [],
     slot = null,
@@ -1633,7 +1632,6 @@ export class Statement {
     record?: string | null;
     outputSuffix?: string | null;
     printed?: string | null;
-    temporary?: boolean;
     bound?: string | null;
     typed?: Typed[];
     slot?: Span | null;
@@ -1662,7 +1660,6 @@ export class Statement {
     this.record = record;
     this.outputSuffix = outputSuffix;
     this.printed = printed;
-    this.temporary = temporary;
     this.bound = bound;
     this.typed = typed;
     this.slot = slot;
@@ -2216,8 +2213,6 @@ function analyzeStatement(
     pointer,
     record,
     outputSuffix: outSuffix,
-    // Copies into arrays and their elements can use a short-lived RHS aggregate.
-    temporary: evaluator.temporary && !target?.includes('.[') && !arrayType(canonicalType(left)),
     typed,
     slot,
     type: declared ? displayedType(variable) : null,
@@ -2667,11 +2662,6 @@ function analyzeSource(
     statement.global = i < globalCount;
     statement.opensStd = opensStd;
     opensStd = false;
-    if (statement.declared && statements.some(earlier => earlier.temporary)) {
-      throw new Unsupported(
-        'a declaration after a materialized temporary needs a separate memory-layout visualization'
-      );
-    }
     statements.push(statement);
     if (statements.length > MAX_STATEMENTS) {
       throw new Unsupported('too many statements');
