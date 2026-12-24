@@ -58,13 +58,19 @@ const activations = weakMemo<PreparedModel, Shown[]>(m => {
   const occupant: string[] = ['main'];
   const live = new Set(['main']);
   const entered = new Set(['main']);
-  // The last value each cell held, and the cell that last held a value at each address.
+  // The last value each cell showed, and by address the values memory still holds.
   const last = new Map<string, string>();
-  const held = new Map<string, { name: string; value: string }>();
+  const held = new Map<number, { size: number; value: string }>();
   const cells = new Map(m.leaves.map(leaf => [leaf.name, leaf]));
+  /** A cell's bytes were written: what they held is gone, and `value`, if known, takes its place. */
+  const overwrite = ({ address, size }: { address: number; size: number }, value: string | null): void => {
+    for (const [at, left] of held) if (at < address + size && address < at + left.size) held.delete(at);
+    if (value !== null) held.set(address, { size, value });
+  };
   const out: Shown[] = [];
   for (const step of m.steps) {
-    const op = step.op;
+    const op = step.op ?? null;
+    const written = (name: string): boolean => fills(op) && (name === op.name || name.startsWith(`${op.name}.`));
     if (op?.kind === 'alloc') {
       const d = depth.get(op.frame) ?? 0;
       occupant[d] = op.frame;
@@ -81,8 +87,11 @@ const activations = weakMemo<PreparedModel, Shown[]>(m => {
       if (!leaf) continue;
       const frame = frameOfKey(name);
       if (value === null && !live.has(frame) && last.has(name)) ghosts.set(name, last.get(name)!);
-      const left = held.get(`${leaf.address}:${leaf.size}`);
-      if ((value === null || value === '?') && live.has(frame) && left && left.name !== name) {
+      const known = value !== null && value !== '?';
+      if (known) overwrite(leaf, String(value));
+      else if (value === '?' && written(name)) overwrite(leaf, null);
+      const left = held.get(leaf.address);
+      if (!known && live.has(frame) && left?.size === leaf.size) {
         ghosts.set(name, left.value);
         unwritten.add(name);
       } else if (value === '?' && live.has(frame)) {
@@ -91,10 +100,7 @@ const activations = weakMemo<PreparedModel, Shown[]>(m => {
       }
       // A frame torn down keeps what its cells last showed, a value or a ghost.
       if (unwritten.has(name)) last.set(name, ghosts.get(name)!);
-      if (value !== null && value !== '?') {
-        last.set(name, String(value));
-        held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });
-      }
+      if (known) last.set(name, String(value));
     }
     const frames = new Map<string, FrameState>();
     for (const id of occupant) if (id) frames.set(id, live.has(id) ? 'live' : 'dead');
@@ -157,7 +163,7 @@ function scopedGeometry(m: PreparedModel, whole: Geometry, shown: Shown, frame: 
     typeLabels: g.typeLabels.filter(label => show(label.name)),
     tags: g.tags.filter(tag => show(tag.target)),
     frames,
-    typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)],
+    typeTargets: [...g.typeTargets.filter(t => t.group === undefined || show(t.group)), ...sliverTargets(m, g, shown)],
   };
   unscoped.set(cut, g);
   return readIn(cut, frame);
@@ -316,9 +322,9 @@ function ghosts(c: SceneContext): string {
     const was = before?.ghosts.get(leaf.name);
     if (now !== undefined) {
       const drawn = ghost(leaf, now, shown.unwritten.has(leaf.name));
-      // An indeterminate value written over a real one takes its place when it lands.
-      const lands = before && was === undefined && fills(op);
-      out += dim(c, leaf.name, lands ? swapAt(arrival(op), '', drawn) : drawn);
+      // An indeterminate value written here takes the place of the value or ghost when it lands.
+      const old = was === undefined ? '' : ghost(leaf, was, true);
+      out += dim(c, leaf.name, before && was !== now && fills(op) ? swapAt(arrival(op), old, drawn) : drawn);
       continue;
     }
     // A cell written over a ghost keeps showing it until the value lands.

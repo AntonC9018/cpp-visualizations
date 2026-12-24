@@ -3439,3 +3439,43 @@ int main() {
   assert.deepEqual((await cellAt(write, null)).ghosts, ['?']);
   assert.deepEqual((await cellAt(ret, null)).ghosts, ['7', '?'], 'a torn-down frame keeps what its cells showed');
 });
+
+test('an indeterminate value written to memory replaces the ghost of what was there', async () => {
+  const passed = traceSource(`void f(int a) {
+    int b = a;
+}
+int g(int a) {
+    return a;
+}
+int main() {
+    int z;
+    f(9);
+    int r = g(z);
+}`);
+  await mountTrace(passed);
+  const pass = passed.steps.findIndex(s => s.op?.kind === 'pass' && s.op.name === 'a@g#1');
+  const ret = passed.steps.findIndex(s => s.op?.kind === 'return' && s.op.frame === 'g#1');
+  /** The ghosts showing in `a`, the first cell of the callee's frame. */
+  const ghostsIn = (step: number, seconds: number | null): Promise<string[]> =>
+    page.evaluate(
+      ([s, t]) => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          svg: SVGSVGElement;
+          g: Geometry;
+          inspect(step: number, seconds: number | null): void;
+        };
+        p.inspect(s, t);
+        const cell = p.g.leaves.find(leaf => leaf.name === 'a@g#1')!;
+        const opacity = (el: Element | null): number =>
+          el && el !== p.svg ? Number(getComputedStyle(el).opacity) * opacity(el.parentElement) : 1;
+        return [...p.svg.querySelectorAll('.cv-ghost')]
+          .filter(g => Math.abs(Number(g.getAttribute('x')) - (cell.x + cell.w / 2)) < 1 && opacity(g) > 0.05)
+          .map(g => g.textContent ?? '');
+      },
+      [step, seconds] as const
+    );
+  assert.deepEqual(await ghostsIn(pass - 1, null), ['9'], 'f left 9 where a goes');
+  assert.deepEqual(await ghostsIn(pass, 0.2), ['9'], 'it stays until the argument lands');
+  assert.deepEqual(await ghostsIn(pass, null), ['?'], 'then the cell holds the indeterminate argument');
+  assert.deepEqual(await ghostsIn(ret, null), ['?'], 'and so does the torn-down frame');
+});

@@ -2197,7 +2197,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       }
     });
     for (const s of [...g.groups].reverse()) {
-      if (m.types[s.type]) targets.push({ type: s.type, ...frameOf(s) });
+      if (m.types[s.type]) targets.push({ type: s.type, group: s.name, ...frameOf(s) });
     }
     return targets;
   }
@@ -4569,9 +4569,14 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const last = /* @__PURE__ */ new Map();
     const held = /* @__PURE__ */ new Map();
     const cells2 = new Map(m.leaves.map((leaf) => [leaf.name, leaf]));
+    const overwrite = ({ address, size }, value) => {
+      for (const [at, left] of held) if (at < address + size && address < at + left.size) held.delete(at);
+      if (value !== null) held.set(address, { size, value });
+    };
     const out = [];
     for (const step of m.steps) {
-      const op = step.op;
+      const op = step.op ?? null;
+      const written = (name) => fills(op) && (name === op.name || name.startsWith(`${op.name}.`));
       if ((op == null ? void 0 : op.kind) === "alloc") {
         const d = depth.get(op.frame) ?? 0;
         occupant[d] = op.frame;
@@ -4588,8 +4593,11 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         if (!leaf) continue;
         const frame = frameOfKey(name);
         if (value === null && !live.has(frame) && last.has(name)) ghosts2.set(name, last.get(name));
-        const left = held.get(`${leaf.address}:${leaf.size}`);
-        if ((value === null || value === "?") && live.has(frame) && left && left.name !== name) {
+        const known = value !== null && value !== "?";
+        if (known) overwrite(leaf, String(value));
+        else if (value === "?" && written(name)) overwrite(leaf, null);
+        const left = held.get(leaf.address);
+        if (!known && live.has(frame) && (left == null ? void 0 : left.size) === leaf.size) {
           ghosts2.set(name, left.value);
           unwritten.add(name);
         } else if (value === "?" && live.has(frame)) {
@@ -4597,10 +4605,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           unwritten.add(name);
         }
         if (unwritten.has(name)) last.set(name, ghosts2.get(name));
-        if (value !== null && value !== "?") {
-          last.set(name, String(value));
-          held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });
-        }
+        if (known) last.set(name, String(value));
       }
       const frames2 = /* @__PURE__ */ new Map();
       for (const id of occupant) if (id) frames2.set(id, live.has(id) ? "live" : "dead");
@@ -4649,7 +4654,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       typeLabels: g.typeLabels.filter((label) => show2(label.name)),
       tags: g.tags.filter((tag) => show2(tag.target)),
       frames: frames2,
-      typeTargets: [...g.typeTargets, ...sliverTargets(m, g, shown)]
+      typeTargets: [...g.typeTargets.filter((t) => t.group === void 0 || show2(t.group)), ...sliverTargets(m, g, shown)]
     };
     unscoped.set(cut, g);
     return readIn(cut, frame);
@@ -4771,8 +4776,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       const was = before == null ? void 0 : before.ghosts.get(leaf.name);
       if (now !== void 0) {
         const drawn = ghost(leaf, now, shown.unwritten.has(leaf.name));
-        const lands = before && was === void 0 && fills(op);
-        out += dim(c, leaf.name, lands ? swapAt(arrival(op), "", drawn) : drawn);
+        const old = was === void 0 ? "" : ghost(leaf, was, true);
+        out += dim(c, leaf.name, before && was !== now && fills(op) ? swapAt(arrival(op), old, drawn) : drawn);
         continue;
       }
       if (was !== void 0 && before.unwritten.has(leaf.name) && fills(op)) {
