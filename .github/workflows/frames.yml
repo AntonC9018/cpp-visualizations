@@ -15,7 +15,3 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - run: node tests/frames_check.ts
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frames
-          path: frames

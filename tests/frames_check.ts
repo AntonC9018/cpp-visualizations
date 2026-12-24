@@ -34,7 +34,10 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]] as con
     let i = 0;
     for (const [label, step, sec] of shots) {
       await page.evaluate(([s, x]) => (document.querySelector('.course-visualization') as any).cvPlayer.inspect(s, x), [step, sec] as const);
-      await page.screenshot({ path: `frames/${name}-${theme}-${String(i++).padStart(2, '0')}-${label}-${sec ?? 'settled'}.png` });
+      const file = `${name}-${theme}-${String(i++).padStart(2, '0')}-${label}-${sec ?? 'settled'}`;
+      if (theme === 'light' && ![2, 7].includes(i)) continue;
+      const data = (await page.screenshot({ type: 'jpeg', quality: 75 })).toString('base64');
+      for (let k = 0; k < data.length; k += 4000) console.log(`FRAME ${file} ${data.slice(k, k + 4000)}`);
     }
   }
   await b.close();
