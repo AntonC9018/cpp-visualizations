@@ -343,7 +343,8 @@ export class CodeScroller {
         const g = this.getGeometry();
         if (!g?.codeView || !this.inCodePanel(this.point(event))) return;
         // The browser zooms on a pinch or Ctrl+wheel, which arrive as wheel events too.
-        if (event.ctrlKey) return;
+        // A scroll the page already began cannot be taken over: it stays the page's.
+        if (event.ctrlKey || !event.cancelable) return;
         // Code that scrolls keeps the wheel at its ends too, so the page never moves under the reader.
         event.preventDefault();
         const lines = event.deltaMode === 1 ? 30 : event.deltaMode === 2 ? g.code.h : 1;
