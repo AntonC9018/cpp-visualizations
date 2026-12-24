@@ -4488,6 +4488,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           ghosts2.set(name, "?");
           unwritten.add(name);
         }
+        if (unwritten.has(name)) last.set(name, ghosts2.get(name));
         if (value !== null && value !== "?") {
           last.set(name, String(value));
           held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });

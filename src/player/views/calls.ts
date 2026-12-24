@@ -89,6 +89,8 @@ const activations = weakMemo<PreparedModel, Shown[]>(m => {
         ghosts.set(name, '?');
         unwritten.add(name);
       }
+      // A frame torn down keeps what its cells last showed, a value or a ghost.
+      if (unwritten.has(name)) last.set(name, ghosts.get(name)!);
       if (value !== null && value !== '?') {
         last.set(name, String(value));
         held.set(`${leaf.address}:${leaf.size}`, { name, value: String(value) });

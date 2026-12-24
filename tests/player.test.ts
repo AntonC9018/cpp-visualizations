@@ -3406,11 +3406,13 @@ test('untouched memory shows a hatched ghost ? until a value lands in it', async
   const fresh = traceSource(`void f() {
     int a;
     a = 7;
+    int b;
 }
 int main() {
     f();
 }`);
   await mountTrace(fresh);
+  const ret = fresh.steps.findIndex(s => s.op?.kind === 'return');
   const enter = fresh.steps.findIndex(s => s.op?.kind === 'enter');
   const write = fresh.steps.findIndex(s => s.op?.kind === 'write');
   const cellAt = (step: number, seconds: number | null) =>
@@ -3431,8 +3433,9 @@ int main() {
       },
       [step, seconds] as const
     );
-  const untouched = { ghosts: ['?'], italic: true, hatched: true, plain: 0 };
+  const untouched = { ghosts: ['?', '?'], italic: true, hatched: true, plain: 0 };
   assert.deepEqual(await cellAt(enter, null), untouched);
   assert.deepEqual(await cellAt(write, 0.2), untouched, 'the ghost stays until the value lands');
-  assert.deepEqual((await cellAt(write, null)).ghosts, []);
+  assert.deepEqual((await cellAt(write, null)).ghosts, ['?']);
+  assert.deepEqual((await cellAt(ret, null)).ghosts, ['7', '?'], 'a torn-down frame keeps what its cells showed');
 });
