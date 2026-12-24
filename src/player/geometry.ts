@@ -102,6 +102,8 @@ export interface TypeLabel {
 export interface TypeTarget extends PlacedRect {
   type: string;
   underline?: boolean;
+  /** The struct in memory it covers, when it does not cover the name of a type. */
+  group?: string;
   /** Text shown instead of the type's definition, as a frame's bookkeeping explains itself. */
   note?: string;
 }
@@ -682,7 +684,7 @@ function typeTargets(
     }
   });
   for (const s of [...g.groups].reverse()) {
-    if (m.types[s.type]) targets.push({ type: s.type, ...frameOf(s) });
+    if (m.types[s.type]) targets.push({ type: s.type, group: s.name, ...frameOf(s) });
   }
   return targets;
 }
