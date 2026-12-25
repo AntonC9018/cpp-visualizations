@@ -10,6 +10,7 @@ import { type Browser, type Page, chromium, webkit } from 'playwright';
 import type { ExecutionTrace, LayoutTrace } from '../src/core/trace_format.ts';
 import { trace as traceSource } from '../src/node/tracing.ts';
 import type {} from '../src/player/index.ts';
+import { STRIPES } from '../src/player/constants.ts';
 import type { Geometry } from '../src/player/geometry.ts';
 
 const player = new URL('../player/', import.meta.url);
@@ -1815,6 +1816,39 @@ test('each caller waiting on the stack shows one suspended pane', async () => {
   for (const [waiting, shown] of counts) assert.equal(shown, waiting);
 });
 
+/** The waiting panes' borders at `step`, `seconds` in, or settled: their paint and stripe offset. */
+const waitingBorders = (step: number, seconds: number | null): Promise<Array<{ transform: string | null; offset: number }>> =>
+  page.evaluate(
+    ([s, t]) => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        svg: SVGSVGElement;
+        inspect(step: number, seconds: number | null): void;
+      };
+      p.inspect(s, t);
+      return [...p.svg.querySelectorAll('.cv-suspended > rect:first-child')].map(box => {
+        const pattern = p.svg.querySelector<SVGPatternElement>(box.getAttribute('stroke')!.slice(4, -1))!;
+        return { transform: pattern.getAttribute('patternTransform'), offset: pattern.x.animVal.value };
+      });
+    },
+    [step, seconds] as const
+  );
+
+test("a waiting caller's border has diagonal stripes that move while a step animates", async () => {
+  await showCalls('calls-add');
+  for (const kind of ['call', 'enter']) {
+    const step = firstOp('calls-add', kind);
+    const start = await waitingBorders(step, 0);
+    const middle = await waitingBorders(step, 0.5);
+    const end = await waitingBorders(step, 60);
+    const settled = await waitingBorders(step, null);
+    assert.ok(start.length, 'a caller waits');
+    for (const border of [...start, ...middle, ...end, ...settled]) assert.equal(border.transform, 'rotate(45)');
+    assert.ok(middle[0].offset > start[0].offset, `the stripes move during ${kind}`);
+    assert.ok(end[0].offset > middle[0].offset);
+    assert.equal(end[0].offset % STRIPES.size, settled[0].offset, 'the settled stripes stay where they stopped');
+  }
+});
+
 test('a reference parameter draws a dashed cell', async () => {
   await showCalls('calls-ref');
   const step = firstOp('calls-ref', 'enter');
@@ -1828,6 +1862,11 @@ test('a reference parameter draws a dashed cell', async () => {
 
 test('two call players on one page keep their own hatch patterns', async () => {
   await showCalls('calls-reuse', 'calls-add');
+  await page.evaluate(step => {
+    // Settled on its call, the second player also draws a waiting pane's striped border.
+    const roots = document.querySelectorAll('.course-visualization');
+    (roots[1] as PlayerElement).cvPlayer.settle(step);
+  }, firstOp('calls-add', 'call'));
   const ids = await page.evaluate(() =>
     Array.from(document.querySelectorAll('.cv-player')).map(root =>
       Array.from(root.querySelectorAll('pattern')).map(p => p.id)
@@ -1838,12 +1877,14 @@ test('two call players on one page keep their own hatch patterns', async () => {
   assert.equal(new Set(all).size, all.length, 'pattern ids are unique on the page');
   const refs = await page.evaluate(() =>
     Array.from(document.querySelectorAll('.cv-player')).every(root =>
-      Array.from(root.querySelectorAll('[fill^="url(#"]')).every(el =>
-        root.querySelector(el.getAttribute('fill')!.slice(4, -1))
+      ['fill', 'stroke'].every(paint =>
+        Array.from(root.querySelectorAll(`[${paint}^="url(#"]`)).every(el =>
+          root.querySelector(el.getAttribute(paint)!.slice(4, -1))
+        )
       )
     )
   );
-  assert.ok(refs, 'every pattern fill resolves inside its own player');
+  assert.ok(refs, 'every pattern resolves inside its own player');
 });
 
 test('hovering a callee frame bookkeeping sliver explains the saved bp and return address', async () => {
@@ -1924,14 +1965,17 @@ test("a waiting caller's pane colours its names as its own frame's", async () =>
   assert.equal(colours.pane, colours.cell);
 });
 
-test('the wheel scrolls long code until an end, then leaves it to the page, and stops on disconnect', async () => {
+test('the wheel scrolls long code, never the page around it, and stops on disconnect', async () => {
   await page.setContent(
     callsPage('calls-reuse').replace('<div class="course-visualization">', '<div class="course-visualization" data-cv-max-height="300">')
   );
   await page.evaluate(() => window.CourseVisualization!.scan());
   await page.waitForSelector('.cv-player svg');
-  const wheel = (deltaY: number): Promise<{ prevented: boolean; offset: number }> =>
-    page.evaluate(dy => {
+  const wheel = (
+    deltaY: number,
+    { ctrlKey = false, cancelable = true } = {}
+  ): Promise<{ prevented: boolean; offset: number }> =>
+    page.evaluate(([deltaY, ctrlKey, cancelable]) => {
       const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
         svg: SVGSVGElement;
         g: Geometry;
@@ -1940,21 +1984,34 @@ test('the wheel scrolls long code until an end, then leaves it to the page, and 
       const { x, y, w, h } = p.g.code;
       const ctm = p.svg.getScreenCTM() ?? new DOMMatrix();
       const at = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(ctm);
-      const event = new WheelEvent('wheel', { deltaY: dy, clientX: at.x, clientY: at.y, cancelable: true, bubbles: true });
+      const event = new WheelEvent('wheel', {
+        deltaY,
+        ctrlKey,
+        clientX: at.x,
+        clientY: at.y,
+        cancelable,
+        bubbles: true,
+      });
       p.svg.dispatchEvent(event);
       return { prevented: event.defaultPrevented, offset: p.stage.scroll.offset };
-    }, deltaY);
+    }, [deltaY, ctrlKey, cancelable] as const);
   assert.ok(
     await page.evaluate(() => (document.querySelector('.course-visualization') as PlayerElement).cvPlayer.g.codeView),
     'the code scrolls'
   );
   await wheel(-1e6);
-  assert.deepEqual(await wheel(-100), { prevented: false, offset: 0 }, 'at the top the page scrolls');
+  assert.deepEqual(await wheel(-100), { prevented: true, offset: 0 }, 'at the top the page stays');
   const down = await wheel(100);
   assert.ok(down.prevented && down.offset > 0);
   await wheel(1e6);
-  const end = await wheel(100);
-  assert.equal(end.prevented, false, 'at the bottom the page scrolls');
+  const end = await wheel(0);
+  assert.deepEqual(await wheel(100), { prevented: true, offset: end.offset }, 'at the bottom the page stays');
+  assert.deepEqual(await wheel(-100, { ctrlKey: true }), { prevented: false, offset: end.offset }, 'Ctrl+wheel still zooms');
+  assert.deepEqual(
+    await wheel(-100, { cancelable: false }),
+    { prevented: false, offset: end.offset },
+    'a scroll the page already began leaves the code alone'
+  );
   await page.evaluate(() =>
     (document.querySelector('.course-visualization') as PlayerElement & { cvPlayer: { disconnect(): void } }).cvPlayer.disconnect()
   );
@@ -3264,4 +3321,161 @@ test('narrow stacked boxed layouts expand memory cells, honour minWidth natively
     await narrow.close();
     await ctx.close();
   }
+});
+
+const NESTED_CALLS = `int half(int v) {
+    int h = v / 2;
+    return h;
+}
+int outer(int k) {
+    int r = half(k);
+    return r;
+}
+int main() {
+    int z = outer(8);
+}`;
+
+/** The boxes `selector` finds at `step`, `seconds` in, or settled, as they show on the stage. */
+const boxesAt = (selector: string, step: number, seconds: number | null) =>
+  page.evaluate(
+    ([sel, s, t]) => {
+      const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+        svg: SVGSVGElement;
+        inspect(step: number, seconds: number | null): void;
+      };
+      p.inspect(s, t);
+      return [...p.svg.querySelectorAll(sel)].map(el => {
+        const { y, width, height } = el.getBoundingClientRect();
+        return { y, width, height };
+      });
+    },
+    [selector, step, seconds] as const
+  );
+
+const near = (a: number, b: number, message: string): void =>
+  assert.ok(Math.abs(a - b) < 0.6, `${message}: ${a} is not ${b}`);
+
+test('panes already waiting glide as a call joins them and as a return leaves', async () => {
+  const nested = traceSource(NESTED_CALLS);
+  await mountTrace(nested);
+  const opOf = (kind: string): number =>
+    nested.steps.findIndex(s => s.op?.kind === kind && 'frame' in s.op && s.op.frame === 'half#1');
+  for (const [kind, direction] of [['call', -1], ['return', 1]] as const) {
+    const step = opOf(kind);
+    for (const selector of ['.cv-suspended', '.cv-stack-tether']) {
+      const [before] = await boxesAt(selector, step - 1, null);
+      const [start] = await boxesAt(selector, step, 0);
+      const [end] = await boxesAt(selector, step, 60);
+      const [settled] = await boxesAt(selector, step, null);
+      for (const side of ['y', 'height'] as const) {
+        near(start[side], before[side], `${selector} starts its ${kind} where it waited`);
+        near(end[side], settled[side], `${selector} ends its ${kind} where it settles`);
+      }
+    }
+    const start = (await boxesAt('.cv-suspended', step, 0))[0].y;
+    const end = (await boxesAt('.cv-suspended', step, 60))[0].y;
+    assert.ok((end - start) * direction > 5, `the pane moves on ${kind}`);
+    let between = 0;
+    for (const seconds of [0.3, 0.5, 0.7, 0.9, 1.1, 1.3]) {
+      const [{ y }] = await boxesAt('.cv-suspended', step, seconds);
+      if (y > Math.min(start, end) + 1 && y < Math.max(start, end) - 1) between++;
+    }
+    assert.ok(between, `the pane glides on ${kind}`);
+  }
+});
+
+test("a callee's frame has room for its parameters, then widens for its locals as it is entered", async () => {
+  await showCalls('calls-add');
+  const enter = firstOp('calls-add', 'enter');
+  const callee = async (step: number, seconds: number | null): Promise<number> =>
+    (await boxesAt('.cv-frame', step, seconds))[1].width;
+  const allocated = await callee(firstOp('calls-add', 'alloc'), null);
+  const settled = await callee(enter, null);
+  assert.ok(settled > allocated * 1.2, 'the frame grows');
+  near(await callee(enter, 0), allocated, 'it starts at the width of its parameters');
+  const middle = await callee(enter, 0.7);
+  assert.ok(middle > allocated && middle < settled, 'it widens smoothly');
+  near(await callee(enter, 60), settled, 'it ends with its locals inside');
+
+  // reset's only cell is its parameter, so there is nothing to make room for.
+  await showCalls('calls-ref');
+  near(await callee(firstOp('calls-ref', 'alloc'), null), await callee(firstOp('calls-ref', 'enter'), null), 'no locals');
+});
+
+test('untouched memory shows a hatched ghost ? until a value lands in it', async () => {
+  const fresh = traceSource(`void f() {
+    int a;
+    a = 7;
+    int b;
+}
+int main() {
+    f();
+}`);
+  await mountTrace(fresh);
+  const ret = fresh.steps.findIndex(s => s.op?.kind === 'return');
+  const enter = fresh.steps.findIndex(s => s.op?.kind === 'enter');
+  const write = fresh.steps.findIndex(s => s.op?.kind === 'write');
+  const cellAt = (step: number, seconds: number | null) =>
+    page.evaluate(
+      ([s, t]) => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          svg: SVGSVGElement;
+          inspect(step: number, seconds: number | null): void;
+        };
+        p.inspect(s, t);
+        const ghosts = [...p.svg.querySelectorAll('.cv-ghost')];
+        return {
+          ghosts: ghosts.map(g => g.textContent),
+          italic: ghosts.every(g => g.getAttribute('font-style') === 'italic'),
+          hatched: ghosts.every(g => /^url\(#.*-stale\)$/.test(g.previousElementSibling?.getAttribute('fill') ?? '')),
+          plain: [...p.svg.querySelectorAll('text:not(.cv-ghost)')].filter(text => text.textContent === '?').length,
+        };
+      },
+      [step, seconds] as const
+    );
+  const untouched = { ghosts: ['?', '?'], italic: true, hatched: true, plain: 0 };
+  assert.deepEqual(await cellAt(enter, null), untouched);
+  assert.deepEqual(await cellAt(write, 0.2), untouched, 'the ghost stays until the value lands');
+  assert.deepEqual((await cellAt(write, null)).ghosts, ['?']);
+  assert.deepEqual((await cellAt(ret, null)).ghosts, ['7', '?'], 'a torn-down frame keeps what its cells showed');
+});
+
+test('an indeterminate value written to memory replaces the ghost of what was there', async () => {
+  const passed = traceSource(`void f(int a) {
+    int b = a;
+}
+int g(int a) {
+    return a;
+}
+int main() {
+    int z;
+    f(9);
+    int r = g(z);
+}`);
+  await mountTrace(passed);
+  const pass = passed.steps.findIndex(s => s.op?.kind === 'pass' && s.op.name === 'a@g#1');
+  const ret = passed.steps.findIndex(s => s.op?.kind === 'return' && s.op.frame === 'g#1');
+  /** The ghosts showing in `a`, the first cell of the callee's frame. */
+  const ghostsIn = (step: number, seconds: number | null): Promise<string[]> =>
+    page.evaluate(
+      ([s, t]) => {
+        const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer as unknown as {
+          svg: SVGSVGElement;
+          g: Geometry;
+          inspect(step: number, seconds: number | null): void;
+        };
+        p.inspect(s, t);
+        const cell = p.g.leaves.find(leaf => leaf.name === 'a@g#1')!;
+        const opacity = (el: Element | null): number =>
+          el && el !== p.svg ? Number(getComputedStyle(el).opacity) * opacity(el.parentElement) : 1;
+        return [...p.svg.querySelectorAll('.cv-ghost')]
+          .filter(g => Math.abs(Number(g.getAttribute('x')) - (cell.x + cell.w / 2)) < 1 && opacity(g) > 0.05)
+          .map(g => g.textContent ?? '');
+      },
+      [step, seconds] as const
+    );
+  assert.deepEqual(await ghostsIn(pass - 1, null), ['9'], 'f left 9 where a goes');
+  assert.deepEqual(await ghostsIn(pass, 0.2), ['9'], 'it stays until the argument lands');
+  assert.deepEqual(await ghostsIn(pass, null), ['?'], 'then the cell holds the indeterminate argument');
+  assert.deepEqual(await ghostsIn(ret, null), ['?'], 'and so does the torn-down frame');
 });

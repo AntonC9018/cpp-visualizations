@@ -102,6 +102,8 @@ export interface TypeLabel {
 export interface TypeTarget extends PlacedRect {
   type: string;
   underline?: boolean;
+  /** The struct in memory it covers, when it does not cover the name of a type. */
+  group?: string;
   /** Text shown instead of the type's definition, as a frame's bookkeeping explains itself. */
   note?: string;
 }
@@ -614,7 +616,7 @@ export const frameOfName = (item: { name: string }): string => {
 };
 
 /** The least width of a frame: room for its function's name in the header bar. */
-const frameMinWidth = (fn: string): number => (fn.length + 2) * 15 * CHAR + 2 * STACK.side;
+export const frameMinWidth = (fn: string): number => (fn.length + 2) * 15 * CHAR + 2 * STACK.side;
 
 /**
  * Frames side by side, a depth's place as wide as its widest frame, rows breaking between
@@ -682,7 +684,7 @@ function typeTargets(
     }
   });
   for (const s of [...g.groups].reverse()) {
-    if (m.types[s.type]) targets.push({ type: s.type, ...frameOf(s) });
+    if (m.types[s.type]) targets.push({ type: s.type, group: s.name, ...frameOf(s) });
   }
   return targets;
 }

@@ -180,6 +180,8 @@ export interface HatchPatternOptions {
   tint?: string;
   tintOpacity?: number;
   strokeOpacity?: number;
+  /** Animations of the pattern itself, such as of the `x` that shifts its stripes. */
+  animations?: string;
 }
 
 /** 45-degree diagonal hatch `<pattern>` of square `size` with optional background/tint fill. */
@@ -194,6 +196,7 @@ export function hatchPattern(
   const strokeOp = opts.strokeOpacity !== undefined ? ` stroke-opacity="${opts.strokeOpacity}"` : '';
   return (
     `<pattern id="${id}" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+    (opts.animations ?? '') +
     (opts.fill ? `<rect width="${size}" height="${size}" fill="${opts.fill}"/>` : '') +
     (opts.tint
       ? `<rect width="${size}" height="${size}" fill="${opts.tint}"${opts.tintOpacity !== undefined ? ` fill-opacity="${opts.tintOpacity}"` : ''}/>`
