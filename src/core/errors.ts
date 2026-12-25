@@ -113,6 +113,8 @@ export interface AstRange {
 export interface AstType {
   qualType?: string;
   desugaredQualType?: string;
+  /** The type as the source spells it, which `spellTypes` finds. */
+  spelling?: string;
 }
 
 export interface AstReferencedDecl {

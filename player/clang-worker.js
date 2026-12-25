@@ -349,8 +349,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           const childType = ((_f = child == null ? void 0 : child.type) == null ? void 0 : _f.desugaredQualType) ?? ((_g = child == null ? void 0 : child.type) == null ? void 0 : _g.qualType);
           if (childType && !needsConcreteType(childType)) {
             if (node.kind === "UnaryOperator" && node.opcode === "&") {
-              const pointee = childType.replace(/^([\w: ]+) const$/, "const $1");
-              resolved = pointee.endsWith("*") ? pointee + "*" : pointee + " *";
+              const pointee2 = childType.replace(/^([\w: ]+) const$/, "const $1");
+              resolved = pointee2.endsWith("*") ? pointee2 + "*" : pointee2 + " *";
             } else if (node.kind === "UnaryOperator" && node.opcode === "*" && childType.endsWith("*")) {
               resolved = childType.replace(/\s*\*$/, "").trim();
             } else if (node.kind === "VarDecl") {
@@ -488,15 +488,17 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return qualified.replace(/^(const )?struct /, "$1");
   }
   function displayed(spelling) {
-    return spelling.replace(/^(const )?struct /, "$1").replace(/\s+(?=[*&])/g, "").replace(/^std::(?!byte\b)/, "");
+    return spelling.replace(/^(const )?struct /, "$1").replace(/\s+(?=[*&])/g, "").replace(/\bstd::(?!byte\b)/g, "");
   }
   function displayedType(node) {
+    var _a;
+    return displayed(((_a = node == null ? void 0 : node.type) == null ? void 0 : _a.spelling) ?? writtenType(node));
+  }
+  function writtenType(node) {
     const spelling = typeSpelling(node);
     const canonical = canonicalType(node);
     if (/^(?:std::array<.+>::)?size_type$/.test(spelling) && /^unsigned /.test(canonical)) return "size_t";
-    return displayed(
-      /^(?:const )?std::array</.test(canonical) || /\b(?:value_type|size_type|const_pointer|pointer)\b/.test(spelling) ? canonical : spelling
-    );
+    return /^(?:const )?std::array</.test(canonical) || /\b(?:value_type|size_type|const_pointer|pointer)\b/.test(spelling) ? canonical : spelling;
   }
   function typeName(node) {
     return typeSpelling(node).replace(/^const /, "");
@@ -761,8 +763,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       var _a;
       if (stdArrayType(element) || Object.hasOwn(records, element)) return "struct";
       const scalar2 = /^(?:(?:signed|unsigned) char|(?:unsigned )?(?:short|int|long(?: long)?)|float|double|std::byte)$/;
-      const pointee = (_a = /^(.*) \*+$/.exec(element)) == null ? void 0 : _a[1];
-      if (pointee !== void 0 && (scalar2.test(pointee) || pointee === "void" || Object.hasOwn(records, pointee) || stdArrayType(pointee))) {
+      const pointee2 = (_a = /^(.*) \*+$/.exec(element)) == null ? void 0 : _a[1];
+      if (pointee2 !== void 0 && (scalar2.test(pointee2) || pointee2 === "void" || Object.hasOwn(records, pointee2) || stdArrayType(pointee2))) {
         return "ptr";
       }
       if (!scalar2.test(element)) throw new Unsupported(`unsupported array element type ${element}`);
@@ -1379,9 +1381,9 @@ ${body2.join("\n")}
       }
       const namespace = nodes.find((node) => node.kind === "NamespaceDecl" && node.name === GLOBALS_NAMESPACE);
       if (!namespace) return [];
-      const unqualified = JSON.parse(JSON.stringify(namespace).replaceAll(`${GLOBALS_NAMESPACE}::`, ""));
-      useCharacterOffsets(unqualified, sourceCoordinates(probe).offsets.map((offset) => offset - open.length));
-      return unqualified.inner ?? [];
+      const unqualified2 = JSON.parse(JSON.stringify(namespace).replaceAll(`${GLOBALS_NAMESPACE}::`, ""));
+      useCharacterOffsets(unqualified2, sourceCoordinates(probe).offsets.map((offset) => offset - open.length));
+      return unqualified2.inner ?? [];
     }
   }
   function usesNamespaceStd(tokens, i, spell) {
@@ -2621,9 +2623,9 @@ ${body2.join("\n")}
       } else {
         check(typeof op.via === "string" && op.via.length > 0, `${where}.via`, "expected text");
         check(((_a = storage.cells[op.via]) == null ? void 0 : _a.kind) === "ptr", `${where}.via`, "must be a pointer");
-        const pointee = previous.targets[op.via];
+        const pointee2 = previous.targets[op.via];
         check(
-          pointee !== void 0 && (op.target === pointee || op.target.startsWith(pointee + ".")),
+          pointee2 !== void 0 && (op.target === pointee2 || op.target.startsWith(pointee2 + ".")),
           where,
           `${op.via} does not point to ${op.target}`
         );
@@ -3504,6 +3506,243 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     }
     if (result !== 0n) throw new Unsupported(`compiler verification failed after statement ${result}`);
   }
+  const POINTER = /^(.*?)\s*\*\s*(const)?$/;
+  const NAMED = /^(?:const )?(?:std::)?\w[\w ]*(?: \*+)?$/;
+  function unqualified(spelling) {
+    return POINTER.test(spelling) ? spelling.replace(/\s*const$/, "") : spelling.replace(/^const /, "").replace(/ const$/, "");
+  }
+  function qualifiedLike(spelling, like) {
+    if (unqualified(like) === like) return spelling;
+    return POINTER.test(spelling) ? `${spelling}const` : `const ${spelling}`;
+  }
+  function pointerTo(spelling) {
+    return POINTER.test(spelling) ? `${spelling}*` : `${spelling} *`;
+  }
+  function pointee(spelling) {
+    var _a;
+    return ((_a = POINTER.exec(spelling)) == null ? void 0 : _a[1]) ?? null;
+  }
+  function cArray(spelling) {
+    const match = /^(.*?) ?\[(\d+)\]$/.exec(spelling);
+    return match && { element: match[1], count: Number(match[2]) };
+  }
+  function elementOf(spelling) {
+    const bare = unqualified(spelling);
+    const array = stdArrayType(bare) ?? cArray(bare);
+    return array && qualifiedLike(array.element, spelling);
+  }
+  function writtenElement(written) {
+    const opening = /^(?:std::)?array</.exec(unqualified(written));
+    if (!opening) return null;
+    const rest = unqualified(written).slice(opening[0].length);
+    let depth = 0;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "," && depth === 0) return rest.slice(0, i);
+      depth += rest[i] === "<" ? 1 : rest[i] === ">" ? -1 : 0;
+    }
+    return null;
+  }
+  function childrenOf(node) {
+    return [...node.inner ?? [], ...node.array_filler ?? []].filter(Boolean);
+  }
+  class TypeSpeller {
+    constructor(file) {
+      __publicField(this, "file");
+      /** The spelling of each declaration's type, by its AST id. */
+      __publicField(this, "declared", /* @__PURE__ */ new Map());
+      /** The integer types behind aliases that arrays are declared with, by bare spelling. */
+      __publicField(this, "aliases", {});
+      this.file = file;
+    }
+    /**
+     * Spells the type of `node` and of all it contains, and returns its own. A conversion or a
+     * brace list has no spelling itself: it takes that of `target`, the storage it is for. One with
+     * a `deduced` type takes its element's from its values.
+     */
+    spell(node, target = null, deduced = false) {
+      const spelling = this.spelled(node, target, deduced);
+      if (node.type) node.type = { ...node.type, spelling };
+      return spelling;
+    }
+    spelled(node, target, deduced) {
+      var _a, _b, _c, _d;
+      const children = childrenOf(node);
+      const [first, second] = children;
+      switch (node.kind) {
+        case "VarDecl":
+          return this.declaration(node);
+        case "DeclRefExpr": {
+          const declared = this.declared.get(((_a = node.referencedDecl) == null ? void 0 : _a.id) ?? "");
+          return this.fitting(node, declared == null ? void 0 : declared.replace(/\s*&+$/, ""));
+        }
+        case "ParenExpr":
+        case "ExprWithCleanups":
+        case "MaterializeTemporaryExpr":
+        case "CXXConstructExpr":
+          if (children.length !== 1) break;
+          return this.fitting(node, this.spell(first, target, deduced), target);
+        case "ImplicitCastExpr":
+          return this.cast(node, first, target, deduced);
+        case "CXXFunctionalCastExpr": {
+          if (!first) break;
+          const infers = this.deduces(bounds(node)[0], bounds(first)[0]);
+          const own = this.own(node);
+          const inner = this.spell(first, infers ? null : own, infers);
+          return infers ? this.fitting(node, inner) : own;
+        }
+        case "InitListExpr":
+          return this.list(node, target, deduced);
+        case "UnaryOperator": {
+          const operand = this.spell(first);
+          if (node.opcode === "&") return this.fitting(node, pointerTo(operand));
+          return this.fitting(node, node.opcode === "*" ? pointee(operand) : operand);
+        }
+        case "BinaryOperator":
+          return node.opcode === "=" ? this.assignment(node, first, second) : this.operation(node, first, second);
+        case "CompoundAssignOperator": {
+          const left = this.assignment(node, first, second);
+          const operands = [left, second.type.spelling];
+          for (const type of [node.computeLHSType, node.computeResultType]) {
+            if (type) type.spelling = this.fitting({ type }, ...operands);
+          }
+          return left;
+        }
+        case "ArraySubscriptExpr": {
+          const [base] = children.map((child) => pointee(this.spell(child))).filter(Boolean);
+          return this.fitting(node, base);
+        }
+        case "CXXOperatorCallExpr": {
+          const [callee, object, argument] = children;
+          this.spell(callee);
+          if (operatorName(node) === "operator=" && argument) return this.assignment(node, object, argument);
+          const operands = children.slice(1).map((child) => this.spell(child));
+          return this.fitting(node, operatorName(node) === "operator[]" ? elementOf(operands[0]) : null);
+        }
+        case "CXXMemberCallExpr": {
+          children.forEach((child) => this.spell(child));
+          const object = first.name === "data" ? (_d = (_c = (_b = first.inner) == null ? void 0 : _b[0]) == null ? void 0 : _c.type) == null ? void 0 : _d.spelling : void 0;
+          const array = object && first.isArrow ? pointee(object) : object;
+          const element = array ? elementOf(array) : null;
+          return this.fitting(node, element && pointerTo(element));
+        }
+      }
+      children.forEach((child) => this.spell(child));
+      return this.own(node);
+    }
+    declaration(node) {
+      var _a;
+      const name = (_a = node.loc) == null ? void 0 : _a.offset;
+      const infers = name !== void 0 && this.deduces(bounds(node)[0], name);
+      const own = this.own(node);
+      const [initializer] = childrenOf(node);
+      const value = initializer ? this.spell(initializer, infers ? null : own, infers) : null;
+      const spelling = infers ? this.fitting(node, value) : own;
+      if (node.id) this.declared.set(node.id, spelling);
+      return spelling;
+    }
+    cast(node, operand, target, deduced) {
+      switch (node.castKind) {
+        case "LValueToRValue":
+        case "NoOp":
+          return this.fitting(node, this.spell(operand, target, deduced));
+        case "ArrayToPointerDecay": {
+          const element = elementOf(this.spell(operand));
+          return this.fitting(node, element && pointerTo(element));
+        }
+      }
+      this.spell(operand);
+      return this.fitting(node, target);
+    }
+    list(node, target, deduced) {
+      var _a;
+      let spelling = this.fitting(node, target);
+      const items = childrenOf(node);
+      const element = elementOf(spelling);
+      const array = stdArrayType(canonicalType(node));
+      const storage = array && items.length === 1 && items[0].kind === "InitListExpr" && this.resolved(canonicalType(items[0])) === `${this.resolved(array.element)}[${array.count}]`;
+      if (storage) {
+        const inner = this.spell(items[0], deduced ? null : `${element}[${array.count}]`, deduced);
+        if (deduced) spelling = this.fitting(node, `std::array<${elementOf(inner)}, ${array.count}>`);
+        return spelling;
+      }
+      const spelled = items.map((item) => this.spell(item, deduced ? null : element, deduced));
+      const values = new Set(spelled.map(unqualified));
+      const count = (_a = cArray(canonicalType(node))) == null ? void 0 : _a.count;
+      return deduced && count !== void 0 && values.size === 1 ? this.fitting(node, `${[...values][0]}[${count}]`) : spelling;
+    }
+    assignment(node, left, right) {
+      const spelling = this.spell(left);
+      this.spell(right, spelling);
+      return this.fitting(node, spelling);
+    }
+    /** An operation converts its operands to one type, which Clang names after an alias they share. */
+    operation(node, left, right) {
+      const operands = [left, right].map((operand) => this.spell(operand));
+      if (canonicalType(node).endsWith("*")) {
+        return this.fitting(node, ...operands.filter((spelling) => POINTER.test(spelling)));
+      }
+      if (node.opcode === "<<" || node.opcode === ">>") return this.fitting(node, operands[0]);
+      const converts = (operand) => operand.kind === "ImplicitCastExpr" && operand.castKind !== "LValueToRValue" && operand.castKind !== "NoOp" && canonicalType(operand) !== "int";
+      if (converts(left) !== converts(right)) {
+        const [converted, kept] = converts(left) ? [left, operands[1]] : [right, operands[0]];
+        converted.type.spelling = this.fitting(converted, kept);
+        return this.fitting(node, kept);
+      }
+      return this.fitting(node, unqualified(operands[0]) === unqualified(operands[1]) ? operands[0] : null);
+    }
+    /** Whether a type specifier leaves the type, or a `std::array`'s arguments, to its value. */
+    deduces(start, end) {
+      const tokens = this.file.tokens.filter((token) => token.start >= start && token.end <= end);
+      const spelled = tokens.map((token) => this.file.program.slice(token.start, token.end));
+      return spelled.some((text, i) => text === "auto" || text === "array" && spelled[i + 1] !== "<");
+    }
+    /** The first of `spellings` for the type of `node`, qualified as it is; else its own. */
+    fitting(node, ...spellings) {
+      const canonical = canonicalType(node);
+      const [, value, reference2] = /^(.*?)\s*(&*)$/.exec(canonical);
+      const type = this.resolved(unqualified(value));
+      for (const spelling of spellings) {
+        if (!spelling) continue;
+        const bare = unqualified(spelling);
+        if (this.resolved(bare) === type) {
+          return qualifiedLike(bare, value) + (reference2 && ` ${reference2}`);
+        }
+      }
+      return this.own(node);
+    }
+    /** The type of `node` as Clang spells it, with an array's extents evaluated. */
+    own(node) {
+      var _a;
+      const written = ((_a = node.type) == null ? void 0 : _a.qualType) ?? "";
+      const [, canonical, suffix] = /^(.*?)(\s*[*&][*& ]*)?$/.exec(canonicalType(node));
+      const array = this.arraySpelling(written.replace(/\s*[*&][*& ]*$/, ""), canonical);
+      return array ? qualifiedLike(array, canonical) + (suffix ?? "") : writtenType(node);
+    }
+    /** The `std::array` type `canonical` with its element as `written`, unqualified. */
+    arraySpelling(written, canonical) {
+      const array = stdArrayType(canonical);
+      const element = writtenElement(written);
+      if (!array || element === null) return null;
+      const nested = this.arraySpelling(element, array.element);
+      if (!nested && !NAMED.test(element)) return null;
+      if (!nested && Object.hasOwn(INTEGERS, array.element)) this.aliases[bareSpelling(element)] = array.element;
+      return `std::array<${nested ?? element}, ${array.count}>`;
+    }
+    /** `spelling` with every alias resolved, to compare types. */
+    resolved(spelling) {
+      const pointer = POINTER.exec(spelling);
+      if (pointer) return `${this.resolved(pointer[1])}*${pointer[2] ?? ""}`;
+      if (unqualified(spelling) !== spelling) return `const ${this.resolved(unqualified(spelling))}`;
+      const std = stdArrayType(spelling);
+      if (std) return `std::array<${this.resolved(std.element)}, ${std.count}>`;
+      const array = cArray(spelling);
+      if (array) return `${this.resolved(array.element)}[${array.count}]`;
+      return integerName(spelling, this.aliases) ?? spelling.replace(/^struct /, "");
+    }
+  }
+  function spellTypes(ast, file) {
+    new TypeSpeller(file).spell(ast);
+  }
   const hooks = {
     /** Apply a statement to the rendered state. */
     after: (statement, state) => storeResult(statement, state)
@@ -3826,6 +4065,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "records");
       __publicField(this, "references");
       __publicField(this, "storageTypes");
+      /** Whether the expression reads a compiler temporary, which the drawn memory leaves out. */
       __publicField(this, "temporary");
       __publicField(this, "numbers");
       __publicField(this, "file");
@@ -4631,7 +4871,6 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       record = null,
       outputSuffix: outputSuffix2 = null,
       printed = null,
-      temporary = false,
       bound = null,
       typed = [],
       slot = null,
@@ -4661,7 +4900,6 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       __publicField(this, "record");
       __publicField(this, "outputSuffix");
       __publicField(this, "printed");
-      __publicField(this, "temporary");
       __publicField(this, "bound");
       __publicField(this, "typed");
       __publicField(this, "slot");
@@ -4698,7 +4936,6 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       this.record = record;
       this.outputSuffix = outputSuffix2;
       this.printed = printed;
-      this.temporary = temporary;
       this.bound = bound;
       this.typed = typed;
       this.slot = slot;
@@ -5128,8 +5365,6 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       pointer,
       record,
       outputSuffix: outSuffix,
-      // Copies into arrays and their elements can use a short-lived RHS aggregate.
-      temporary: evaluator.temporary && !(target == null ? void 0 : target.includes(".[")) && !arrayType(canonicalType(left)),
       typed,
       slot,
       type: declared ? displayedType(variable) : null,
@@ -5303,12 +5538,16 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
     if (suffix.trim() || !slot || source.includes('"') || source.includes("'")) throw error;
     const text = source.slice(...span);
     const equal = tokens[point - 1].kind === "equal" ? point - 1 : point - 2;
-    const selfAssigned = match.assigns && ((_e = tokens[equal]) == null ? void 0 : _e.kind) === "equal" ? file.replaced(
-      tokens[equal + 1].start,
-      tokens[finish - 1].end,
-      program.slice(start, tokens[equal].start).trimEnd(),
+    const assigned = match.assigns && ((_e = tokens[equal]) == null ? void 0 : _e.kind) === "equal" ? program.slice(start, tokens[equal].start).trimEnd() : null;
+    const selfAssigned = assigned === null ? null : file.replaced(tokens[equal + 1].start, tokens[finish - 1].end, assigned, frontend);
+    const valueText = program.slice(tokens[point].start, tokens[finish - (braced ? 2 : 1)].end);
+    const [given, needed] = expressionTypes(
+      file,
+      start,
+      end,
+      assigned === null ? [valueText] : [valueText, assigned],
       frontend
-    ) : null;
+    );
     return [
       file.without(start, end, frontend),
       {
@@ -5317,12 +5556,24 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         pane: prefix + text,
         slot: [0, slot.length],
         value: [prefix.length, prefix.length + text.length],
-        needed: displayed(found.to),
-        given: displayed(found.from),
+        needed: needed ?? displayed(found.to),
+        given: given ?? displayed(found.from),
         walk: null
       },
       selfAssigned
     ];
+  }
+  function expressionTypes(file, start, end, expressions, frontend) {
+    try {
+      const probe = file.replaced(start, end, expressions.map((text) => `(void)(${text});`).join(" "), frontend);
+      const [ast] = probe.ast(frontend);
+      resolveArrayAliases(ast);
+      spellTypes(ast, probe);
+      return (ast.inner ?? []).filter((node) => node.kind === "CStyleCastExpr" && node.castKind === "ToVoid").slice(-expressions.length).map((node) => displayedType(node.inner[0]));
+    } catch (error) {
+      if (error instanceof Unsupported) return [];
+      throw error;
+    }
   }
   function walkSlot(selfAssigned, mismatch, frontend) {
     var _a;
@@ -5409,6 +5660,7 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
   function analyzeSource(file, frontend, punning = false, [ast, globalCount] = file.ast(frontend), ascending = false) {
     var _a, _b;
     resolveArrayAliases(ast);
+    spellTypes(ast, file);
     const records = layoutsFromFrontend(ast, file.program, frontend);
     const statements = [];
     const states = [];
@@ -5457,11 +5709,6 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       statement.global = i < globalCount;
       statement.opensStd = opensStd;
       opensStd = false;
-      if (statement.declared && statements.some((earlier) => earlier.temporary)) {
-        throw new Unsupported(
-          "a declaration after a materialized temporary needs a separate memory-layout visualization"
-        );
-      }
       statements.push(statement);
       if (statements.length > MAX_STATEMENTS) {
         throw new Unsupported("too many statements");
@@ -5851,8 +6098,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
         if (value === null) continue;
         const path = codeName(name);
         if (value instanceof Pointer) {
-          const pointee = value.target && `&${codeName(value.target)}${value.ahead ? ` + ${value.ahead}` : ""}`;
-          checks.push(pointee ? `__course_points_to(${path}, ${pointee})` : `${path} == nullptr`);
+          const pointee2 = value.target && `&${codeName(value.target)}${value.ahead ? ` + ${value.ahead}` : ""}`;
+          checks.push(pointee2 ? `__course_points_to(${path}, ${pointee2})` : `${path} == nullptr`);
         } else if (typeof value === "number") {
           const literal = Number.isSafeInteger(value) && !Object.is(value, -0) ? numberSpelling(value, "long long") : numberSpelling(value, "double");
           checks.push(`__course_equal(${path}, ${literal})`);
@@ -6399,7 +6646,8 @@ template<class T, class U> constexpr bool __course_points_to(T* actual, U* expec
       const alignment = record ? record.alignment : size;
       const addr = punningMem ? punningMem.addresses[name] : place(size, alignment);
       if (record) {
-        variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
+        const type = typed && arrayType(record.name) ? declaration.type : record.name;
+        variables.push(struct(name, type, addr, size, traceFields(record, records, fieldColors), color));
       } else {
         variables.push(
           scalar(

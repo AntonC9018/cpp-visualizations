@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { contiguous } from '../src/core/trace_format.ts';
 import { applicable } from '../src/node/generate.ts';
 import { Unsupported, trace } from '../src/node/tracing.ts';
 
@@ -122,7 +123,7 @@ test('a long array type stays in the source and in the optional pane label', () 
   assert.equal(untyped.steps[0].pane, 'matrix = {}');
   assert.equal(typed.steps[0].pane, 'matrix = {}');
   const slot = typed.steps[0].types?.find(part => part.slot);
-  assert.match(slot?.type ?? '', /^array<std::array<int, 2>, 2>$/);
+  assert.equal(slot?.type, 'array<array<int, 2>, 2>');
 });
 
 test('an array of structs supports aggregate writes and independent copies', () => {
@@ -394,6 +395,18 @@ test('a C array of pointers to std::array', () => {
     (*ps[0])[1] = 5;
   `).steps.at(-1)!;
   assert.equal(last.values['a.[1]'], 5);
+});
+
+test('memory shows no gap for the temporary of an assigned brace list', () => {
+  const { variables } = trace(
+    'std::array<int, 2> a{}; a = {1, 2}; std::array<int, 8> b{}; b[0] = 1;'
+  );
+  const [first, second] = [...variables].sort((x, y) => x.address - y.address);
+  assert.deepEqual([first.name, second.name], ['b', 'a']);
+  assert.equal(second.address, first.address + first.size);
+  // Room for the two ints of the temporary is no padding, however large the arrays are.
+  assert.ok(contiguous(variables));
+  assert.ok(!contiguous([first, { ...second, address: second.address + 8 }]));
 });
 
 test('the tracer rejects invalid array operations before execution', () => {

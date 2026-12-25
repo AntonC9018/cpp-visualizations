@@ -39,24 +39,27 @@ export function typeSpelling(node: AstNode | null | undefined): string {
   return qualified.replace(/^(const )?struct /, '$1');
 }
 
-/** Clang's spelling of a type as the lessons write it: `int*`, `A**`, `std::byte`. */
+/** A type's spelling as the lessons write it: `int*`, `array<uint8_t, 2>`, `std::byte`. */
 export function displayed(spelling: string): string {
   return spelling
     .replace(/^(const )?struct /, '$1')
     .replace(/\s+(?=[*&])/g, '')
-    .replace(/^std::(?!byte\b)/, '');
+    .replace(/\bstd::(?!byte\b)/g, '');
 }
 
 export function displayedType(node: AstNode | null | undefined): string {
+  return displayed(node?.type?.spelling ?? writtenType(node));
+}
+
+/** The type of `node` as Clang spells it, or what stands behind a name the library gives it. */
+export function writtenType(node: AstNode | null | undefined): string {
   const spelling = typeSpelling(node);
   const canonical = canonicalType(node);
   // A standard container counts its elements in `size_t`.
   if (/^(?:std::array<.+>::)?size_type$/.test(spelling) && /^unsigned /.test(canonical)) return 'size_t';
-  return displayed(
-    /^(?:const )?std::array</.test(canonical) || /\b(?:value_type|size_type|const_pointer|pointer)\b/.test(spelling)
-      ? canonical
-      : spelling
-  );
+  return /^(?:const )?std::array</.test(canonical) || /\b(?:value_type|size_type|const_pointer|pointer)\b/.test(spelling)
+    ? canonical
+    : spelling;
 }
 
 export function typeName(node: AstNode | null | undefined): string {

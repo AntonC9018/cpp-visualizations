@@ -500,9 +500,12 @@ export function leaves(variables: TraceVariable[]): Record<string, ScalarVariabl
   return result;
 }
 
+/** The widest alignment of a type the lessons use: a pointer's, a `double`'s or a `long`'s. */
+const MAX_ALIGNMENT = 8;
+
 /**
  * Whether storage sits side by side, gaps no wider than alignment padding. A wider gap is
- * storage the drawing does not show, such as a compiler temporary.
+ * storage the drawing does not show.
  */
 export function contiguous(cells: Array<{ address: number; size: number }>): boolean {
   const sorted = [...cells].sort((a, b) => a.address - b.address);
@@ -510,7 +513,7 @@ export function contiguous(cells: Array<{ address: number; size: number }>): boo
     const higher = sorted[i + 1];
     if (!higher) return true;
     const gap = higher.address - lower.address - lower.size;
-    return 0 <= gap && gap < Math.max(lower.size, higher.size);
+    return 0 <= gap && gap < Math.min(Math.max(lower.size, higher.size), MAX_ALIGNMENT);
   });
 }
 

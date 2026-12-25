@@ -1,7 +1,6 @@
 // Aggregate tracing against Clang's ABI and constant evaluator, including pointer aliasing.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -128,39 +127,16 @@ p->next->x=9; c=*p; (*p).x=7; std::cout << a.x;`;
     assert.equal(result.steps[result.steps.length - 1].values['b.x'], 1);
   });
 
-  test('probe_and_trace_reject_materialized_temporaries_before_execution', () => {
-    for (const source of [
-      'struct S {int x;}; S a{1}; a=S{2}; int b=3;',
-      'struct S {int x;}; S a{1}; S *p=&a; *p={2}; int b=3;',
-    ]) {
-      const temporary = mkdtempSync(join(tmpdir(), 'course-mat-temp-'));
-      try {
-        const path = join(temporary, 'source.cpp');
-        writeFileSync(path, source);
-        let probeResult: { supported: boolean; reason: string } | null = null;
-        let traceResult = '';
-        for (const operation of ['probe', 'trace'] as const) {
-          let stdout = '';
-          let stderr = '';
-          const status = generate.main([operation, '--source', path], {
-            stdout: { write: s => (stdout += s) },
-            stderr: { write: s => (stderr += s) },
-          });
-          if (operation === 'probe') {
-            assert.equal(status, 0);
-            probeResult = JSON.parse(stdout) as { supported: boolean; reason: string };
-          } else {
-            assert.equal(status, 1);
-            traceResult = stderr.trim();
-          }
-        }
-        assert.ok(probeResult !== null);
-        assert.equal(probeResult.supported, false);
-        assert.match(probeResult.reason, /materialized temporary/);
-        assert.equal(traceResult, 'unsupported: ' + probeResult.reason);
-      } finally {
-        rmSync(temporary, { recursive: true, force: true });
-      }
+  test('a_declaration_after_a_temporary_is_laid_out_without_it', () => {
+    for (const assignment of ['a = P{3, 4};', 'a = {3, 4};', 'P* p = &a; *p = {3, 4};']) {
+      const result = tracing.trace(
+        `struct P { int x; int y; }; P a{1, 2}; ${assignment} P b{5, 6}; int c = a.y;`
+      );
+      validate(result);
+      generate.checkContiguousStorage(result.variables);
+      const last = result.steps.at(-1)!;
+      const { 'a.x': x, 'a.y': y, 'b.x': next, c } = last.values;
+      assert.deepEqual([x, y, next, c], [3, 4, 5, 4], assignment);
     }
   });
 

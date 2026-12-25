@@ -34,6 +34,7 @@ import {
   recordName,
   typeSpelling,
 } from './records.ts';
+import { spellTypes } from './spelling.ts';
 import { displayNumber, formatFloat } from './floats.ts';
 import {
   type ExecutionTrace,
@@ -593,6 +594,7 @@ class Reductions {
   records: Record<string, RecordInfo>;
   references: Record<string, string>;
   storageTypes: Record<string, string>;
+  /** Whether the expression reads a compiler temporary, which the drawn memory leaves out. */
   temporary: boolean;
   private readonly numbers: ClangNumbers;
   private readonly file: SourceFile;
@@ -1555,7 +1557,6 @@ export class Statement {
   record: string | null;
   outputSuffix: string | null;
   printed: string | null;
-  temporary: boolean;
   bound: string | null;
   typed: Typed[];
   slot: Span | null;
@@ -1603,7 +1604,6 @@ export class Statement {
     record = null,
     outputSuffix = null,
     printed = null,
-    temporary = false,
     bound = null,
     typed = [],
     slot = null,
@@ -1632,7 +1632,6 @@ export class Statement {
     record?: string | null;
     outputSuffix?: string | null;
     printed?: string | null;
-    temporary?: boolean;
     bound?: string | null;
     typed?: Typed[];
     slot?: Span | null;
@@ -1661,7 +1660,6 @@ export class Statement {
     this.record = record;
     this.outputSuffix = outputSuffix;
     this.printed = printed;
-    this.temporary = temporary;
     this.bound = bound;
     this.typed = typed;
     this.slot = slot;
@@ -2215,8 +2213,6 @@ function analyzeStatement(
     pointer,
     record,
     outputSuffix: outSuffix,
-    // Copies into arrays and their elements can use a short-lived RHS aggregate.
-    temporary: evaluator.temporary && !target?.includes('.[') && !arrayType(canonicalType(left)),
     typed,
     slot,
     type: declared ? displayedType(variable) : null,
@@ -2461,14 +2457,17 @@ function cutMismatch(
   if (suffix.trim() || !slot || source.includes('"') || source.includes("'")) throw error;
   const text = source.slice(...span);
   const equal = tokens[point - 1].kind === 'equal' ? point - 1 : point - 2;
-  const selfAssigned = match!.assigns && tokens[equal]?.kind === 'equal'
-    ? file.replaced(
-        tokens[equal + 1].start,
-        tokens[finish - 1].end,
-        program.slice(start, tokens[equal].start).trimEnd(),
-        frontend
-      )
+  const assigned = match!.assigns && tokens[equal]?.kind === 'equal'
+    ? program.slice(start, tokens[equal].start).trimEnd()
     : null;
+  const selfAssigned = assigned === null
+    ? null
+    : file.replaced(tokens[equal + 1].start, tokens[finish - 1].end, assigned, frontend);
+  const valueText = program.slice(tokens[point].start, tokens[finish - (braced ? 2 : 1)].end);
+  // Clang's error names an array's element by the type behind its alias, or as `value_type`.
+  const [given, needed] = expressionTypes(
+    file, start, end, assigned === null ? [valueText] : [valueText, assigned], frontend
+  );
   return [
     file.without(start, end, frontend),
     {
@@ -2477,12 +2476,34 @@ function cutMismatch(
       pane: prefix + text,
       slot: [0, slot.length],
       value: [prefix.length, prefix.length + text.length],
-      needed: displayed(found.to),
-      given: displayed(found.from),
+      needed: needed ?? displayed(found.to),
+      given: given ?? displayed(found.from),
       walk: null,
     },
     selfAssigned,
   ];
+}
+
+/**
+ * The displayed types of `expressions` in place of the statement at `[start, end)`; none when
+ * one of them has no type on its own, as a brace list.
+ */
+function expressionTypes(
+  file: SourceFile, start: number, end: number, expressions: string[], frontend: CompilerFrontend
+): string[] {
+  try {
+    const probe = file.replaced(start, end, expressions.map(text => `(void)(${text});`).join(' '), frontend);
+    const [ast] = probe.ast(frontend);
+    resolveArrayAliases(ast);
+    spellTypes(ast, probe);
+    return (ast.inner ?? [])
+      .filter(node => node.kind === 'CStyleCastExpr' && node.castKind === 'ToVoid')
+      .slice(-expressions.length)
+      .map(node => displayedType(node.inner![0]));
+  } catch (error) {
+    if (error instanceof Unsupported) return [];
+    throw error;
+  }
 }
 
 /**
@@ -2599,6 +2620,7 @@ function analyzeSource(
   ascending = false
 ): [Statement[], Record<string, RecordInfo>, Record<string, string>, PunningMemory | null, State[]] {
   resolveArrayAliases(ast);
+  spellTypes(ast, file);
   const records = layoutsFromFrontend(ast, file.program, frontend);
   const statements: Statement[] = [];
   const states: State[] = [];
@@ -2640,11 +2662,6 @@ function analyzeSource(
     statement.global = i < globalCount;
     statement.opensStd = opensStd;
     opensStd = false;
-    if (statement.declared && statements.some(earlier => earlier.temporary)) {
-      throw new Unsupported(
-        'a declaration after a materialized temporary needs a separate memory-layout visualization'
-      );
-    }
     statements.push(statement);
     if (statements.length > MAX_STATEMENTS) {
       throw new Unsupported('too many statements');
@@ -3818,7 +3835,9 @@ function laidOut(
     const alignment = record ? record.alignment : size;
     const addr = punningMem ? punningMem.addresses[name] : place(size, alignment);
     if (record) {
-      variables.push(struct(name, record.name, addr, size, traceFields(record, records, fieldColors), color));
+      // A struct's name also finds its definition; an array's label reads as it was declared.
+      const type = typed && arrayType(record.name) ? declaration.type! : record.name;
+      variables.push(struct(name, type, addr, size, traceFields(record, records, fieldColors), color));
     } else {
       variables.push(
         scalar(
