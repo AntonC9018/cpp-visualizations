@@ -83,9 +83,19 @@ export function columnTurns({ operands, info }: BitwiseOperation): ColumnTurns {
   return { single, turn, land };
 }
 
-/** Seconds an operator's bits take to turn into its result. */
-export function bitwiseSeconds(operation: BitwiseOperation): number {
-  if (!isColumnwise(operation)) return T.shift;
+/** What an operator's bits do on their way to its result, in order, and for how many seconds. */
+export type BitwiseWork = { name: 'columns' | 'sweep' | 'shift'; seconds: number }[];
+
+/**
+ * The bits meet one column at a time, then one sweep over the high columns that are all alike;
+ * a shift moves them all at once.
+ */
+export function bitwiseWork(operation: BitwiseOperation): BitwiseWork {
+  if (!isColumnwise(operation)) return [{ name: 'shift', seconds: T.shift }];
   const { single, turn } = columnTurns(operation);
-  return turn(single).end;
+  const { begin, end } = turn(single);
+  // A top column unlike the one below it takes a turn like any other.
+  if (single === operation.info.size * 8 - 1) return [{ name: 'columns', seconds: end }];
+  const sweep = { name: 'sweep' as const, seconds: end - begin };
+  return single ? [{ name: 'columns', seconds: begin }, sweep] : [sweep];
 }

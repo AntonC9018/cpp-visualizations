@@ -2,7 +2,7 @@
 import type { ExecutionTrace } from '../core/trace_format.ts';
 import { type Palette, type PlayerStrings, strings } from './constants.ts';
 import type { Geometry, LayoutConfig, TypeTarget } from './geometry.ts';
-import { type PreparedModel, prepare, stepSeconds, stepWalkSeconds, workSpan } from './model.ts';
+import { type PreparedModel, type Phase, phases, prepare, stepSeconds } from './model.ts';
 import { Clock } from './shell/clock.ts';
 import { Host } from './shell/host.ts';
 import { Hover } from './shell/hover.ts';
@@ -83,8 +83,7 @@ export class Player {
 
     this.clock = new Clock({
       stepCount: () => this.m.steps.length,
-      stepDuration: idx =>
-        this.view.stepSeconds ? this.view.stepSeconds(this.m, idx) : stepSeconds(this.m.steps, idx),
+      stepDuration: index => this.stepSeconds(index),
       onRender: (_idx, animate) => this.render(animate),
       onSeek: seconds => this.seek(seconds),
       onUpdate: () => this.update(),
@@ -337,13 +336,12 @@ export class Player {
     this.clock.inspect(index, seconds);
   }
 
-  /** The extra 1× time a multi-level storage walk adds to step `index`'s animation. */
-  /** When step `index` shows its operation's work, such as bits meeting, in 1× seconds. */
-  workSpan(index: number): { begin: number; end: number } | null {
-    return workSpan(this.m.steps[index].op);
+  /** The parts of step `index`'s animation, in 1× seconds; its hold comes after the last. */
+  phases(index: number): Phase[] {
+    return phases(this.m.steps, index, this.stepSeconds(index) - this.m.steps[index].hold);
   }
 
-  walkSeconds(index: number): number {
-    return stepWalkSeconds(this.m.steps, index);
+  private stepSeconds(index: number): number {
+    return this.view.stepSeconds?.(this.m, index) ?? stepSeconds(this.m.steps, index);
   }
 }

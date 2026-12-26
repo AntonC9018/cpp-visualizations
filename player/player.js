@@ -1120,10 +1120,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     };
     return { single, turn, land };
   }
-  function bitwiseSeconds(operation) {
-    if (!isColumnwise(operation)) return T.shift;
+  function bitwiseWork(operation) {
+    if (!isColumnwise(operation)) return [{ name: "shift", seconds: T.shift }];
     const { single, turn } = columnTurns(operation);
-    return turn(single).end;
+    const { begin, end } = turn(single);
+    if (single === operation.info.size * 8 - 1) return [{ name: "columns", seconds: end }];
+    const sweep = { name: "sweep", seconds: end - begin };
+    return single ? [{ name: "columns", seconds: begin }, sweep] : [sweep];
   }
   const stores = (op) => op.kind === "write" || op.kind === "bind" || op.kind === "pass";
   const fills = (op) => (op == null ? void 0 : op.kind) === "write" || (op == null ? void 0 : op.kind) === "pass";
@@ -1136,7 +1139,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const opensScaling = (op) => Boolean(scalingOf(op)) && op.kind === "eval" && op.value.includes("sizeof(");
   const lead = (op) => opening$1.has(op) ? T.operator : opensScaling(op) ? T.pointee : 0;
   const works = /* @__PURE__ */ new WeakMap();
-  const workSeconds = (op) => works.get(op) ?? 0;
+  const workOf = (op) => works.get(op) ?? [];
+  const workSeconds = (op) => workOf(op).reduce((sum, part) => sum + part.seconds, 0);
   function workSpan(op) {
     const seconds = op && workSeconds(op);
     return seconds ? { begin: arrival(op) - seconds, end: arrival(op) } : null;
@@ -1200,6 +1204,36 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     return copies(steps, i) ? copyBegin(steps, i) + T.copyTravel + 0.25 : 0;
   }
   const stepSeconds = (steps, i) => steps[i].hold + animationSeconds(steps, i);
+  function preparedAt(op) {
+    switch (op.kind) {
+      case "eval":
+      case "alias":
+      case "convert":
+        return lead(op);
+      case "clash":
+      case "alloc":
+      case "call":
+      case "enter":
+        return 0;
+      default:
+        return departure(op) - (walks(op) ? chainDelay(walkOf(op)) : 0);
+    }
+  }
+  function phases(steps, i, seconds) {
+    const { op } = steps[i];
+    if (!op) return seconds > 0 ? [{ name: "copy", begin: 0, end: seconds }] : [];
+    const prepared = preparedAt(op);
+    const moving = prepared + stepWalkSeconds(steps, i);
+    const landed = arrival(op);
+    const ends = [
+      ["prepare", prepared],
+      ["walk", moving],
+      ["move", landed - workSeconds(op)]
+    ];
+    for (const { name, seconds: seconds2 } of workOf(op)) ends.push([name, ends.at(-1)[1] + seconds2]);
+    ends.push(["settle", seconds]);
+    return ends.map(([name, end], k) => ({ name, begin: k ? ends[k - 1][1] : 0, end })).filter(({ begin, end }) => end - begin > 1e-9);
+  }
   const scoped = (name, frame) => frame && frame !== "main" ? `${name}@${frame}` : name;
   function prepare(trace) {
     if (!trace || trace.format !== 1) {
@@ -1298,7 +1332,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     if (trace.bits) {
       model.steps.forEach((step, i) => {
         const operation = bitwiseOperation(trace, model.steps[i - 1] ?? null, step);
-        if (operation) works.set(step.op, bitwiseSeconds(operation));
+        if (operation) works.set(step.op, bitwiseWork(operation));
       });
     }
     model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
@@ -7263,7 +7297,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       });
       this.clock = new Clock({
         stepCount: () => this.m.steps.length,
-        stepDuration: (idx) => this.view.stepSeconds ? this.view.stepSeconds(this.m, idx) : stepSeconds(this.m.steps, idx),
+        stepDuration: (index) => this.stepSeconds(index),
         onRender: (_idx, animate) => this.render(animate),
         onSeek: (seconds) => this.seek(seconds),
         onUpdate: () => this.update(),
@@ -7466,13 +7500,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     inspect(index, seconds = null) {
       this.clock.inspect(index, seconds);
     }
-    /** The extra 1× time a multi-level storage walk adds to step `index`'s animation. */
-    /** When step `index` shows its operation's work, such as bits meeting, in 1× seconds. */
-    workSpan(index) {
-      return workSpan(this.m.steps[index].op);
+    /** The parts of step `index`'s animation, in 1× seconds; its hold comes after the last. */
+    phases(index) {
+      return phases(this.m.steps, index, this.stepSeconds(index) - this.m.steps[index].hold);
     }
-    walkSeconds(index) {
-      return stepWalkSeconds(this.m.steps, index);
+    stepSeconds(index) {
+      var _a, _b;
+      return ((_b = (_a = this.view).stepSeconds) == null ? void 0 : _b.call(_a, this.m, index)) ?? stepSeconds(this.m.steps, index);
     }
   }
   function setupCourseVisualization() {

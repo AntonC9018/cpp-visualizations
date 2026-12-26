@@ -30,8 +30,8 @@ interface PlayerElement extends HTMLElement {
     g: Geometry;
     settle(step: number): void;
     inspect(step: number, progress: number): void;
-    walkSeconds(step: number): number;
-    workSpan(step: number): { begin: number; end: number } | null;
+    duration: number;
+    phases(step: number): { name: string; begin: number; end: number }[];
     end(): void;
   };
 }
@@ -617,8 +617,9 @@ async function resultDuringWork(source: string, shares: number[]): Promise<{ sec
     };
     const player = h.cvPlayer;
     return player.m.steps.flatMap((_, i) => {
-      const work = player.workSpan(i);
-      if (!work) return [];
+      const bits = player.phases(i).filter(({ name }) => ['columns', 'sweep', 'shift'].includes(name));
+      if (!bits.length) return [];
+      const work = { begin: bits[0].begin, end: bits.at(-1)!.end };
       const shown = shares.map(share => {
         const at = work.begin + share * (work.end - work.begin);
         player.inspect(i, at);
@@ -1004,14 +1005,52 @@ test('memory cells show the short float display', async () => {
   assert.ok(!texts.some(text => text.includes('0.100000001')), 'no float noise digits');
 });
 
-test('walkSeconds reports multi-level storage walk time per step', async () => {
+test('the phases of a step follow one another and fill its animation', async () => {
+  const phasesOf = async (source: string, flags: object) => {
+    const generated = traceSource(source, flags);
+    await page.setContent(PAGE.replace(trace, JSON.stringify(generated).replace(/</g, '\\u003c')));
+    await page.evaluate(() => window.CourseVisualization!.scan());
+    await page.waitForSelector('.cv-player');
+    const steps = await page.locator('.course-visualization').evaluate((h: PlayerElement) =>
+      h.cvPlayer.m.steps.map((_, i) => {
+        h.cvPlayer.inspect(i, 0);
+        return { phases: h.cvPlayer.phases(i), seconds: h.cvPlayer.duration };
+      }));
+    return steps.map(({ phases, seconds }, i) => {
+      phases.forEach(({ begin, end }, k) => {
+        assert.equal(begin, k ? phases[k - 1].end : 0);
+        assert.ok(end > begin);
+      });
+      assert.ok(Math.abs(phases.at(-1)!.end + generated.steps[i].hold - seconds) < 1e-9);
+      return `${generated.steps[i].op?.kind ?? 'show'}: ${phases.map(({ name }) => name).join(' ')}`;
+    });
+  };
+  assert.deepEqual(await phasesOf('int a{ 5 }; int b = (a ^ 3) >> 1;', { bits: true }), [
+    'show: copy',
+    'write: prepare move settle',
+    'show: copy',
+    'read: prepare move settle',
+    'eval: move columns sweep settle',
+    'eval: move settle', // (6) → 6
+    'eval: move shift settle',
+    'write: prepare move settle',
+  ]);
+  const calls = await phasesOf('int twice(int n) { return n * 2; }\nint main() { int a = twice(4); }', {});
+  for (const step of ['call: move settle', 'enter: move', 'return: prepare move settle'])
+    assert.ok(calls.some(found => found.startsWith(step)), `${step} in ${calls.join(', ')}`);
+});
+
+test('the walk phase lasts as long as the multi-level storage walk of a step', async () => {
   const generated = traceSource('struct Inner { int x; }; struct Outer { Inner i; }; Outer o{{3}}; o.i.x += 2;');
   await page.setContent(PAGE.replace(trace, JSON.stringify(generated).replace(/</g, '\\u003c')));
   await page.evaluate(() => window.CourseVisualization!.scan());
   await page.waitForSelector('.cv-player');
   const walks = await page.evaluate(() => {
     const playerEl = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
-    return playerEl.m.steps.map((_, i) => playerEl.walkSeconds(i));
+    return playerEl.m.steps.map((_, i) => {
+      const walk = playerEl.phases(i).find(({ name }) => name === 'walk');
+      return walk ? walk.end - walk.begin : 0;
+    });
   });
   const readIndex = generated.steps.findIndex(step => step.op?.kind === 'read');
   const writeIndex = generated.steps.findIndex(
