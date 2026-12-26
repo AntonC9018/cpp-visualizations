@@ -31,6 +31,7 @@ interface PlayerElement extends HTMLElement {
     settle(step: number): void;
     inspect(step: number, progress: number): void;
     walkSeconds(step: number): number;
+    workSpan(step: number): { begin: number; end: number } | null;
     end(): void;
   };
 }
@@ -600,6 +601,61 @@ test('a bits trace stacks the operands of a bitwise operator over their result',
     ['00000110', '00000011', '00000010'],
     ['00000010', '00000111', '00000101'],
   ]);
+});
+
+/** Each bitwise step of `source` at moments `share` of the way through its work: the lowest result byte shown. */
+async function resultDuringWork(source: string, shares: number[]): Promise<{ seconds: number; shown: string[] }[]> {
+  const bits = traceSource(source, { bits: true });
+  await page.setContent(PAGE.replace(trace, JSON.stringify(bits).replace(/</g, '\\u003c')));
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player');
+  return page.locator('.course-visualization').evaluate((h: PlayerElement, shares) => {
+    const visible = (node: Element): boolean => {
+      for (let el: Element | null = node; el && el.tagName !== 'svg'; el = el.parentElement)
+        if (Number(getComputedStyle(el).opacity) < 0.5) return false;
+      return true;
+    };
+    const player = h.cvPlayer;
+    return player.m.steps.flatMap((_, i) => {
+      const work = player.workSpan(i);
+      if (!work) return [];
+      const shown = shares.map(share => {
+        const at = work.begin + share * (work.end - work.begin);
+        player.inspect(i, at);
+        // The digits standing on the workbench's lowest line of bits, over the lowest byte.
+        const digits = [...player.svg.querySelectorAll('.cv-bit-byte text')]
+          .filter(text => text.getAttribute('font-size') === '24' && visible(text))
+          .map(text => ({ box: text.getBoundingClientRect(), bit: text.textContent! }));
+        const line = Math.max(...digits.map(d => d.box.bottom));
+        const low = digits.filter(d => line - d.box.bottom < 3).sort((a, b) => a.box.left - b.box.left);
+        return low.map(d => d.bit).join('').slice(-8);
+      });
+      return [{ seconds: work.end - work.begin, shown }];
+    });
+  }, shares);
+}
+
+test('the bits of a bitwise operator meet one column at a time', async () => {
+  // 5 ^ 3 takes four turns: one for each of the three low columns, and one for the zeros above.
+  const [xor] = await resultDuringWork('int a{ 5 }; int b = a ^ 3;', [0.2, 0.45, 0.7, 0.99]);
+  assert.deepEqual(xor.shown, ['0', '10', '110', '00000110']);
+  assert.ok(xor.seconds > 2, `three bits and the rest meet in ${xor.seconds} s`);
+  // Many columns share a bounded time.
+  const [wide] = await resultDuringWork('int a{ 1431655765 }; int b = a | 3;', [0.99]);
+  assert.ok(wide.seconds <= 6.001 && wide.seconds > 4, `${wide.seconds}`);
+});
+
+test('a bitwise not flips its bits in turn, and a shift carries them over', async () => {
+  const [not] = await resultDuringWork('int a{ 5 }; int b = ~a;', [0, 0.45, 0.99]);
+  assert.deepEqual(not.shown, ['00000101', '00000110', '11111010']);
+  for (const [source, before, after] of [
+    ['int a{ 5 }; int b = a << 2;', '00000101', '00010100'],
+    ['int a{ 5 }; int b = a >> 1;', '00000101', '00000010'],
+    ['int a{ -5 }; int b = a >> 1;', '11111011', '11111101'],
+  ]) {
+    const [shift] = await resultDuringWork(source, [0, 1]);
+    assert.deepEqual([shift.shown[0], shift.shown[1]], [before, after], source);
+  }
 });
 
 test('the operands of a bitwise operator stay inside their card, pane and drawing', async () => {

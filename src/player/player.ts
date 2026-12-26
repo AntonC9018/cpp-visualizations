@@ -2,7 +2,7 @@
 import type { ExecutionTrace } from '../core/trace_format.ts';
 import { type Palette, type PlayerStrings, strings } from './constants.ts';
 import type { Geometry, LayoutConfig, TypeTarget } from './geometry.ts';
-import { type PreparedModel, prepare, stepSeconds, stepWalkSeconds } from './model.ts';
+import { type PreparedModel, prepare, stepSeconds, stepWalkSeconds, workSpan } from './model.ts';
 import { Clock } from './shell/clock.ts';
 import { Host } from './shell/host.ts';
 import { Hover } from './shell/hover.ts';
@@ -338,6 +338,11 @@ export class Player {
   }
 
   /** The extra 1× time a multi-level storage walk adds to step `index`'s animation. */
+  /** When step `index` shows its operation's work, such as bits meeting, in 1× seconds. */
+  workSpan(index: number): { begin: number; end: number } | null {
+    return workSpan(this.m.steps[index].op);
+  }
+
   walkSeconds(index: number): number {
     return stepWalkSeconds(this.m.steps, index);
   }
