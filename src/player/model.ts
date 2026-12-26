@@ -13,6 +13,7 @@ import type {
 } from '../core/trace_format.ts';
 import { variableKey } from '../core/trace_format.ts';
 import { chainDelay, chainOf, memoryWalk } from './storage_path.ts';
+import { type BitwiseWork, bitwiseOperation, bitwiseWork } from './bitwise.ts';
 import { T, TYPE_COLOURS } from './constants.ts';
 
 export const stores = (op: TraceOperation): boolean =>
@@ -67,6 +68,23 @@ export const lead = (op: TraceOperation): number =>
   opening.has(op) ? T.operator : opensScaling(op) ? T.pointee : 0;
 
 /**
+ * The operations that show their work before their result lands, recorded by `prepare`: the bits
+ * of `a ^ b` meet column by column.
+ */
+const works = new WeakMap<TraceOperation, BitwiseWork>();
+
+const workOf = (op: TraceOperation): BitwiseWork => works.get(op) ?? [];
+
+export const workSeconds = (op: TraceOperation): number =>
+  workOf(op).reduce((sum, part) => sum + part.seconds, 0);
+
+/** When an operation's work shows, in seconds of its step's animation; null if it shows none. */
+export function workSpan(op: TraceOperation | null): { begin: number; end: number } | null {
+  const seconds = op && workSeconds(op);
+  return seconds ? { begin: arrival(op) - seconds, end: arrival(op) } : null;
+}
+
+/**
  * The cells a pointer's arc slides from as a computed address is written into it, by write:
  * the pointer operand's target, recorded by `prepare`.
  */
@@ -110,7 +128,8 @@ export function returnTiming(op: TraceOperation): { drop: number; begin: number;
 
 export function arrival(op: TraceOperation): number {
   if (op.kind === 'deref') return T.prepare + T.follow;
-  if (op.kind === 'eval' || op.kind === 'alias' || op.kind === 'convert') return lead(op) + T.evaluate;
+  if (op.kind === 'eval' || op.kind === 'alias' || op.kind === 'convert')
+    return lead(op) + T.evaluate + workSeconds(op);
   if (op.kind === 'clash') return T.clash;
   if (op.kind === 'print') return 0.9;
   if (op.kind === 'alloc') return T.alloc;
@@ -159,6 +178,47 @@ export function animationSeconds(steps: TraceStep[], i: number): number {
 
 export const stepSeconds = (steps: TraceStep[], i: number): number =>
   steps[i].hold + animationSeconds(steps, i);
+
+/**
+ * A part of a step's animation, in 1× seconds from its start:
+ * - `copy`: the statement goes from the code into the pane;
+ * - `prepare`: what the operation is about lights up;
+ * - `walk`: memory lights level by level down to a nested cell;
+ * - `move`: the operation itself, as a value travelling or a frame opening;
+ * - `columns`, `sweep`, `shift`: a bitwise operator's bits turn into its result;
+ * - `settle`: the result has landed, and what follows from it plays out.
+ */
+export interface Phase {
+  name: 'copy' | 'prepare' | 'walk' | 'move' | BitwiseWork[number]['name'] | 'settle';
+  begin: number;
+  end: number;
+}
+
+/** When an operation starts moving, but for the walk before it. */
+function preparedAt(op: TraceOperation): number {
+  switch (op.kind) {
+    case 'eval': case 'alias': case 'convert': return lead(op);
+    case 'clash': case 'alloc': case 'call': case 'enter': return 0;
+    default: return departure(op) - (walks(op) ? chainDelay(walkOf(op)) : 0);
+  }
+}
+
+/** The phases that step `i`'s animation of `seconds` consists of, one starting as another ends. */
+export function phases(steps: TraceStep[], i: number, seconds: number): Phase[] {
+  const { op } = steps[i];
+  if (!op) return seconds > 0 ? [{ name: 'copy', begin: 0, end: seconds }] : [];
+  const prepared = preparedAt(op);
+  const moving = prepared + stepWalkSeconds(steps, i);
+  const landed = arrival(op);
+  const ends: [Phase['name'], number][] = [
+    ['prepare', prepared], ['walk', moving], ['move', landed - workSeconds(op)],
+  ];
+  for (const { name, seconds } of workOf(op)) ends.push([name, ends.at(-1)![1] + seconds]);
+  ends.push(['settle', seconds]);
+  return ends
+    .map(([name, end], k) => ({ name, begin: k ? ends[k - 1][1] : 0, end }))
+    .filter(({ begin, end }) => end - begin > 1e-9);
+}
 
 export interface ModelLeaf {
   name: string;
@@ -335,6 +395,12 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
   model.steps.forEach((step, i) => {
     if (step.op?.kind === 'convert' && step.op.operator && !continuesOperator(model.steps, i)) opening.add(step.op);
   });
+  if (trace.bits) {
+    model.steps.forEach((step, i) => {
+      const operation = bitwiseOperation(trace, model.steps[i - 1] ?? null, step);
+      if (operation) works.set(step.op!, bitwiseWork(operation));
+    });
+  }
   model.reach = model.steps.map((_, j) => reachedIn(model, j, continuations[j]));
   return model;
 }
