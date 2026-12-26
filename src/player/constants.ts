@@ -61,10 +61,12 @@ export const T = {
   copyBegin: 0.15,
   copyTravel: 1.0,
   evaluate: 0.6,
-  // Bitwise operators: how long one column's bits meet, how long all of them may at most, and
-  // how long a shift takes to move its bits over.
+  // Bitwise operators: how long one column's bits meet, how long such columns may take at most,
+  // how long the high columns that are all alike take, one sweep over them, and how long a
+  // shift takes to move its bits over.
   column: 0.6,
-  columns: 6,
+  columns: 5,
+  alike: 1.2,
   shift: 1.8,
   // How long an operator shows lit before the first of its operands' conversions starts.
   operator: 0.6,

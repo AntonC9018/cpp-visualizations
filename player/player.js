@@ -38,10 +38,12 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     copyBegin: 0.15,
     copyTravel: 1,
     evaluate: 0.6,
-    // Bitwise operators: how long one column's bits meet, how long all of them may at most, and
-    // how long a shift takes to move its bits over.
+    // Bitwise operators: how long one column's bits meet, how long such columns may take at most,
+    // how long the high columns that are all alike take, one sweep over them, and how long a
+    // shift takes to move its bits over.
     column: 0.6,
-    columns: 6,
+    columns: 5,
+    alike: 1.2,
     shift: 1.8,
     // How long an operator shows lit before the first of its operands' conversions starts.
     operator: 0.6,
@@ -1108,12 +1110,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     const column = (k) => operands.map((value) => value >> BigInt(k) & 1n).join();
     let single = width - 1;
     while (single > 0 && column(single - 1) === column(width - 1)) single--;
-    return { single, seconds: Math.min(T.column, T.columns / (single + 1)) };
+    const seconds = Math.min(T.column, T.columns / Math.max(1, single));
+    const alike = width - single;
+    const turn = (k) => k < single ? { begin: k * seconds, end: (k + 1) * seconds } : { begin: single * seconds, end: single * seconds + (alike > 1 ? T.alike : seconds) };
+    const land = (k) => {
+      const { begin, end } = turn(k);
+      const share = k < single || alike === 1 ? 0.45 : 0.15 + 0.6 * (k - single) / (alike - 1);
+      return begin + share * (end - begin);
+    };
+    return { single, turn, land };
   }
   function bitwiseSeconds(operation) {
     if (!isColumnwise(operation)) return T.shift;
-    const { single, seconds } = columnTurns(operation);
-    return (single + 1) * seconds;
+    const { single, turn } = columnTurns(operation);
+    return turn(single).end;
   }
   const stores = (op) => op.kind === "write" || op.kind === "bind" || op.kind === "pass";
   const fills = (op) => (op == null ? void 0 : op.kind) === "write" || (op == null ? void 0 : op.kind) === "pass";
@@ -1126,8 +1136,9 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   const opensScaling = (op) => Boolean(scalingOf(op)) && op.kind === "eval" && op.value.includes("sizeof(");
   const lead = (op) => opening$1.has(op) ? T.operator : opensScaling(op) ? T.pointee : 0;
   const works = /* @__PURE__ */ new WeakMap();
+  const workSeconds = (op) => works.get(op) ?? 0;
   function workSpan(op) {
-    const seconds = op && works.get(op);
+    const seconds = op && workSeconds(op);
     return seconds ? { begin: arrival(op) - seconds, end: arrival(op) } : null;
   }
   const slides = /* @__PURE__ */ new WeakMap();
@@ -1156,7 +1167,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
   function arrival(op) {
     if (op.kind === "deref") return T.prepare + T.follow;
     if (op.kind === "eval" || op.kind === "alias" || op.kind === "convert")
-      return lead(op) + T.evaluate + (works.get(op) ?? 0);
+      return lead(op) + T.evaluate + workSeconds(op);
     if (op.kind === "clash") return T.clash;
     if (op.kind === "print") return 0.9;
     if (op.kind === "alloc") return T.alloc;
@@ -3263,7 +3274,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         `<g opacity="0">${fade(0, 1, 0.15, lead(op))}${fade(1, 0, 0.2, at - 0.1)}${markBox(sx, ty, (e - s) * c.g.paneChar, stroke, fill)}</g>`
       );
       out += operatorMark(c, dx);
-      return out + replaceSpan(c, prev, op.span, at, op.kind === "eval" || op.kind === "convert" ? 0.15 : null);
+      return out + replaceSpan(c, prev, op.span, at, op.kind === "eval" || op.kind === "convert" ? 0.15 + workSeconds(op) : null);
     }
     out += exprBackground(c, tx, ty, step.expr);
     if (fills(op)) {
@@ -4241,6 +4252,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
     byte,
     drawBits(b, x, yBits, byte, (_, i) => i === 0 && ink.msb ? ink.msb : ink.bits) + drawHex(b, x, yHex, byte, ink.hex)
   );
+  const LENS = 1.5;
   const BOX_TOP = BIT_FONT * 0.78 + 4;
   const CARD_HEIGHT = Math.ceil(CARD_PAD_Y + BOX_TOP + 34 + CARD_PAD_Y + 2);
   const STACK_ROW = 31;
@@ -4319,35 +4331,45 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
       if (!isColumnwise(operation)) {
         const after = row(act.afterVal, yBits, () => P.write, void 0, hexIn(P.write));
         if (!work) return card() + after + result(0, label, P.write);
-        const width2 = info.size * 8;
+        const width = info.size * 8;
         const by = Number(operands[1]) * (operator === "<<" ? 1 : -1);
-        const inside = (k) => k >= 0 && k < width2;
-        const seconds2 = work.end - work.begin;
-        const slide2 = { begin: work.begin + 0.3 * seconds2, dur: 0.45 * seconds2 };
+        const inside = (k) => k >= 0 && k < width;
+        const seconds = work.end - work.begin;
+        const slide2 = { begin: work.begin + 0.3 * seconds, dur: 0.45 * seconds };
         const before = row(operands[0], yBits, () => P.fg, (markup, k, bit) => {
           if (inside(k + by)) return glide$1(markup, cxOf(k + by) - cxOf(k), slide2.begin, slide2.dur);
           const dropped = drawBit(wb, cxOf(k), yBits, bit, P.error);
-          return `<g>${hide(work.begin)}${markup}</g><g opacity="0">${show(work.begin)}<g>${fade(1, 0, 0.2 * seconds2, work.begin + 0.1 * seconds2)}${dropped}</g></g>`;
+          return `<g>${hide(work.begin)}${markup}</g><g opacity="0">${show(work.begin)}<g>${fade(1, 0, 0.2 * seconds, work.begin + 0.1 * seconds)}${dropped}</g></g>`;
         }, hexIn(P.fg));
         const filled = row(act.afterVal, yBits, () => P.write, (markup, k) => inside(k - by) ? "" : reveal(slide2.begin + slide2.dur, markup));
         return card() + swap(at2, before + filled, after) + result(at2 + 0.18, label, P.write);
       }
-      const { single, seconds } = columnTurns(operation);
-      const width = info.size * 8;
-      const turnOf = (k) => work.begin + Math.min(k, single) * seconds;
-      const landOf = (k) => turnOf(k) + 0.45 * seconds;
+      const { single, turn, land } = columnTurns(operation);
+      const start = (work == null ? void 0 : work.begin) ?? 0;
+      const landOf = (k) => start + land(k);
       const yRow = (index) => yBits + index * STACK_ROW + (index === 2 ? STACK_RULE : 0);
-      const during = (from, to, markup) => `<g opacity="0">${show(from)}${hide(to)}${markup}</g>`;
-      const outside = (from, to, markup) => `<g>${hide(from)}${show(to)}${markup}</g>`;
+      const during = (k, markup) => `<g opacity="0">${show(start + turn(k).begin)}${hide(start + turn(k).end)}${markup}</g>`;
+      const outside = (k, markup) => `<g>${hide(start + turn(k).begin)}${show(start + turn(k).end)}${markup}</g>`;
       const landing2 = (y) => (markup, k) => work ? `<g opacity="0">${show(landOf(k))}${pulseAbout(cxOf(k), y - BIT_FONT / 3, markup, landOf(k))}</g>` : markup;
       const lastRow = stacked ? 2 : 0;
-      const frames2 = !work ? "" : Array.from({ length: single + 1 }, (_, turn) => {
-        const left = cxOf(turn === single ? width - 1 : turn) - wb.step / 2 - 2;
-        const right = cxOf(turn) + wb.step / 2 + 2;
-        const top = yBits - BOX_TOP + 1;
-        const box = rect(left, top, right - left, yRow(lastRow) + 7 - top, P.readFill, P.read, 5, 1.8);
-        return during(turnOf(turn), turnOf(turn) + seconds, box);
-      }).join("");
+      const top = yBits - BOX_TOP + 1;
+      const bottom = yRow(lastRow) + 7;
+      const bitOf = (value, k) => String(value >> BigInt(k) & 1n);
+      const left = cxOf(info.size * 8 - 1) - wb.step / 2 - 2;
+      const alike = work ? during(single, rect(left, top, cxOf(single) + wb.step / 2 + 2 - left, bottom - top, P.readFill, P.read, 5, 1.8)) : "";
+      const lens = (k) => {
+        const landed = land(k) + start;
+        const middle = (top + bottom) / 2;
+        const operandBits = operands.map((value, i) => text(0, yRow(i), bitOf(value, k), BIT_FONT, P.fg, "middle"));
+        const resultBit = text(0, yRow(lastRow), bitOf(act.afterVal, k), BIT_FONT, P.write, "middle");
+        const content = stacked ? `${operandBits.join("")}<g opacity="0">${show(landed)}${pulseAbout(0, yRow(lastRow) - BIT_FONT / 3, resultBit, landed)}</g>` : swapAt(landed, operandBits[0], pulseAbout(0, yBits - BIT_FONT / 3, resultBit, landed));
+        const width = BIT_FONT * CHAR + 6;
+        return during(
+          k,
+          `<g transform="translate(${round(cxOf(k))} ${round(middle)}) scale(${LENS}) translate(0 ${round(-middle)})">${rect(-width / 2, top, width, bottom - top, P.panel, "none", 4, 0)}${rect(-width / 2, top, width, bottom - top, P.readFill, P.read, 4, 1.6)}${content}</g>`
+        );
+      };
+      const lenses = work ? Array.from({ length: single }, (_, k) => lens(k)).join("") : "";
       if (!stacked) {
         const after = row(act.afterVal, yBits, () => P.write, landing2(yBits), (byte, x) => reveal(at2, drawHex(wb, x, yHex, byte, P.write)));
         const before = !work ? "" : row(
@@ -4357,13 +4379,13 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
           (markup, k) => `<g>${hide(landOf(k))}${markup}</g>`,
           (byte, x) => `<g>${hide(at2)}${drawHex(wb, x, yHex, byte, P.fg)}</g>`
         );
-        return card() + frames2 + before + after + result(at2 + 0.18, label, P.write);
+        return card() + alike + before + after + lenses + result(at2 + 0.18, label, P.write);
       }
       const ink = (lit) => (bit) => bit === "1" ? lit : P.muted;
-      const operandRow = (value, y) => row(value, y, ink(P.fg), (markup, k, bit) => work ? outside(turnOf(k), turnOf(k) + seconds, markup) + during(turnOf(k), turnOf(k) + seconds, drawBit(wb, cxOf(k), y, bit, P.read)) : markup);
+      const operandRow = (value, y) => row(value, y, ink(P.fg), (markup, k, bit) => work && k >= single ? outside(k, markup) + during(k, drawBit(wb, cxOf(k), y, bit, P.read)) : markup);
       const labelX = rightAnchor + RESULT_GAP;
       const ruleY = yRow(1) + STACK_RULE + 2;
-      return card(STACK_HEIGHT) + frames2 + operands.map((value, i) => operandRow(value, yRow(i)) + text(labelX + labelWidth("= "), yRow(i), value, RESULT_FONT, P.muted)).join("") + text(labelX, yRow(1), operator, RESULT_FONT, P.read) + `<line x1="${round(slotX(byteCount - 1))}" y1="${ruleY}" x2="${round(rightAnchor)}" y2="${ruleY}" stroke="${P.gapStroke}" stroke-width="2"/>` + row(act.afterVal, yRow(2), ink(P.write), landing2(yRow(2))) + reveal(at2, text(labelX, yRow(2), `= ${act.afterVal}`, RESULT_FONT, P.write));
+      return card(STACK_HEIGHT) + alike + operands.map((value, i) => operandRow(value, yRow(i)) + text(labelX + labelWidth("= "), yRow(i), value, RESULT_FONT, P.muted)).join("") + text(labelX, yRow(1), operator, RESULT_FONT, P.read) + `<line x1="${round(slotX(byteCount - 1))}" y1="${ruleY}" x2="${round(rightAnchor)}" y2="${ruleY}" stroke="${P.gapStroke}" stroke-width="2"/>` + row(act.afterVal, yRow(2), ink(P.write), landing2(yRow(2))) + reveal(at2, text(labelX, yRow(2), `= ${act.afterVal}`, RESULT_FONT, P.write)) + lenses;
     }
     const fromBytes = toBytesMSB(act.beforeVal, act.fromInfo.size);
     const toBytes = toBytesMSB(act.afterVal, act.toInfo.size);

@@ -3,7 +3,7 @@ import type { Span, TraceOperation, TraceStep } from '../../core/trace_format.ts
 import { LINEAR, STANDARD, animateMotion, animateTransform, animateValue } from '../anim/track.ts';
 import { CHAR, CODE_CHAR, CODE_GUTTER, CODE_SIZE, KEYWORDS, LABEL, T } from '../constants.ts';
 import { type PaneLabel, paneLabels, typeLabelWidth } from '../geometry.ts';
-import { arrival, copyBegin, fills, lead, opensScaling, opensStatement, scalingOf, stores, walkOf } from '../model.ts';
+import { arrival, copyBegin, fills, lead, opensScaling, opensStatement, scalingOf, stores, walkOf, workSeconds } from '../model.ts';
 import { paneLevels } from '../storage_path.ts';
 import {
   animateAttr,
@@ -490,7 +490,7 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
       `<g opacity="0">${fade(0, 1, 0.15, lead(op))}${fade(1, 0, 0.2, at - 0.1)}${markBox(sx, ty, (e - s) * c.g.paneChar, stroke, fill)}</g>`
     );
     out += operatorMark(c, dx);
-    return out + replaceSpan(c, prev, op.span, at, op.kind === 'eval' || op.kind === 'convert' ? 0.15 : null);
+    return out + replaceSpan(c, prev, op.span, at, op.kind === 'eval' || op.kind === 'convert' ? 0.15 + workSeconds(op) : null);
   }
   out += exprBackground(c, tx, ty, step.expr);
   if (fills(op)) {

@@ -637,16 +637,16 @@ async function resultDuringWork(source: string, shares: number[]): Promise<{ sec
 
 test('the bits of a bitwise operator meet one column at a time', async () => {
   // 5 ^ 3 takes four turns: one for each of the three low columns, and one for the zeros above.
-  const [xor] = await resultDuringWork('int a{ 5 }; int b = a ^ 3;', [0.2, 0.45, 0.7, 0.99]);
+  const [xor] = await resultDuringWork('int a{ 5 }; int b = a ^ 3;', [0.15, 0.35, 0.55, 0.99]);
   assert.deepEqual(xor.shown, ['0', '10', '110', '00000110']);
   assert.ok(xor.seconds > 2, `three bits and the rest meet in ${xor.seconds} s`);
   // Many columns share a bounded time.
   const [wide] = await resultDuringWork('int a{ 1431655765 }; int b = a | 3;', [0.99]);
-  assert.ok(wide.seconds <= 6.001 && wide.seconds > 4, `${wide.seconds}`);
+  assert.ok(wide.seconds < 6.3 && wide.seconds > 4, `${wide.seconds}`);
 });
 
 test('a bitwise not flips its bits in turn, and a shift carries them over', async () => {
-  const [not] = await resultDuringWork('int a{ 5 }; int b = ~a;', [0, 0.45, 0.99]);
+  const [not] = await resultDuringWork('int a{ 5 }; int b = ~a;', [0, 0.35, 0.99]);
   assert.deepEqual(not.shown, ['00000101', '00000110', '11111010']);
   for (const [source, before, after] of [
     ['int a{ 5 }; int b = a << 2;', '00000101', '00010100'],

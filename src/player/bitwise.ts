@@ -58,8 +58,10 @@ export const isCombining = (operation: BitwiseOperation): boolean =>
 export interface ColumnTurns {
   /** Columns that take a turn of their own; the ones above them, all alike, share the last. */
   single: number;
-  /** Seconds a turn lasts. */
-  seconds: number;
+  /** The turn of column `k`, in seconds from the first one's start. */
+  turn(k: number): { begin: number; end: number };
+  /** When column `k` leaves its bit in the result: the last turn sweeps over its columns. */
+  land(k: number): number;
 }
 
 export function columnTurns({ operands, info }: BitwiseOperation): ColumnTurns {
@@ -67,12 +69,23 @@ export function columnTurns({ operands, info }: BitwiseOperation): ColumnTurns {
   const column = (k: number): string => operands.map(value => (value >> BigInt(k)) & 1n).join();
   let single = width - 1;
   while (single > 0 && column(single - 1) === column(width - 1)) single--;
-  return { single, seconds: Math.min(T.column, T.columns / (single + 1)) };
+  const seconds = Math.min(T.column, T.columns / Math.max(1, single));
+  const alike = width - single;
+  const turn = (k: number) =>
+    k < single
+      ? { begin: k * seconds, end: (k + 1) * seconds }
+      : { begin: single * seconds, end: single * seconds + (alike > 1 ? T.alike : seconds) };
+  const land = (k: number): number => {
+    const { begin, end } = turn(k);
+    const share = k < single || alike === 1 ? 0.45 : 0.15 + (0.6 * (k - single)) / (alike - 1);
+    return begin + share * (end - begin);
+  };
+  return { single, turn, land };
 }
 
 /** Seconds an operator's bits take to turn into its result. */
 export function bitwiseSeconds(operation: BitwiseOperation): number {
   if (!isColumnwise(operation)) return T.shift;
-  const { single, seconds } = columnTurns(operation);
-  return (single + 1) * seconds;
+  const { single, turn } = columnTurns(operation);
+  return turn(single).end;
 }

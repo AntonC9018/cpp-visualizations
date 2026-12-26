@@ -73,9 +73,11 @@ export const lead = (op: TraceOperation): number =>
  */
 const works = new WeakMap<TraceOperation, number>();
 
+export const workSeconds = (op: TraceOperation): number => works.get(op) ?? 0;
+
 /** When an operation's work shows, in seconds of its step's animation; null if it shows none. */
 export function workSpan(op: TraceOperation | null): { begin: number; end: number } | null {
-  const seconds = op && works.get(op);
+  const seconds = op && workSeconds(op);
   return seconds ? { begin: arrival(op) - seconds, end: arrival(op) } : null;
 }
 
@@ -124,7 +126,7 @@ export function returnTiming(op: TraceOperation): { drop: number; begin: number;
 export function arrival(op: TraceOperation): number {
   if (op.kind === 'deref') return T.prepare + T.follow;
   if (op.kind === 'eval' || op.kind === 'alias' || op.kind === 'convert')
-    return lead(op) + T.evaluate + (works.get(op) ?? 0);
+    return lead(op) + T.evaluate + workSeconds(op);
   if (op.kind === 'clash') return T.clash;
   if (op.kind === 'print') return 0.9;
   if (op.kind === 'alloc') return T.alloc;

@@ -328,6 +328,9 @@ const drawByte = (b: Bench, x: number, yBits: number, yHex: number, byte: number
     drawBits(b, x, yBits, byte, (_, i) => i === 0 && ink.msb ? ink.msb : ink.bits) +
     drawHex(b, x, yHex, byte, ink.hex));
 
+/** How much larger a column of bits is drawn while it has its turn. */
+const LENS = 1.5;
+
 const BOX_TOP = BIT_FONT * 0.78 + 4;
 const CARD_HEIGHT = Math.ceil(CARD_PAD_Y + BOX_TOP + 34 + CARD_PAD_Y + 2);
 /** Two operands over their result, with room for the rule between them. */
@@ -454,26 +457,42 @@ function workbenchInner(c: SceneContext): string {
     }
 
     // Column by column the operands' bits light up together and leave the result's bit.
-    const { single, seconds } = columnTurns(operation);
-    const width = info.size * 8;
-    const turnOf = (k: number): number => work!.begin + Math.min(k, single) * seconds;
-    const landOf = (k: number): number => turnOf(k) + 0.45 * seconds;
+    const { single, turn, land } = columnTurns(operation);
+    const start = work?.begin ?? 0;
+    const landOf = (k: number): number => start + land(k);
     const yRow = (index: number): number => yBits + index * STACK_ROW + (index === 2 ? STACK_RULE : 0);
-    /** Shows `markup` only while `[from, to)` lasts, or only outside it. */
-    const during = (from: number, to: number, markup: string): string =>
-      `<g opacity="0">${show(from)}${hide(to)}${markup}</g>`;
-    const outside = (from: number, to: number, markup: string): string =>
-      `<g>${hide(from)}${show(to)}${markup}</g>`;
+    /** Shows `markup` only while column `k` has its turn, or only while it has not. */
+    const during = (k: number, markup: string): string =>
+      `<g opacity="0">${show(start + turn(k).begin)}${hide(start + turn(k).end)}${markup}</g>`;
+    const outside = (k: number, markup: string): string =>
+      `<g>${hide(start + turn(k).begin)}${show(start + turn(k).end)}${markup}</g>`;
     const landing = (y: number) => (markup: string, k: number): string =>
       work ? `<g opacity="0">${show(landOf(k))}${pulseAbout(cxOf(k), y - BIT_FONT / 3, markup, landOf(k))}</g>` : markup;
     const lastRow = stacked ? 2 : 0;
-    const frames = !work ? '' : Array.from({ length: single + 1 }, (_, turn) => {
-      const left = cxOf(turn === single ? width - 1 : turn) - wb.step / 2 - 2;
-      const right = cxOf(turn) + wb.step / 2 + 2;
-      const top = yBits - BOX_TOP + 1;
-      const box = rect(left, top, right - left, yRow(lastRow) + 7 - top, P.readFill, P.read, 5, 1.8);
-      return during(turnOf(turn), turnOf(turn) + seconds, box);
-    }).join('');
+    const top = yBits - BOX_TOP + 1;
+    const bottom = yRow(lastRow) + 7;
+    const bitOf = (value: bigint, k: number): string => String((value >> BigInt(k)) & 1n);
+    /** Behind the columns that are all alike, while they have the last turn together. */
+    const left = cxOf(info.size * 8 - 1) - wb.step / 2 - 2;
+    const alike = work
+      ? during(single, rect(left, top, cxOf(single) + wb.step / 2 + 2 - left, bottom - top, P.readFill, P.read, 5, 1.8))
+      : '';
+    /** Over a column that has a turn of its own: its bits enlarged, and what they make of it. */
+    const lens = (k: number): string => {
+      const landed = land(k) + start;
+      const middle = (top + bottom) / 2;
+      const operandBits = operands.map((value, i) => text(0, yRow(i), bitOf(value, k), BIT_FONT, P.fg, 'middle'));
+      const resultBit = text(0, yRow(lastRow), bitOf(act.afterVal, k), BIT_FONT, P.write, 'middle');
+      const content = stacked
+        ? `${operandBits.join('')}<g opacity="0">${show(landed)}${pulseAbout(0, yRow(lastRow) - BIT_FONT / 3, resultBit, landed)}</g>`
+        : swapAt(landed, operandBits[0], pulseAbout(0, yBits - BIT_FONT / 3, resultBit, landed));
+      const width = BIT_FONT * CHAR + 6;
+      return during(k,
+        `<g transform="translate(${round(cxOf(k))} ${round(middle)}) scale(${LENS}) translate(0 ${round(-middle)})">` +
+        `${rect(-width / 2, top, width, bottom - top, P.panel, 'none', 4, 0)}` +
+        `${rect(-width / 2, top, width, bottom - top, P.readFill, P.read, 4, 1.6)}${content}</g>`);
+    };
+    const lenses = work ? Array.from({ length: single }, (_, k) => lens(k)).join('') : '';
 
     if (!stacked) {
       const after = row(act.afterVal, yBits, () => P.write, landing(yBits), (byte, x) =>
@@ -481,27 +500,27 @@ function workbenchInner(c: SceneContext): string {
       const before = !work ? '' : row(operands[0], yBits, () => P.fg,
         (markup, k) => `<g>${hide(landOf(k))}${markup}</g>`,
         (byte, x) => `<g>${hide(at)}${drawHex(wb, x, yHex, byte, P.fg)}</g>`);
-      return card() + frames + before + after + result(at + 0.18, label, P.write);
+      return card() + alike + before + after + lenses + result(at + 0.18, label, P.write);
     }
 
     // The ones carry the lesson, so the zeros around them stand back until their turn.
     const ink = (lit: string) => (bit: string): string => (bit === '1' ? lit : P.muted);
     const operandRow = (value: bigint, y: number): string => row(value, y, ink(P.fg), (markup, k, bit) =>
-      work
-        ? outside(turnOf(k), turnOf(k) + seconds, markup) +
-          during(turnOf(k), turnOf(k) + seconds, drawBit(wb, cxOf(k), y, bit, P.read))
+      work && k >= single
+        ? outside(k, markup) + during(k, drawBit(wb, cxOf(k), y, bit, P.read))
         : markup);
     const labelX = rightAnchor + RESULT_GAP;
     const ruleY = yRow(1) + STACK_RULE + 2;
     return (
       card(STACK_HEIGHT) +
-      frames +
+      alike +
       operands.map((value, i) =>
         operandRow(value, yRow(i)) + text(labelX + labelWidth('= '), yRow(i), value, RESULT_FONT, P.muted)).join('') +
       text(labelX, yRow(1), operator, RESULT_FONT, P.read) +
       `<line x1="${round(slotX(byteCount - 1))}" y1="${ruleY}" x2="${round(rightAnchor)}" y2="${ruleY}" stroke="${P.gapStroke}" stroke-width="2"/>` +
       row(act.afterVal, yRow(2), ink(P.write), landing(yRow(2))) +
-      reveal(at, text(labelX, yRow(2), `= ${act.afterVal}`, RESULT_FONT, P.write))
+      reveal(at, text(labelX, yRow(2), `= ${act.afterVal}`, RESULT_FONT, P.write)) +
+      lenses
     );
   }
 
