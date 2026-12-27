@@ -30,6 +30,10 @@ jobs:
             suite: tracer
             shard: 3/3
             shell: .#visualizations
+          - label: frontend
+            suite: frontend
+            shell: .#frontend
+            require_frontend: '1'
           - label: player
             suite: player
             shell: .
@@ -59,6 +63,7 @@ jobs:
       - name: ${{ matrix.label }} tests
         env:
           TEST_SHARD: ${{ matrix.shard }}
+          REQUIRE_CLANG_FRONTEND: ${{ matrix.require_frontend }}
         run: nix develop ${{ matrix.shell }} --command npm run test:${{ matrix.suite }}
 
   player-webkit:
