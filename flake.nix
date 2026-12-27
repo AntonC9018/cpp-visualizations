@@ -15,6 +15,15 @@
           packages = [ pkgs.clang pkgs.nodejs_22 ];
           CLANGXX = "${pkgs.clang}/bin/clang++";
         };
+        # Native Clang/LLVM C++ headers and libraries for testing wasm/clang-trace-frontend.cpp.
+        frontend = pkgs.mkShellNoCC {
+          inputsFrom = [ visualizations ];
+          inherit (visualizations) CLANGXX;
+          CLANG_DEV_DIR = "${pkgs.clang.cc.dev}";
+          CLANG_LIB_DIR = "${pkgs.clang.cc.lib}";
+          LLVM_DEV_DIR = "${pkgs.llvmPackages.llvm.dev}";
+          LLVM_LIB_DIR = "${pkgs.llvmPackages.llvm.lib}";
+        };
         # Local player work: the tracer plus the browser used for screenshots.
         default = pkgs.mkShellNoCC {
           inputsFrom = [ visualizations ];

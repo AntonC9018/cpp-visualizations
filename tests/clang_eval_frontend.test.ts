@@ -70,12 +70,17 @@ interface EvalResult {
 }
 
 const LIBS = findNativeClangLibs();
+const REQUIRE_FRONTEND = Boolean(process.env.REQUIRE_CLANG_FRONTEND);
 
-describe('ClangTraceFrontendCourseEvalTests', { skip: !LIBS && 'Clang 21.1.8 dev headers/libs not installed' }, () => {
+describe(
+  'ClangTraceFrontendCourseEvalTests',
+  { skip: !LIBS && !REQUIRE_FRONTEND && 'Clang dev headers/libs not installed' },
+  () => {
   let tempDir: string;
   let binary: string;
 
   before(() => {
+    assert.ok(LIBS, 'REQUIRE_CLANG_FRONTEND is set but Clang/LLVM dev headers/libs were not found');
     tempDir = mkdtempSync(join(tmpdir(), 'clang-trace-frontend-'));
     binary = join(tempDir, 'clang-trace-frontend');
     const clangxx = tool('CLANGXX', 'clang++');
