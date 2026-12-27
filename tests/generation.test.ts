@@ -150,6 +150,15 @@ int main() {
     );
     const structInit = tracing.trace('struct A { int f1; int f2; }; A a{ 1, 2 };');
     applicable(structInit);
+    // An unused helper function routes through traceCalls (preallocating main's locals as '?'),
+    // so a lone literal declaration must still be rejected while a real assignment passes.
+    const unusedFnDecl = tracing.trace('int f() { return 2; }\nint main() { int x = 1; }');
+    assert.throws(
+      () => applicable(unusedFnDecl),
+      (err: unknown) => err instanceof Unsupported && /lone memory cell/.test(err.message)
+    );
+    const unusedFnAssign = tracing.trace('int f() { return 2; }\nint main() { int x; x = 1; }');
+    applicable(unusedFnAssign);
   });
 });
 

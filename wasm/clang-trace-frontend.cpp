@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-static const char *kVirtualStdHeader = R"cpp(
+static const char *kVirtualStdHeaderPrefix = R"cpp(
 #ifndef COURSE_VIRTUAL_STD_H
 #define COURSE_VIRTUAL_STD_H
 #define UINT8_MAX 255
@@ -50,26 +50,9 @@ namespace std {
   using uint64_t = unsigned long;
   using intptr_t = long;
   using uintptr_t = unsigned long;
-#ifdef COURSE_CONSTEXPR_IOSTREAM
-  struct ostream {
-    constexpr ostream& operator<<(short) { return *this; }
-    constexpr ostream& operator<<(unsigned short) { return *this; }
-    constexpr ostream& operator<<(int) { return *this; }
-    constexpr ostream& operator<<(unsigned int) { return *this; }
-    constexpr ostream& operator<<(long) { return *this; }
-    constexpr ostream& operator<<(unsigned long) { return *this; }
-    constexpr ostream& operator<<(long long) { return *this; }
-    constexpr ostream& operator<<(unsigned long long) { return *this; }
-    constexpr ostream& operator<<(float) { return *this; }
-    constexpr ostream& operator<<(double) { return *this; }
-    constexpr ostream& operator<<(char) { return *this; }
-    constexpr ostream& operator<<(const char*) { return *this; }
-    constexpr ostream& operator<<(const void*) { return *this; }
-    constexpr ostream& operator<<(ostream& (*f)(ostream&)) { return f(*this); }
-  };
-  inline ostream cout{};
-  constexpr ostream& endl(ostream& os) { return os; }
-#else
+)cpp";
+
+static const char *kVirtualStdOstreamStandard = R"cpp(
   struct ostream {
     ostream& operator<<(short);
     ostream& operator<<(unsigned short);
@@ -88,7 +71,30 @@ namespace std {
   };
   extern ostream cout;
   ostream& endl(ostream&);
-#endif
+)cpp";
+
+static const char *kVirtualStdOstreamConstexpr = R"cpp(
+  struct ostream {
+    constexpr ostream& operator<<(short) { return *this; }
+    constexpr ostream& operator<<(unsigned short) { return *this; }
+    constexpr ostream& operator<<(int) { return *this; }
+    constexpr ostream& operator<<(unsigned int) { return *this; }
+    constexpr ostream& operator<<(long) { return *this; }
+    constexpr ostream& operator<<(unsigned long) { return *this; }
+    constexpr ostream& operator<<(long long) { return *this; }
+    constexpr ostream& operator<<(unsigned long long) { return *this; }
+    constexpr ostream& operator<<(float) { return *this; }
+    constexpr ostream& operator<<(double) { return *this; }
+    constexpr ostream& operator<<(char) { return *this; }
+    constexpr ostream& operator<<(const char*) { return *this; }
+    constexpr ostream& operator<<(const void*) { return *this; }
+    constexpr ostream& operator<<(ostream& (*f)(ostream&)) { return f(*this); }
+  };
+  inline ostream cout{};
+  constexpr ostream& endl(ostream& os) { return os; }
+)cpp";
+
+static const char *kVirtualStdHeaderSuffix = R"cpp(
 }
 using size_t = std::size_t;
 using ptrdiff_t = std::ptrdiff_t;
@@ -183,8 +189,9 @@ llvm::json::Value formatAPValue(const APValue &V, QualType QT, ASTContext &Ctx) 
       ElemQT = CAT->getElementType();
     }
     unsigned N = V.getArraySize();
+    unsigned Limit = N < kMaxArrayElements ? N : static_cast<unsigned>(kMaxArrayElements);
     unsigned InitN = V.getArrayInitializedElts();
-    for (unsigned i = 0; i < N; ++i) {
+    for (unsigned i = 0; i < Limit; ++i) {
       if (i < InitN) {
         Elts.push_back(formatAPValue(V.getArrayInitializedElt(i), ElemQT, Ctx));
       } else if (V.hasArrayFiller()) {
@@ -193,7 +200,9 @@ llvm::json::Value formatAPValue(const APValue &V, QualType QT, ASTContext &Ctx) 
         Elts.push_back(llvm::json::Object{{"kind", "uninit"}});
       }
     }
-    return llvm::json::Object{{"kind", "array"}, {"elements", std::move(Elts)}};
+    llvm::json::Object Out{{"kind", "array"}, {"length", static_cast<int64_t>(N)}, {"elements", std::move(Elts)}};
+    if (N > kMaxArrayElements) Out["truncated"] = true;
+    return Out;
   }
   case APValue::Indeterminate:
     return llvm::json::Object{{"kind", "indeterminate"}};
@@ -267,6 +276,15 @@ void collectLocalDecls(Stmt *S, std::vector<VarDecl *> &Vars) {
   }
 }
 
+bool stmtContainsReturn(const Stmt *S) {
+  if (!S) return false;
+  if (isa<ReturnStmt>(S)) return true;
+  for (const Stmt *Child : S->children()) {
+    if (stmtContainsReturn(Child)) return true;
+  }
+  return false;
+}
+
 bool isStdArrayRecord(const CXXRecordDecl *RD) {
   if (!RD || RD->getName() != "array") return false;
   const DeclContext *DC = RD->getDeclContext();
@@ -277,8 +295,8 @@ bool isStdArrayRecord(const CXXRecordDecl *RD) {
 }
 
 bool typeContainsPointer(QualType T, ASTContext &Ctx) {
-  T = T.getNonReferenceType();
-  if (T->isPointerType()) return true;
+  // References are terminal address-bearing members (also prevents cycles like `Node& self`).
+  if (T->isReferenceType() || T->isPointerType()) return true;
   if (const auto *CAT = Ctx.getAsConstantArrayType(T)) {
     return typeContainsPointer(CAT->getElementType(), Ctx);
   }
@@ -358,11 +376,12 @@ class CourseEvalConsumer : public ASTConsumer {
   void collectCandidates(ASTContext &Ctx, const std::string &Name, Expr *BaseLVal,
                          QualType T, SourceLocation Loc,
                          std::vector<PointerCandidate> &Out) {
-    QualType NonRef = T.getNonReferenceType();
+    // Do not recurse through reference fields (avoids cycles such as `struct Node { Node& self; }`).
+    if (T->isReferenceType()) return;
     Expr *Addr = makeAddrOf(Ctx, BaseLVal, Loc);
-    Out.push_back({Name, NonRef, Addr, toConstVoidPtr(Ctx, Addr), false});
+    Out.push_back({Name, T, Addr, toConstVoidPtr(Ctx, Addr), false});
 
-    if (const auto *CAT = Ctx.getAsConstantArrayType(NonRef)) {
+    if (const auto *CAT = Ctx.getAsConstantArrayType(T)) {
       uint64_t N = CAT->getZExtSize();
       QualType ElemT = CAT->getElementType();
       for (uint64_t i = 0; i < N && i < kMaxArrayElements; ++i) {
@@ -385,7 +404,7 @@ class CourseEvalConsumer : public ASTConsumer {
           OK_Ordinary, Loc, FPOptionsOverride());
       Out.push_back({Name + ".[" + std::to_string(N) + "] (one-past-end)",
                      ElemT, OnePast, toConstVoidPtr(Ctx, OnePast), true});
-    } else if (const auto *RD = NonRef->getAsCXXRecordDecl()) {
+    } else if (const auto *RD = T->getAsCXXRecordDecl()) {
       bool StdArr = isStdArrayRecord(RD);
       for (const FieldDecl *FD : RD->fields()) {
         MemberExpr *ME = MemberExpr::CreateImplicit(
@@ -593,7 +612,9 @@ class CourseEvalConsumer : public ASTConsumer {
             Decay, Idx, ElemT, VK_LValue, OK_Ordinary, Loc);
         Elts.push_back(evalLValue(Ctx, Prefix, Sub, ElemT, LiveVars, Loc));
       }
-      return llvm::json::Object{{"kind", "array"}, {"elements", std::move(Elts)}};
+      llvm::json::Object Out{{"kind", "array"}, {"length", static_cast<int64_t>(N)}, {"elements", std::move(Elts)}};
+      if (N > kMaxArrayElements) Out["truncated"] = true;
+      return Out;
     }
     if (typeContainsPointer(QT, Ctx)) {
       if (const auto *RD = QT->getAsCXXRecordDecl()) {
@@ -710,10 +731,6 @@ public:
       unsigned stmtIndex = 0;
 
       for (Stmt *S : MainBody->body()) {
-        if (isa<ReturnStmt>(S)) {
-          ++stmtIndex;
-          continue;
-        }
         Prefix.push_back(S);
         if (auto *DS = dyn_cast<DeclStmt>(S)) {
           for (Decl *D : DS->decls()) {
@@ -722,16 +739,24 @@ public:
             }
           }
         }
+        std::vector<VarDecl *> PrefixVars;
+        for (Stmt *PS : Prefix) collectLocalDecls(PS, PrefixVars);
 
         SourceLocation EndLoc = S->getEndLoc();
-        std::vector<Stmt *> CheckStmts(Prefix.begin(), Prefix.end());
-        Expr *Zero = IntegerLiteral::Create(Ctx, llvm::APInt(32, 0, true), Ctx.IntTy, EndLoc);
-        CheckStmts.push_back(ReturnStmt::Create(Ctx, EndLoc, Zero, nullptr));
-        CompoundStmt *CheckBody = CompoundStmt::Create(
-            Ctx, CheckStmts, FPOptionsOverride(), MainBody->getLBracLoc(), EndLoc);
-        Expr::EvalResult CheckRes;
+        auto runCheckWithFallback = [&](int64_t FallbackVal, Expr::EvalResult &OutRes,
+                                        llvm::SmallVectorImpl<PartialDiagnosticAt> &OutNotes) {
+          std::vector<Stmt *> CheckStmts(Prefix.begin(), Prefix.end());
+          Expr *Fallback = IntegerLiteral::Create(
+              Ctx, llvm::APInt(32, static_cast<uint64_t>(FallbackVal), true), Ctx.IntTy, EndLoc);
+          CheckStmts.push_back(ReturnStmt::Create(Ctx, EndLoc, Fallback, nullptr));
+          CompoundStmt *CheckBody = CompoundStmt::Create(
+              Ctx, CheckStmts, FPOptionsOverride(), MainBody->getLBracLoc(), EndLoc);
+          return evalSynthFunc(Ctx, Ctx.IntTy, CheckBody, PrefixVars, OutRes, OutNotes);
+        };
+
+        Expr::EvalResult CheckRes0;
         llvm::SmallVector<PartialDiagnosticAt, 8> CheckNotes;
-        bool StmtOk = evalSynthFunc(Ctx, Ctx.IntTy, CheckBody, LiveVars, CheckRes, CheckNotes);
+        bool StmtOk = runCheckWithFallback(0, CheckRes0, CheckNotes);
 
         llvm::json::Object StmtEntry{
             {"index", static_cast<int64_t>(stmtIndex)},
@@ -743,13 +768,35 @@ public:
           break;
         }
 
+        // Detect whether execution returned early inside Prefix (top-level or nested ReturnStmt):
+        // if appending fallback `return 0` vs `return 1` yields the same value, Prefix returned
+        // before reaching the appended fallback, so stop instead of misreading variables or running
+        // unreachable statements.
+        bool ReturnedEarly = isa<ReturnStmt>(S);
+        if (!ReturnedEarly && stmtContainsReturn(S)) {
+          Expr::EvalResult CheckRes1;
+          llvm::SmallVector<PartialDiagnosticAt, 4> Notes1;
+          if (runCheckWithFallback(1, CheckRes1, Notes1) &&
+              CheckRes0.Val.isInt() && CheckRes1.Val.isInt() &&
+              CheckRes0.Val.getInt() == CheckRes1.Val.getInt()) {
+            ReturnedEarly = true;
+          }
+        }
+
+        if (ReturnedEarly) {
+          StmtEntry["returned"] = true;
+          StmtEntry["returnValue"] = formatAPValue(CheckRes0.Val, Ctx.IntTy, Ctx);
+          StmtResults.push_back(std::move(StmtEntry));
+          break;
+        }
+
         llvm::json::Object VarValues;
         for (VarDecl *VD : LiveVars) {
           QualType QT = VD->getType();
           QualType NonRef = QT.getNonReferenceType();
           Expr *DR = DeclRefExpr::Create(Ctx, NestedNameSpecifierLoc(), EndLoc, VD,
                                          false, EndLoc, NonRef, VK_LValue);
-          VarValues[VD->getNameAsString()] = evalLValue(Ctx, Prefix, DR, QT, LiveVars, EndLoc);
+          VarValues[VD->getNameAsString()] = evalLValue(Ctx, Prefix, DR, QT, PrefixVars, EndLoc);
         }
         StmtEntry["vars"] = std::move(VarValues);
         StmtResults.push_back(std::move(StmtEntry));
@@ -780,15 +827,6 @@ public:
 } // namespace
 
 int main(int argc, char **argv) {
-  auto VFS = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
-  for (const char *header : {"iostream", "cstdint", "cstddef", "stdint.h", "stddef.h"}) {
-    VFS->addFile(std::string("/virtual/include/") + header, 0,
-                 llvm::MemoryBuffer::getMemBuffer(kVirtualStdHeader));
-  }
-
-  VFS->addFile("/virtual/include/array", 0,
-               llvm::MemoryBuffer::getMemBuffer(kVirtualArrayHeader));
-
   bool astDump = false;
   std::string astDumpFilter;
   bool dumpTokens = false;
@@ -843,6 +881,22 @@ int main(int argc, char **argv) {
     return 1;
   }
   std::string sourceContent = (*BufOrErr)->getBuffer().str();
+
+  // Only enable constexpr mock std::ostream when the course-eval action is selected;
+  // other actions always see the standard non-constexpr ostream declaration.
+  bool useConstexprOstream = courseEval && !preprocess && !dumpTokens && !astDump;
+  std::string virtualStdHeader = std::string(kVirtualStdHeaderPrefix) +
+                                 (useConstexprOstream ? kVirtualStdOstreamConstexpr
+                                                      : kVirtualStdOstreamStandard) +
+                                 kVirtualStdHeaderSuffix;
+
+  auto VFS = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+  for (const char *header : {"iostream", "cstdint", "cstddef", "stdint.h", "stddef.h"}) {
+    VFS->addFile(std::string("/virtual/include/") + header, 0,
+                 llvm::MemoryBuffer::getMemBufferCopy(virtualStdHeader));
+  }
+  VFS->addFile("/virtual/include/array", 0,
+               llvm::MemoryBuffer::getMemBuffer(kVirtualArrayHeader));
   VFS->addFile("/virtual/source.cpp", 0,
                llvm::MemoryBuffer::getMemBuffer(sourceContent));
 
@@ -856,9 +910,6 @@ int main(int argc, char **argv) {
       "/virtual/include",
   };
   cc1Args.insert(cc1Args.end(), languageArgs.begin(), languageArgs.end());
-  if (courseEval) {
-    cc1Args.push_back("-DCOURSE_CONSTEXPR_IOSTREAM");
-  }
   if (dumpMacros) {
     cc1Args.push_back("-dD");
   }

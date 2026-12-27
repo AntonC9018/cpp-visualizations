@@ -74,8 +74,11 @@ export function applicable(traceData: ExecutionTrace, snippet: string, frontend?
   const emptyInit = source.some(line => line.replace(/ /g, '').includes('{}'));
   const assignments = writes.filter(({ step, index }) => {
     const prev = steps[index - 1];
-    const name = step.op!.kind === 'write' ? step.op!.name : '';
-    return prev !== undefined && cellsOf(variables, name).some(cell => prev.values[cell] !== null);
+    if (prev === undefined || step.op?.kind !== 'write') return false;
+    // Preallocated frame traces start locals as '?', so require the destination to be at the
+    // start of the pane (no leading type specifier) in addition to existing storage.
+    if (traceData.frames && step.op.destination[0] > 0) return false;
+    return cellsOf(variables, step.op.name).some(cell => prev.values[cell] !== null);
   });
   if (
     reads.length === 0 &&

@@ -61,6 +61,8 @@ interface EvalResult {
   statements?: Array<{
     index: number;
     ok: boolean;
+    returned?: boolean;
+    returnValue?: { kind: string; value?: string };
     vars?: Record<string, any>;
     notes?: EvalNote[];
   }>;
@@ -128,11 +130,13 @@ int main() {
 }
 `);
     assert.equal(out.wholeMainOk, true);
-    assert.equal(out.statements?.length, 4);
+    assert.equal(out.statements?.length, 5);
     assert.equal(out.statements?.[0].vars?.a.value, '5');
     assert.equal(out.statements?.[1].vars?.a.value, '8');
     assert.equal(out.statements?.[2].vars?.f.bitsHex, '3E99999A');
     assert.equal(out.statements?.[3].ok, true);
+    assert.equal(out.statements?.[4].returned, true);
+    assert.equal(out.statements?.[4].returnValue?.value, '0');
   });
 
   test('extracts exact ASTRecordLayout and resolves pointers, references, void* cast-back, and pointer-bearing structs', () => {
@@ -212,6 +216,36 @@ int main() {
     const uninit = runEval('int main() { int a; int b = a; }\n');
     assert.equal(uninit.wholeMainOk, false);
     assert.match(uninit.wholeMainNotes?.[0].message ?? '', /uninitialized/);
+  });
+
+  test('handles early returns, truncated arrays, and self-referential reference members safely', () => {
+    const condRet = runEval('int main() { int a = 1; if (a) return 7; a = 99; }\n');
+    assert.equal(condRet.wholeMainOk, true);
+    assert.equal(condRet.statements?.length, 2);
+    assert.equal(condRet.statements?.[0].vars?.a.value, '1');
+    assert.equal(condRet.statements?.[1].returned, true);
+    assert.equal(condRet.statements?.[1].returnValue?.value, '7');
+
+    const topRet = runEval('int main() { int a = 1; return 0; a = 2; }\n');
+    assert.equal(topRet.wholeMainOk, true);
+    assert.equal(topRet.statements?.length, 2);
+    assert.equal(topRet.statements?.[1].returned, true);
+    assert.equal(topRet.statements?.[1].returnValue?.value, '0');
+
+    const bigArr = runEval('#include <array>\nint main() { int c[65]{}; std::array<int, 65> s{}; }\n');
+    assert.equal(bigArr.wholeMainOk, true);
+    const last = bigArr.statements?.at(-1)?.vars;
+    assert.equal(last?.c.length, 65);
+    assert.equal(last?.c.truncated, true);
+    assert.equal(last?.c.elements.length, 64);
+    assert.equal(last?.s.fields.elements.length, 65);
+    assert.equal(last?.s.fields.elements.truncated, true);
+    assert.equal(last?.s.fields.elements.elements.length, 64);
+
+    const selfRef = runEval('struct Node { Node& self; int x; };\nint main() { Node n{ n, 3 }; }\n');
+    assert.equal(selfRef.wholeMainOk, true);
+    assert.equal(selfRef.statements?.[0].vars?.n.fields.x.value, '3');
+    assert.equal(selfRef.statements?.[0].vars?.n.fields.self.target, 'n');
   });
 
   test('non-eval syntax mode keeps std::cout non-constexpr for standard C++20 parity', () => {
