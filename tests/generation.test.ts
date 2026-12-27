@@ -143,6 +143,13 @@ int main() {
       () => applicable(declTrace),
       (err: unknown) => err instanceof Unsupported && /lone memory cell/.test(err.message)
     );
+    const aliasDecl = tracing.trace('std::streamsize n = 7;');
+    assert.throws(
+      () => applicable(aliasDecl),
+      (err: unknown) => err instanceof Unsupported && /lone memory cell/.test(err.message)
+    );
+    const structInit = tracing.trace('struct A { int f1; int f2; }; A a{ 1, 2 };');
+    applicable(structInit);
   });
 });
 

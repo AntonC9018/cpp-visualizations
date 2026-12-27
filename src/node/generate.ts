@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import type { CompilerFrontend } from '../core/errors.ts';
 import { SourceFile } from '../core/source.ts';
 import { dumpsSorted } from '../core/json_format.ts';
-import { type AnyTrace, type ExecutionTrace, type TraceVariable, contiguous } from '../core/trace_format.ts';
+import { type AnyTrace, type ExecutionTrace, type TraceVariable, cellsOf, contiguous } from '../core/trace_format.ts';
 import {
   DEFAULT_TEMPLATE,
   FLAG_NAMES,
@@ -27,8 +27,6 @@ export { TRACER_SOURCES, revision } from './revision.ts';
 // The memory row's legible capacity. Code, pane and output have no limit: the player's SVG
 // scales to its content, so longer or wider snippets just draw smaller text.
 export const MAX_VARIABLES = 5;
-const DECLARATION =
-  /^\s*(?:const\s+)?(?:(?:unsigned|signed)\s+)?(?:int|short|long|char|float|double|void|auto|(?:std::)?byte|(?:std::)?u?int(?:8|16|32|64)_t|(?:std::)?size_t|(?:std::)?ptrdiff_t)(?:\s+(?:const|unsigned|signed|short|long|int)\b)*(?:\s*(?:[*&]\s*(?:const(?:\s+|(?=[*&])))?)+|\s+)[A-Za-z_]\w*/;
 
 export function checkContiguousStorage(variables: TraceVariable[]): void {
   if (!contiguous(variables)) {
@@ -68,15 +66,29 @@ export function applicable(traceData: ExecutionTrace, snippet: string, frontend?
     // Types that do not fit or function calls are the point, however little memory is involved.
     return;
   }
-  const writes = steps.filter(s => s.op && s.op.kind === 'write');
+  const hasAggregate = variables.some(v => v.kind === 'struct');
+  const writes = steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => step.op?.kind === 'write');
   const reads = ops.filter(op => ['read', 'addr', 'deref', 'bind'].includes(op.kind));
   const emptyInit = source.some(line => line.replace(/ /g, '').includes('{}'));
-  const assignments = writes.filter(step => !DECLARATION.test(source[step.line]));
-  if (reads.length === 0 && writes.length <= 1 && assignments.length === 0 && !emptyInit) {
+  const assignments = writes.filter(({ step, index }) => {
+    const prev = steps[index - 1];
+    const name = step.op!.kind === 'write' ? step.op!.name : '';
+    return prev !== undefined && cellsOf(variables, name).some(cell => prev.values[cell] !== null);
+  });
+  if (
+    reads.length === 0 &&
+    writes.length <= 1 &&
+    assignments.length === 0 &&
+    !emptyInit &&
+    !(hasAggregate && writes.length > 0)
+  ) {
     throw new Unsupported('a lone memory cell without a copy or state change needs no visualization');
   }
   const binds = ops.some(op => op.kind === 'bind');
   if (
+    !hasAggregate &&
     variables.length === 1 &&
     writes.length === 1 &&
     !emptyInit &&
