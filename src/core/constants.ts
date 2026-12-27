@@ -43,13 +43,22 @@ export function drawnInteger(value: bigint): number {
   return number;
 }
 
+const MAX_NUMBER_CACHE_ENTRIES = 512;
+const numberCache = new WeakMap<CompilerFrontend, Map<string, number>>();
+
 export class ClangNumbers {
-  private readonly values = new Map<string, number>();
+  private readonly values: Map<string, number>;
 
   private readonly frontend: CompilerFrontend;
 
   constructor(frontend: CompilerFrontend) {
     this.frontend = frontend;
+    let cached = numberCache.get(frontend);
+    if (!cached) {
+      cached = new Map();
+      numberCache.set(frontend, cached);
+    }
+    this.values = cached;
   }
 
   evaluate(expression: string, type: string, diagnostic?: string): number {
@@ -81,6 +90,9 @@ export class ClangNumbers {
       number = drawnInteger(raw);
     }
     if (!Number.isFinite(number)) throw new Unsupported(diagnostic ?? 'non-finite floating-point value');
+    if (this.values.size >= MAX_NUMBER_CACHE_ENTRIES) {
+      this.values.delete(this.values.keys().next().value!);
+    }
     this.values.set(key, number);
     return number;
   }
