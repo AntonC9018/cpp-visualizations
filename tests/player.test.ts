@@ -320,7 +320,9 @@ test('generated array frames show an element address only when used', async () =
           throw new Error(`invalid geometry at step ${index}`);
         }
         const labels = [...playerEl.svg.querySelectorAll('text')];
-        const addresses = labels.filter(label => label.getAttribute('font-size') === '16');
+        // The addresses over the cells, lettered smaller than those in cells and in the pane.
+        const addresses = [...playerEl.svg.querySelectorAll('.cv-address')]
+          .filter(label => label.getAttribute('font-size') === '23.8');
         return {
           start: addresses.some(label => label.textContent === String(start)),
           element: addresses.some(label => label.textContent === String(address)),
@@ -336,6 +338,51 @@ test('generated array frames show an element address only when used', async () =
     assert.equal(snapshots.at(-1)?.element, false);
   }
   assert.deepEqual(errors, []);
+});
+
+test('addresses are lettered in the embedded font, and plain values are not', async () => {
+  // `a` stands at 84, and holds 84.
+  const generated = traceSource('int a = 84; int* p = &a; int* n = nullptr; *p = 9; std::cout << a;');
+  assert.equal(generated.variables.find(v => v.name === 'a')!.address, 84);
+  await page.setContent(PAGE.replace(trace, JSON.stringify(generated).replace(/</g, '\\u003c')));
+  await page.evaluate(() => window.CourseVisualization!.scan());
+  await page.waitForSelector('.cv-player');
+  const steps = {
+    taken: generated.steps.findIndex(step => step.op?.kind === 'addr'),
+    stored: generated.steps.findIndex(step => step.op?.kind === 'write' && step.op.name === 'n'),
+  };
+  const shown = await page.evaluate(async ({ taken, stored }) => {
+    const p = (document.querySelector('.course-visualization') as PlayerElement).cvPlayer;
+    p.inspect(taken, 0.5);
+    const inFlight = [...p.svg.querySelectorAll('.cv-address')].map(text => text.textContent);
+    p.settle(stored);
+    await document.fonts.ready;
+    const toScreen = p.svg.getScreenCTM()!;
+    const cell = (name: string) => {
+      const { x, y, w, h } = p.g.box(name)!;
+      const middle = new DOMPoint(x + w / 2, y + h / 2).matrixTransform(toScreen);
+      return [...p.svg.querySelectorAll('text')]
+        .filter(text => {
+          const { left, right, top, bottom } = text.getBoundingClientRect();
+          return left < middle.x && middle.x < right && top < middle.y && middle.y < bottom;
+        })
+        .map(text => ({ text: text.textContent, lettered: text.classList.contains('cv-address') }));
+    };
+    return {
+      inFlight,
+      cells: { a: cell('a'), p: cell('p'), n: cell('n') },
+      font: getComputedStyle(p.svg.querySelector('.cv-address')!).fontFamily,
+      loaded: [...document.fonts].map(face => `${face.family.replace(/["']/g, '')} ${face.status}`),
+    };
+  }, steps);
+  assert.ok(shown.inFlight.includes('84'));
+  assert.deepEqual(shown.cells, {
+    a: [{ text: '84', lettered: false }],
+    p: [{ text: '84', lettered: true }],
+    n: [{ text: '0', lettered: true }],
+  });
+  assert.match(shown.font, /^["']?cv-address/);
+  assert.deepEqual(shown.loaded, ['cv-address loaded']);
 });
 
 test('the player wraps a long statement only as its available width shrinks', async () => {
@@ -1169,7 +1216,7 @@ test('punning view updates poisoned hex reads live across LE and BE and routes 1
       };
     }, readIdx);
     assert.ok(settledBeRead.texts.includes('0x2A??????'));
-    assert.ok(!settledBeRead.texts.includes('*64'));
+    assert.ok(!/\* ?64/.test(settledBeRead.texts));
     assert.ok(settledBeRead.status.includes('0x2A??????'));
 
     // Varying-length LE/BE static_cast<int>(*p) (`0` -> `255`) must animate cleanly without garbled pane text

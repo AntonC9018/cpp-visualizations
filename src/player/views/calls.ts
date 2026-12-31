@@ -1,6 +1,7 @@
 // Function execution view: stack frames, suspended callers, and the call choreography (#92).
 import { codeName } from '../../core/arrays.ts';
-import { type Span, type Suspended, type TraceOperation, type TraceStep, escapeRegExp } from '../../core/trace_format.ts';
+import { type Span, type TraceOperation, type TraceStep, escapeRegExp } from '../../core/trace_format.ts';
+import type { ModelStep, ModelSuspended } from '../addresses.ts';
 import { animateMotion, animateTransform } from '../anim/track.ts';
 import { CELL, CODE_CHAR, CODE_GUTTER, CODE_SIZE, MAX_SCALE, STACK, STACK_BELOW, STRIPES, SUSPENDED, T } from '../constants.ts';
 import { type Geometry, type PlacedFrame, type PlacedRect, type TypeTarget, frameMinWidth, frameOfName } from '../geometry.ts';
@@ -11,8 +12,9 @@ import { type SceneContext, dim, previousLine, weakMemo } from '../parts/focus.t
 import { arrows } from '../parts/links.ts';
 import { gaps, memory, undefinedBadge } from '../parts/memory_cells.ts';
 import { output } from '../parts/output.ts';
-import { type CopyFlight, colored, exprBackground, pane, replaceSpan } from '../parts/pane.ts';
+import { type CopyFlight, exprBackground, pane, paneText, replaceSpan } from '../parts/pane.ts';
 import {
+  addressText,
   animateAttr,
   animated,
   arrowhead,
@@ -312,6 +314,10 @@ function ghosts(c: SceneContext): string {
     }
     const maxSize = Math.max(26, Math.round(leaf.h * 0.38));
     const size = Math.min(maxSize, (leaf.w - 14) / (value.length * 0.6));
+    if (leaf.kind === 'ptr' && value !== '?') {
+      return markup + addressText(leaf.x + leaf.w / 2, leaf.y + leaf.h / 2 + size / 3, value, size, P.grey, leaf.w - 14,
+        { classes: 'cv-ghost', attributes: `font-style="italic" opacity="${fresh ? 0.75 : 0.6}"` });
+    }
     return markup +
       `<text class="cv-ghost" x="${round(leaf.x + leaf.w / 2)}" y="${round(leaf.y + leaf.h / 2 + size / 3)}" font-size="${round(size)}" ` +
       `fill="${P.grey}" font-style="italic" text-anchor="middle" opacity="${fresh ? 0.75 : 0.6}">${esc(value)}</text>`;
@@ -680,7 +686,7 @@ function stripedBox(c: SceneContext, at: PlacedRect): string {
 }
 
 /** A caller's pane, waiting: smaller, its border striped, its call lit. */
-function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
+function suspendedPane(c: SceneContext, s: ModelSuspended, at: PlacedRect): string {
   const { P } = c;
   const size = round(c.g.paneSize * SUSPENDED.scale);
   const char = c.g.paneChar * SUSPENDED.scale;
@@ -690,7 +696,7 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
     `<g class="cv-suspended">` +
     stripedBox(c, at) +
     rect(x + s.call[0] * char - 3, at.y + 5, (s.call[1] - s.call[0]) * char + 6, at.h - 10, P.highlight, 'none', 4) +
-    colored(frameContext(c, s.frame), x, y, s.pane, size) +
+    paneText(frameContext(c, s.frame), x, y, s, 0, s.pane.length, size) +
     `</g>`
   );
 }
@@ -699,7 +705,7 @@ function suspendedPane(c: SceneContext, s: Suspended, at: PlacedRect): string {
  * A suspended pane growing back into the pane: its striped frame becomes the pane over the
  * callee's, and its text lands where the pane's goes.
  */
-function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect, op: TraceOperation): string {
+function descendingPane(c: SceneContext, s: ModelSuspended, from: PlacedRect, op: TraceOperation): string {
   const { g } = c;
   const { begin, landed } = returnTiming(op);
   const dur = landed - begin;
@@ -721,7 +727,7 @@ function descendingPane(c: SceneContext, s: Suspended, from: PlacedRect, op: Tra
   );
   // Drawn at the origin, then placed: scaled from the suspended size up to the pane's.
   const caller = frameContext(c, s.frame);
-  const content = exprBackground(caller, 0, 0, s.call) + colored(caller, 0, 0, s.pane, g.paneSize);
+  const content = exprBackground(caller, 0, 0, s.call) + paneText(caller, 0, 0, s);
   return (
     `<g>${hide(landed)}${frame}<g transform="translate(${round(x)} ${round(y)})">` +
     animateTransform({ type: 'translate', from: `${round(x)} ${round(y)}`, to: `${round(g.tx)} ${round(g.ty)}`, begin, dur }) +
@@ -793,7 +799,7 @@ function paneMotions(c: SceneContext): string {
       `<g>${fade(1, 0, 0.25, T.call - 0.25)}<g>` +
       animateTransform({ type: 'translate', from: '0 0', to: `${round(dx)} ${round(dy)}`, dur: T.call - 0.1 }) +
       `<g>${animateTransform({ type: 'scale', from: 1, to: k, dur: T.call - 0.1 })}` +
-      colored(frameContext(c, prev.frame ?? 'main'), g.tx, g.ty, prev.pane) +
+      paneText(frameContext(c, prev.frame ?? 'main'), g.tx, g.ty, { ...prev, expr: null }) +
       '</g></g></g>';
   }
   if (c.animate && op?.kind === 'return' && prev) {
@@ -840,12 +846,14 @@ function callFlights(c: SceneContext): string {
     const end = { x: centre(s.call), y: ty };
     // Out of the evaluated return expression, or the callee's frame when the pane has none.
     const retPrefix = /^return\s+/.exec(prev.pane);
+    const from = retPrefix?.[0].length ?? 0;
     const frame = c.g.frames.find(f => f.id === op.frame);
     let start: { x: number; y: number };
-    if (retPrefix) start = { x: centre([retPrefix[0].length, retPrefix[0].length + op.value.length]), y: ty };
+    if (retPrefix) start = { x: centre([from, from + op.value.length]), y: ty };
     else if (frame) start = { x: frame.x + frame.w / 2, y: frame.y + frame.h - 20 };
     else return '';
-    return returnFlight(c, op, op.value, start, { x: retPrefix ? start.x : end.x, y: ty + RETURN_DROP }, end);
+    const addresses = prev.addresses.map(([s, e]): Span => [s - from, e - from]);
+    return returnFlight(c, op, op.value, addresses, start, { x: retPrefix ? start.x : end.x, y: ty + RETURN_DROP }, end);
   }
   return '';
 }
@@ -863,7 +871,7 @@ type Point = { x: number; y: number };
  * A returned value's flight: it drops out of the callee's pane, waits while the caller's pane
  * comes down, then rises into the call. Each leg leaves a trail drawn in behind the value.
  */
-function returnFlight(c: SceneContext, op: TraceOperation, value: string, start: Point, drop: Point, end: Point): string {
+function returnFlight(c: SceneContext, op: TraceOperation, value: string, addresses: Span[], start: Point, drop: Point, end: Point): string {
   const { P } = c;
   const { drop: leave, begin, rise } = returnTiming(op);
   const at = arrival(op);
@@ -880,7 +888,7 @@ function returnFlight(c: SceneContext, op: TraceOperation, value: string, start:
     `<g opacity="0">${fade(0, 1, 0.12, leave)}${hide(at)}<g>` +
     animateMotion({ path: down, begin: leave, dur: begin - 0.05 - leave }) +
     `<g>${animateMotion({ path: upRelative, begin: rise, dur: at - rise })}` +
-    valueToken(c, value, P.read) +
+    valueToken(c, value, P.read, addresses) +
     '</g></g></g>'
   );
 }
@@ -895,7 +903,7 @@ function callPane(c: SceneContext): string {
     // The callee's pane gives way to the caller's, its call lit until the value lands in it.
     const at = arrival(op);
     const { landed } = returnTiming(op);
-    const caller: TraceStep = { ...c.step, pane: waiting.pane, expr: waiting.call, op: null };
+    const caller: ModelStep = { ...c.step, pane: waiting.pane, addresses: waiting.addresses, expr: waiting.call, op: null };
     const calling = frameContext({ ...c, op: null, prev: caller }, waiting.frame);
     const { g } = c;
     // A value takes the call's place as an evaluation's result takes its operands'; without

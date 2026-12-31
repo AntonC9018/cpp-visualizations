@@ -20,9 +20,12 @@ import {
   walks,
 } from '../model.ts';
 import { memoryWalk, walkWindows } from '../storage_path.ts';
-import { fade, glide, markBox, pulse, pulseAbout, rect, round, show, swapAt, text } from '../svg.ts';
+import { addressText, fade, glide, markBox, pulse, pulseAbout, rect, round, show, swapAt, text } from '../svg.ts';
 import { type SceneContext, dim, typeColour, typeLabel } from './focus.ts';
 import { structFrame } from './frames.ts';
+
+/** The size of the address over a cell; its lettering is lighter than the text it was set for. */
+const ADDRESS_LABEL = 17;
 
 export function outline(c: SceneContext, box: PlacedBox, color: string): string {
   if (c.g.isStruct(box)) {
@@ -94,8 +97,10 @@ export function memory(c: SceneContext): string {
   // A variable's start address always shows, even when an array starts it.
   const startsVariable = (cell: { name: string; address: number }): boolean =>
     g.box(cell.name.split('.')[0])?.address === cell.address;
+  const addressLabel = (cell: Geometry['leaves'][number], on: boolean): string =>
+    addressText(labelCentre(cell)[0], cell.y - 12, cell.address, ADDRESS_LABEL, on ? P.muted : P.grey);
   const addressOf = (cell: Geometry['leaves'][number], on: boolean): string => {
-    const label = text(cell.x + 3, cell.y - 12, cell.address, 16, on ? P.muted : P.grey);
+    const label = addressLabel(cell, on);
     if (startsVariable(cell)) return label;
     const now = pointed(step, cell) || taking(c.index, cell);
     const before = c.animate ? pointed(prev, cell) || taking(c.index - 1, cell) : now;
@@ -126,7 +131,7 @@ export function memory(c: SceneContext): string {
     const color = element ? cell.color : cell.fieldColor || cell.color;
     let markup = inArray(cell.name)
       ? addressOf(cell, on)
-      : text(cell.x + 3, cell.y - 12, cell.address, 16, on ? P.muted : P.grey);
+      : addressLabel(cell, on);
     markup += text(
       cell.x + cell.w / 2,
       cell.y + cell.h + (cell.group ? 28 : 34),
@@ -146,7 +151,10 @@ export function memory(c: SceneContext): string {
         const length = display.length;
         const maxSize = Math.max(30, Math.round(cell.h * 0.44));
         const size = Math.min(maxSize, (cell.w - Math.min(12, cell.w / 5)) / (length * CHAR));
-        return text(0, size / 3 + 1, display, round(size), value === '?' ? P.grey : P.fg, 'middle');
+        const ink = value === '?' ? P.grey : P.fg;
+        return cell.kind === 'ptr'
+          ? addressText(0, size / 3 + 1, display, round(size), ink, cell.w - 10)
+          : text(0, size / 3 + 1, display, round(size), ink, 'middle');
       };
       markup +=
         `<g transform="translate(${round(cell.x + cell.w / 2)} ${cell.y + cell.h / 2})"><g>` +
@@ -189,14 +197,16 @@ function badge(
   label: string,
   size: number,
   style: { fill: string; stroke: string; ink: string; width: number },
-  begin: number | null
+  begin: number | null,
+  lettering: (x: number, y: number, label: string, size: number, ink: string) => string =
+    (cx, cy, said, em, ink) => text(cx, cy, said, em, ink, 'middle')
 ): string {
   const { x, y, w, h } = box;
   return (
     `<g opacity="${begin === null ? 1 : 0}">${begin === null ? '' : fade(0, 1, 0.3, begin)}` +
     `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${h}" rx="${round(h / 4.5)}" ` +
     `fill="${style.fill}" stroke="${style.stroke}" stroke-width="${style.width}"/>` +
-    text(x + w / 2, y + h / 2 + size * 0.375, label, size, style.ink, 'middle') +
+    lettering(x + w / 2, y + h / 2 + size * 0.375, label, size, style.ink) +
     '</g>'
   );
 }
@@ -223,7 +233,7 @@ function addressBadge(c: SceneContext): string {
       const address = String(cell.address);
       const box = { x: cell.x - 1, y: cell.y - 30, w: address.length * 16 * CHAR + 8, h: 24 };
       const style = { fill: P.derefFill, stroke: P.fg, ink: P.fg, width: 2 };
-      return badge(box, address, 16, style, c.animate && j === index ? 0.15 : null);
+      return badge(box, address, 16, style, c.animate && j === index ? 0.15 : null, addressText);
     })
     .join('');
 }

@@ -1,5 +1,6 @@
 // Shared scene context, dimming, and type-label primitives used across player parts and views.
 import type { Span, TraceStep } from '../../core/trace_format.ts';
+import type { ModelStep } from '../addresses.ts';
 import { animateValue } from '../anim/track.ts';
 import { CHAR, DIM, type Palette, type PlayerStrings, T } from '../constants.ts';
 import { type Geometry, typeLabelWidth } from '../geometry.ts';
@@ -12,8 +13,8 @@ export interface SceneContext {
   P: Palette;
   S: PlayerStrings;
   index: number;
-  step: TraceStep;
-  prev: TraceStep | null;
+  step: ModelStep;
+  prev: ModelStep | null;
   animate: boolean;
   op: TraceStep['op'];
   focus: Focus;

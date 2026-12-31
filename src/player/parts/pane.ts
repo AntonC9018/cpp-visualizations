@@ -1,11 +1,13 @@
 // Evaluation pane rendering: syntax-coloured expression text, rewrites, and type labels.
 import type { Span, TraceOperation, TraceStep } from '../../core/trace_format.ts';
+import type { AddressedPane } from '../addresses.ts';
 import { LINEAR, STANDARD, animateMotion, animateTransform, animateValue } from '../anim/track.ts';
 import { CHAR, CODE_CHAR, CODE_GUTTER, CODE_SIZE, KEYWORDS, LABEL, T } from '../constants.ts';
 import { type PaneLabel, paneLabels, typeLabelWidth } from '../geometry.ts';
 import { arrival, copyBegin, fills, lead, opensScaling, opensStatement, scalingOf, stores, walkOf, workSeconds } from '../model.ts';
 import { paneLevels } from '../storage_path.ts';
 import {
+  addressText,
   animateAttr,
   animated,
   bold,
@@ -58,28 +60,64 @@ export function colored(
   return out;
 }
 
+/** A step's pane, or a waiting caller's, as it is drawn. */
+export type ShownPane = AddressedPane & { expr?: Span | null };
+
+/** How much wider than its monospaced place in the text an address may be. */
+const ADDRESS_ROOM = 1.12;
+
+/**
+ * Characters `[a, b)` of `value` with their start at `x`: addresses in their own lettering, each
+ * centred where monospaced ones would stand, and the rest as `plain` draws it.
+ */
+export function lettered(
+  x: number,
+  y: number,
+  { pane: value, addresses }: AddressedPane,
+  [a, b]: Span,
+  size: number,
+  ink: (span: Span) => string,
+  plain: (x: number, span: Span) => string
+): string {
+  const at = (k: number): number => x + (k - a) * size * CHAR;
+  let out = '';
+  let from = a;
+  for (const [s, e] of addresses) {
+    if (s < a || e > b) continue;
+    if (s > from) out += plain(at(from), [from, s]);
+    out += addressText((at(s) + at(e)) / 2, y, value.slice(s, e), size, ink([s, e]), (at(e) - at(s)) * ADDRESS_ROOM);
+    from = e;
+  }
+  return from < b ? out + plain(at(from), [from, b]) : out;
+}
+
+/** Characters `[a, b)` of a pane, coloured, but muted outside the part being evaluated. */
 export function paneText(
   c: SceneContext,
   x: number,
   y: number,
-  paneStr: string,
-  a: number,
-  b: number,
-  expr: Span | null | undefined
+  shown: ShownPane,
+  a = 0,
+  b = shown.pane.length,
+  size = c.g.paneSize
 ): string {
-  const member = /(\.|->)$/.test(paneStr.slice(0, a));
-  if (!expr) return colored(c, x, y, paneStr.slice(a, b), c.g.paneSize, true, member);
-  const cuts = [a, Math.min(b, Math.max(a, expr[0])), Math.min(b, Math.max(a, expr[1])), b];
+  const { pane: value, expr } = shown;
+  const [lit, unlit] = expr ?? [a, b];
+  const evaluated = ([s, e]: Span): boolean => s >= lit && e <= unlit;
+  const clamp = (k: number): number => Math.min(b, Math.max(a, k));
+  const cuts = [a, clamp(lit), clamp(unlit), b];
   let out = '';
   for (let i = 0; i < 3; i++) {
-    const [from, to] = [cuts[i], cuts[i + 1]];
-    if (from >= to) continue;
-    const px = x + (from - a) * c.g.paneChar;
-    const part = paneStr.slice(from, to);
-    out +=
-      i === 1
-        ? colored(c, px, y, part, c.g.paneSize, true, /(\.|->)$/.test(paneStr.slice(0, from)))
-        : text(px, y, part, c.g.paneSize, c.P.context);
+    const part: Span = [cuts[i], cuts[i + 1]];
+    if (part[0] >= part[1]) continue;
+    out += lettered(
+      x + (part[0] - a) * size * CHAR, y, shown, part, size,
+      span => (evaluated(span) ? c.P.fg : c.P.context),
+      (px, [s, e]) =>
+        i === 1
+          ? colored(c, px, y, value.slice(s, e), size, true, /(\.|->)$/.test(value.slice(0, s)))
+          : text(px, y, value.slice(s, e), size, c.P.context)
+    );
   }
   return out;
 }
@@ -107,9 +145,9 @@ export function exprBackground(
   return rect(bx, y - 33, bw, 44, c.P.highlight, 'none', 6);
 }
 
-export const settledPane = (c: SceneContext, step: TraceStep, x: number, y: number): string =>
+export const settledPane = (c: SceneContext, step: ShownPane, x: number, y: number): string =>
   exprBackground(c, x, y, step.expr) +
-  paneText(c, x, y, step.pane, 0, step.pane.length, step.expr);
+  paneText(c, x, y, step);
 
 const labelTop = (y: number, label: PaneLabel): number =>
   y - 70 - label.row * LABEL.row + (LABEL.pane - label.size) / 2;
@@ -326,7 +364,7 @@ function pointeeFlight(c: SceneContext, from: OperandLabel, begin: number, land:
  * operands, which shrink into the middle of their span from `gather` on as it grows out of it.
  */
 export function replaceSpan(
-  c: SceneContext, prev: TraceStep, [s, e]: Span, at: number, gather: number | null
+  c: SceneContext, prev: ShownPane, [s, e]: Span, at: number, gather: number | null
 ): string {
   const { g, step } = c;
   const { tx, ty } = g;
@@ -334,17 +372,17 @@ export function replaceSpan(
   const length = step.pane.length - before.length + (e - s);
   const dx = (length - (e - s)) * g.paneChar;
   const sx = tx + s * g.paneChar;
-  let old = paneText(c, sx, ty, before, s, e, prev.expr);
-  let fresh = paneText(c, sx, ty, step.pane, s, s + length, step.expr);
+  let old = paneText(c, sx, ty, prev, s, e);
+  let fresh = paneText(c, sx, ty, step, s, s + length);
   if (gather !== null) {
     old = scaleAbout(old, sx + ((e - s) * g.paneChar) / 2, ty - 11, 1, 0.45, gather, at - gather);
     fresh = scaleAbout(fresh, sx + (length * g.paneChar) / 2, ty - 11, 0.45, 1, at, 0.25);
   }
   return (
-    paneText(c, tx, ty, before, 0, s, prev.expr) +
+    paneText(c, tx, ty, prev, 0, s) +
     `<g>${hide(at)}${old}</g>` +
     `<g opacity="0">${show(at)}${settle(fresh, ((e - s - length) / 2) * g.paneChar, at + 0.1)}</g>` +
-    glide(paneText(c, tx + e * g.paneChar, ty, before, e, before.length, prev.expr), dx, at + 0.1, 0.3)
+    glide(paneText(c, tx + e * g.paneChar, ty, prev, e), dx, at + 0.1, 0.3)
   );
 }
 
@@ -352,7 +390,7 @@ export function replaceSpan(
  * `1` opening into `(1 × sizeof(int))`: lit first, it slides to where it now stands, and what is
  * new around it shows up as it settles.
  */
-function opening(c: SceneContext, prev: TraceStep, op: TraceOperation & { span: Span }): string {
+function opening(c: SceneContext, prev: ShownPane, op: TraceOperation & { span: Span }): string {
   const { g, P, step } = c;
   const { tx, ty, paneChar } = g;
   const before = prev.pane;
@@ -366,13 +404,13 @@ function opening(c: SceneContext, prev: TraceStep, op: TraceOperation & { span: 
   return (
     exprBackground(c, tx, ty, step.expr, prev.expr, at + 0.1) +
     `<g>${fade(1, 0, 0.2, at - 0.1)}${lit}</g>` +
-    paneText(c, tx, ty, before, 0, s, prev.expr) +
-    glide(paneText(c, sx, ty, before, s, e, prev.expr), k * paneChar, at, 0.3) +
+    paneText(c, tx, ty, prev, 0, s) +
+    glide(paneText(c, sx, ty, prev, s, e), k * paneChar, at, 0.3) +
     `<g opacity="0">${fade(0, 1, 0.3, at + 0.15)}` +
-    paneText(c, sx, ty, step.pane, s, s + k, step.expr) +
-    paneText(c, sx + (k + e - s) * paneChar, ty, step.pane, s + k + (e - s), s + length, step.expr) +
+    paneText(c, sx, ty, step, s, s + k) +
+    paneText(c, sx + (k + e - s) * paneChar, ty, step, s + k + (e - s), s + length) +
     '</g>' +
-    glide(paneText(c, tx + e * paneChar, ty, before, e, before.length, prev.expr), (length - (e - s)) * paneChar, at, 0.3)
+    glide(paneText(c, tx + e * paneChar, ty, prev, e), (length - (e - s)) * paneChar, at, 0.3)
   );
 }
 
@@ -453,8 +491,8 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
       `${markBox(tx + left * c.g.paneChar, ty, op.value.length * c.g.paneChar, P.read, P.readFill)}</g>`;
     out += swapAt(
       at,
-      paneText(c, tx, ty, prev.pane, 0, prev.pane.length, prev.expr),
-      paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr)
+      paneText(c, tx, ty, prev),
+      paneText(c, tx, ty, step)
     );
     return out;
   }
@@ -503,12 +541,12 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
       rect(tx + vs * c.g.paneChar - 3 + tight, ty - 32, (ve - vs) * c.g.paneChar + 6 - tight, 42, P.writeFill, P.write, 6, 2) +
       '</g>';
     if (op.kind === 'write') out += writeDestination(c, op, tight);
-    out += paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr);
+    out += paneText(c, tx, ty, step);
     if (op.kind === 'write' && inContext(step, op.destination)) {
       const [ns, ne] = op.destination;
       out +=
         `<g opacity="0">${fade(0, 1, 0.2)}${fade(1, 0, 0.35, at + 0.15)}` +
-        colored(c, tx + ns * c.g.paneChar, ty, step.pane.slice(ns, ne)) +
+        paneText(c, tx + ns * c.g.paneChar, ty, { ...step, expr: null }, ns, ne) +
         '</g>';
     }
     return out;
@@ -523,5 +561,5 @@ function paneBody(c: SceneContext, copying: boolean, flight: CopyFlight = {}): s
       rect(tx + vs * c.g.paneChar - 3, ty - 32, (ve - vs) * c.g.paneChar + 6, 42, 'none', P.fg, 6, 2) +
       '</g>';
   }
-  return out + paneText(c, tx, ty, step.pane, 0, step.pane.length, step.expr);
+  return out + paneText(c, tx, ty, step);
 }

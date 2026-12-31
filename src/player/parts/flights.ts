@@ -1,16 +1,22 @@
 // Value flights for read, write, address-of, and reference bind transfers.
 import type { Span } from '../../core/trace_format.ts';
+import { addressesIn } from '../addresses.ts';
 import { flight } from '../anim/flight.ts';
 import { CELL, T } from '../constants.ts';
 import { labelCentre, valueCentre } from '../geometry.ts';
 import { arrival, departure } from '../model.ts';
 import { rect, round, text } from '../svg.ts';
 import type { SceneContext } from './focus.ts';
+import { lettered } from './pane.ts';
 
 /** A value in flight: boxed in its colour, centred on the origin. */
-export function valueToken(c: SceneContext, value: string, color: string): string {
+export function valueToken(c: SceneContext, value: string, color: string, addresses: Span[] = []): string {
   const half = Math.max(28, (String(value).length * c.g.paneChar) / 2 + 12);
-  return rect(-half, -25, 2 * half, 50, c.P.panel, color, 9) + text(0, 11, value, c.g.paneSize, c.P.fg, 'middle');
+  const size = c.g.paneSize;
+  const box = rect(-half, -25, 2 * half, 50, c.P.panel, color, 9);
+  if (!addresses.length) return box + text(0, 11, value, size, c.P.fg, 'middle');
+  return box + lettered((-value.length * c.g.paneChar) / 2, 11, { pane: value, addresses }, [0, value.length], size,
+    () => c.P.fg, (x, [s, e]) => text(x, 11, value.slice(s, e), size, c.P.fg));
 }
 
 export function valueBox(
@@ -20,7 +26,8 @@ export function valueBox(
   path: string,
   begin: number,
   travel: number,
-  end: number
+  end: number,
+  addresses: Span[] = []
 ): string {
   return flight({
     path,
@@ -29,7 +36,7 @@ export function valueBox(
     end,
     fadeIn: 0.12,
     hideAt: end,
-    token: valueToken(c, value, color),
+    token: valueToken(c, value, color, addresses),
     trail: {
       color,
       width: 3,
@@ -60,7 +67,8 @@ export function transfers(c: SceneContext): string {
       `M ${p(sx, sy)} C ${p(sx, below)}, ${p(dx, below)}, ${p(dx, ty)}`,
       begin,
       T.travel,
-      at
+      at,
+      addressesIn(op.value, g.cellsOf(op.name))
     );
   }
   if (op.kind === 'addr') {
@@ -76,7 +84,8 @@ export function transfers(c: SceneContext): string {
         `C ${p(side, ty)}, ${p(dx, ty - 60)}, ${p(dx, ty)}`,
       begin,
       T.travel,
-      at
+      at,
+      [[0, op.value.length]]
     );
   }
   // An argument passed flies into its parameter as a written value into its variable.
@@ -90,7 +99,8 @@ export function transfers(c: SceneContext): string {
       `M ${p(sx, ty)} C ${p(sx, below)}, ${p(ex, below)}, ${p(ex, ey)}`,
       begin,
       T.travel,
-      at
+      at,
+      addressesIn(op.value, g.cellsOf(op.name))
     );
   }
   if (op.kind === 'bind') {

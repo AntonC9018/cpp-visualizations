@@ -64,6 +64,21 @@ struct's frame, which grows to hold them. Every live pointer keeps an arc above 
 pointer's colour, from its cell to the pointee. Arcs to a whole struct end on its frame; arcs
 to a field reach the field cell. Ends sharing a cell spread apart and never cross.
 
+An address is lettered by hand, in Caveat Bold, wherever it stands: in a pointer's cell, over the
+cells, in the pane and in flight. Plain values are monospaced, so a pointer to 72 never looks like
+the number 72. A null pointer is lettered too, whether spelled `nullptr`, `0` or `{}`. Text the
+program prints stays plain, an address included.
+
+`player.css` embeds the font, cut down to the characters an address has. It is
+[Caveat](https://github.com/googlefonts/caveat), under the licence in `fonts/Caveat-OFL.txt`, and
+fontTools makes the file from its variable font:
+
+```sh
+fonttools varLib.instancer 'Caveat[wght].ttf' wght=700 -o bold.ttf
+pyftsubset bold.ttf --text='0123456789nulptr.' --layout-features='*' --no-hinting \
+  --desubroutinize --flavor=woff2 --output-file=address.woff2
+```
+
 An array, `std::array` or C array, is a frame with indexed elements in one colour. Its starting address is shown
 for a top-level variable, and further element addresses appear as pointers target them or the
 expression takes their address. A nested access highlights the next part of the expression,
