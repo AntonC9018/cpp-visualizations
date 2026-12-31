@@ -43,6 +43,34 @@ export function text(
   );
 }
 
+/**
+ * How addresses are lettered, in `.cv-address`: the scale that makes its digits as tall as the
+ * monospaced ones around them, and the mean advance of its digits, in em.
+ */
+const ADDRESS = { scale: 1.4, advance: 0.45 } as const;
+
+/**
+ * An address, centred on `x` in lettering of its own, so that a pointer never looks like a plain
+ * value. It shrinks to fit `room`. An unknown one, `?`, is no address yet and stays as it is.
+ */
+export function addressText(
+  x: number,
+  y: number,
+  value: unknown,
+  size: number,
+  color: string,
+  room = Infinity,
+  extra: { classes?: string; attributes?: string } = {}
+): string {
+  const str = String(value);
+  if (str === '?') return text(x, y, str, size, color, 'middle');
+  const scale = Math.min(ADDRESS.scale, room / (str.length * ADDRESS.advance * size));
+  return (
+    `<text class="${['cv-address', extra.classes].filter(Boolean).join(' ')}" x="${round(x)}" y="${round(y)}" font-size="${round(size * scale)}" ` +
+    `fill="${color}" text-anchor="middle" ${extra.attributes ?? ''}>${esc(str)}</text>`
+  );
+}
+
 export function rect(
   x: number,
   y: number,

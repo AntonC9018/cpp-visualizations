@@ -10,6 +10,7 @@ import type { FlushRow, Geometry, PlacedLeaf } from '../geometry.ts';
 import { arrival } from '../model.ts';
 import { type SceneContext, dim, typeColour, typeLabel } from './focus.ts';
 import {
+  addressText,
   arrowhead,
   esc,
   fade,
@@ -361,13 +362,13 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
   for (const leaf of g.leaves) {
     for (let k = 0; k < leaf.size; k++) {
       const bx = leaf.x + k * byteW;
-      out += text(
+      out += addressText(
         bx + byteW / 2,
         leaf.y - 12,
         leaf.address + k,
         k === 0 ? addrStartSize : addrSize,
         k === 0 ? P.muted : P.grey,
-        'middle'
+        byteW - 4
       );
     }
   }
@@ -399,7 +400,7 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
       for (let k = 0; k < run.size; k++) {
         const addr = run.start + k;
         const bx = rx + k * byteW;
-        out += text(bx + byteW / 2, ry - 12, addr, addrSize, P.grey, 'middle');
+        out += addressText(bx + byteW / 2, ry - 12, addr, addrSize, P.grey, byteW - 4);
         if (k > 0) {
           out += `<line x1="${round(bx)}" y1="${ry + 2}" x2="${round(bx)}" y2="${ry + cellH - 2}" stroke="${P.gapStroke}" stroke-dasharray="3 3" stroke-width="1"/>`;
         }
@@ -433,7 +434,7 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
         }
       }
     } else {
-      out += text(rx + rw / 2, ry - 12, `${run.start}..${run.start + run.size - 1}`, addrSize, P.grey, 'middle');
+      out += addressText(rx + rw / 2, ry - 12, `${run.start}..${run.start + run.size - 1}`, addrSize, P.grey, rw - 4);
       out += text(rx + rw / 2, ry + metrics.hexY, '…', unknownHexSize + 1.5, P.grey, 'middle');
     }
     out += '</g>';
@@ -513,7 +514,9 @@ export function renderByteMemory(c: SceneContext, opts: ByteMemoryOptions): stri
         bg +
         (h.poisoned
           ? poisonText(headCx, vy + metrics.headerY, h.text, round(decSize), decCol, P.error, 'middle')
-          : text(headCx, vy + metrics.headerY, h.text, round(decSize), decCol, 'middle'))
+          : leaf.kind === 'ptr'
+            ? addressText(headCx, vy + metrics.headerY, h.text, round(decSize), decCol, vw - 10)
+            : text(headCx, vy + metrics.headerY, h.text, round(decSize), decCol, 'middle'))
       );
     };
 

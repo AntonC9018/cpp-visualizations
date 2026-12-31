@@ -9,7 +9,8 @@ import {
   punningUbRanges,
   simulatePunningTrace,
 } from '../../core/punning.ts';
-import type { Span, TraceStep, TypedPart } from '../../core/trace_format.ts';
+import type { Span, TypedPart } from '../../core/trace_format.ts';
+import type { ModelStep } from '../addresses.ts';
 import {
   BYTE_CELL_HEIGHT,
   BYTE_CELL_MAX_HEIGHT,
@@ -92,14 +93,15 @@ function resolveEndianContext(c: SceneContext, sim: PunningSimState): SceneConte
   };
 
   const patchStep = (
-    st: TraceStep | null,
+    st: ModelStep | null,
     idx: number,
     rep: PaneReadReplacement | null,
     isCurrent: boolean
-  ): TraceStep | null => {
+  ): ModelStep | null => {
     if (!st) return null;
     const hasRep = Boolean(rep && rep.resolvedValue !== rep.originalValue);
     let patchedPane = st.pane;
+    let patchedAddresses = st.addresses;
     let patchedExpr = st.expr;
     let patchedTypes = st.types;
     let patchedOp = st.op;
@@ -110,6 +112,7 @@ function resolveEndianContext(c: SceneContext, sim: PunningSimState): SceneConte
       if (st.pane.slice(at, end) === originalValue) {
         const delta = resolvedValue.length - originalValue.length;
         patchedPane = st.pane.slice(0, at) + resolvedValue + st.pane.slice(end);
+        patchedAddresses = st.addresses.map(span => shiftSpan(span, at, originalValue.length, delta));
         patchedExpr = st.expr ? shiftSpan(st.expr, at, originalValue.length, delta) : st.expr;
         patchedTypes = patchTypedParts(st.types, at, originalValue.length, delta);
         if (idx === rep.stepIndex && (patchedOp?.kind === 'read' || patchedOp?.kind === 'convert' || patchedOp?.kind === 'eval')) {
@@ -167,6 +170,7 @@ function resolveEndianContext(c: SceneContext, sim: PunningSimState): SceneConte
     return {
       ...st,
       pane: patchedPane,
+      addresses: patchedAddresses,
       expr: patchedExpr,
       op: patchedOp,
       ...(patchedTypes ? { types: patchedTypes } : {}),

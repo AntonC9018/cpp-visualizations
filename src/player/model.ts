@@ -12,6 +12,7 @@ import type {
   TraceVariable,
 } from '../core/trace_format.ts';
 import { variableKey } from '../core/trace_format.ts';
+import { type ModelStep, withAddresses } from './addresses.ts';
 import { chainDelay, chainOf, memoryWalk } from './storage_path.ts';
 import { type BitwiseWork, bitwiseOperation, bitwiseWork } from './bitwise.ts';
 import { T, TYPE_COLOURS } from './constants.ts';
@@ -274,7 +275,7 @@ export interface PreparedModel {
   // Each type's colour index, and whether any pane is typed (else nothing is labelled).
   typeColours: Map<string, number>;
   typed: boolean;
-  steps: TraceStep[];
+  steps: ModelStep[];
   source: string[];
   spans: Array<Span | null>;
   types: Record<string, string>;
@@ -376,7 +377,7 @@ export function prepare(trace: ExecutionTrace): PreparedModel {
     typeColours: typeColours(trace),
     typed: trace.steps.some(step => step.types),
     // Each step's own operation, which its walk is recorded by.
-    steps: trace.steps.map(step => (step.op ? { ...step, op: { ...step.op } } : step)),
+    steps: withAddresses(trace.steps.map(step => (step.op ? { ...step, op: { ...step.op } } : step)), leaves),
     source: trace.source,
     spans: trace.spans || [],
     types: trace.types || {},
